@@ -12,3 +12,7 @@ local.properties
 .DS_Store
 
 /dist/
+
+.env
+.env.*
+!.env.example
