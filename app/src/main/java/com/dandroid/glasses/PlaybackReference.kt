@@ -109,14 +109,17 @@ internal class PlaybackReference {
             }
         }
         if (gain == 0.0) return input
+        val matchStart = samples - (end - match)
         // A short, correlated voice can bias the whole-frame fit. Keep the measured
         // path only if an audible half still matches it; a uniform gain step must pass.
         if (gainStart >= samples - length && abs(gain - establishedGain) > abs(establishedGain) * .1 &&
             supportsGain(input, match, establishedGain)) {
             gain = establishedGain
+            // The matching half is fresh evidence even when the original frame rolls out.
+            gainStart = maxOf(gainStart, matchStart)
         } else if (best >= energy * .9) {
             establishedGain = gain
-            gainStart = samples - (end - match)
+            gainStart = matchStart
         }
         for (i in 0 until count) {
             val echo = gain * history[(match + i) and mask]

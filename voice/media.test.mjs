@@ -121,6 +121,21 @@ test('old turn pauses, deltas and completion do not replay RTP; a fresh output t
   assert.deepEqual(resumed, [true]);
 });
 
+test('input after turn.done fences a delayed output transcript and its interrupted audio', () => {
+  const { receive, flush, received, event, resumed } = fixture();
+  const old = { id: 'old', role: 'assistant', start_ms: 4400 };
+  event({ type: 'turn.created', turn: old });
+  flush();
+  event({ type: 'turn.done', turn: old });
+  event({ type: 'input_transcript.added', start_ms: 6800, end_ms: 7400, item: { text: 'followup' } });
+  event({ type: 'output_transcript.added', start_ms: 4800, end_ms: 5000, item: { text: 'tail' } });
+  receive(pcm(456));
+  event({ type: 'output_transcript.added', start_ms: 8200, end_ms: 8400, item: { text: 'next' } });
+  receive(pcm(-512));
+  assert.deepEqual(received.map(packet => packet.readInt16LE()), [-512]);
+  assert.deepEqual(resumed, [true]);
+});
+
 test('a pre-cut user turn cannot authorize a delayed assistant onset; fresh transcript unlocks PCM before turn.created', () => {
   const mic = microphone();
   const { receive, flush, received, event, resumed } = fixture();

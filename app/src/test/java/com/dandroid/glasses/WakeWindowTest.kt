@@ -131,6 +131,29 @@ class WakeWindowTest {
         assertTrue(window.confirm(session, 1_540))
     }
 
+    @Test(timeout = 2_000) fun expiredDispatchKeepsTheNextUtteranceAcrossMatchAndConfirmation() {
+        val old = start()
+        take(old).clear()
+        val onset = ShortArray(320) { 2_000 }
+        window.accept(onset, onset.size, 1_480)
+        assertTrue(window.match(old, "hey dani", 1.0, 1_490))
+        window.accept(frame, frame.size, 1_500)
+        assertNull(window.take(old, batch))
+        assertFalse(window.confirm(old, 1_501))
+
+        window.accept(frame, frame.size, 1_520)
+        val next = checkNotNull(window.awaitAudio())
+        assertNotEquals(old, next)
+        take(next)
+        assertArrayEquals(onset + frame + frame, batch.samples.copyOf(batch.count))
+        batch.clear()
+        assertFalse(window.match(next, "hey dani", 1.0, 1_520))
+        repeat(6) { window.accept(frame, frame.size, 1_540L + it * 20) }
+        take(next).clear()
+        assertTrue(window.match(next, "hey dani", 1.0, 1_640))
+        assertTrue(window.confirm(next, 1_640))
+    }
+
     @Test(timeout = 2_000) fun dispatchAgeUsesTheLastAudioInTheDecodedBatch() {
         val session = start()
         window.accept(frame, frame.size, 1_200)

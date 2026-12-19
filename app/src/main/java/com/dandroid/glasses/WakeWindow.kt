@@ -58,35 +58,37 @@ internal class WakeWindow {
 
     fun close() = synchronized(lock) { resetLocked(State.CLOSED) }
 
-    private fun resetLocked(next: State) {
+    private fun resetLocked(next: State, keepPending: Boolean = false) {
         // Even a same-mode reset must fence any queued or in-flight audio.
         if (closed || (state == next && lastAudio < 0L)) return
         generation++
         state = next
-        lastAudio = -1L
+        if (!keepPending) pending.clear()
+        if (pending.count == 0) lastAudio = -1L
         batchAudio = -1L
-        pending.clear()
         lock.notify()
     }
 
     fun accept(samples: ShortArray, count: Int, now: Long) = synchronized(lock) {
-        if (state != State.LISTENING || count == 0) return@synchronized
+        if ((state != State.LISTENING && state != State.WAKING) || count == 0) return@synchronized
         if (count !in 1..minOf(samples.size, pending.samples.size)) {
             resetLocked(State.LISTENING)
             return@synchronized
         }
         // Never splice a stalled or overrun stream into a half-decoded phrase.
         if ((lastAudio >= 0L && now - lastAudio > 500) || count > pending.samples.size - pending.count) {
-            resetLocked(State.LISTENING)
+            // A posted wake belongs to the completed batch, not the queue behind it.
+            if (state == State.WAKING) pending.clear() else resetLocked(State.LISTENING)
         }
         samples.copyInto(pending.samples, pending.count, 0, count)
         pending.count += count
         lastAudio = now
+        if (state == State.WAKING) return@synchronized
         lock.notify()
     }
 
     fun awaitAudio(): Long? = synchronized(lock) {
-        while (!closed && pending.count == 0) lock.wait()
+        while (!closed && (state != State.LISTENING || pending.count == 0)) lock.wait()
         if (closed) null else generation
     }
 
@@ -110,8 +112,8 @@ internal class WakeWindow {
         if (session != generation || state != State.LISTENING || !fresh(now)) return@synchronized false
         if (!tail.quiet || confidence !in 0.75..1.0) return@synchronized false
         if (finalText != "hey dani" && finalText != "hey danny") return@synchronized false
+        // Hold newer PCM for a fresh decoder if the main-thread callback expires.
         state = State.WAKING
-        pending.clear()
         true
     }
 
@@ -119,7 +121,7 @@ internal class WakeWindow {
     fun confirm(session: Long, now: Long): Boolean = synchronized(lock) {
         if (session != generation || state != State.WAKING) return@synchronized false
         val fresh = fresh(now)
-        resetLocked(if (fresh) State.STOPPED else State.LISTENING)
+        resetLocked(if (fresh) State.STOPPED else State.LISTENING, keepPending = !fresh)
         fresh
     }
 }

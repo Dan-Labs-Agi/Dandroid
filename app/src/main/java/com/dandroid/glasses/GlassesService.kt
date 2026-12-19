@@ -247,6 +247,7 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
         if (!glassesConnected) return
         if (conversation.standby) detector?.accept(pcm, count)
         else if (talking && count > 0 && duplex.audio(link.micPackets)) {
+            if (conversation.remaining(SystemClock.elapsedRealtime()) == 0L) return
             session?.input(pcm, count)
             if (pairingJob == null) openIfDuplex()
         } else return
@@ -417,15 +418,18 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
         }
     }
     override fun onPlayback(samples: ShortArray): Int {
-        if (!glassesConnected || !talking) return 0
+        val now = SystemClock.elapsedRealtime()
+        if (!glassesConnected || !conversation.liveAt(now)) return 0
         link.streamAudio(samples)
-        return conversation.playback(SystemClock.elapsedRealtime(), samples, link.queuedMs(), link.bufferMs)
+        return conversation.playback(now, samples, link.queuedMs(), link.bufferMs)
     }
     override fun onInterrupt() {
         if (!glassesConnected || !talking) return
+        val now = SystemClock.elapsedRealtime()
+        if (conversation.remaining(now) == 0L) return deadline.run()
         link.stop()
         if (conversation.state == Conversation.State.LIVE) {
-            conversation.interrupted(SystemClock.elapsedRealtime())
+            conversation.interrupted(now)
             main.removeCallbacks(deadline)
             if (!conversation.speaking) deadline.run()
         }

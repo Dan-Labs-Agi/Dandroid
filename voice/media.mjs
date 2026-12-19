@@ -84,7 +84,8 @@ export function playback(onAudio, onPlaybackReady) {
         // Its replay after a cut is not a new utterance.
         if (start_ms <= inputMs) return;
         inputMs = start_ms;
-        if (!assistantOpen && !boundary) {
+        // Even if turn.done armed playback, older output still belongs before this input.
+        if (!assistantOpen) {
           boundary = true;
           cutoffMs = start_ms;
         }

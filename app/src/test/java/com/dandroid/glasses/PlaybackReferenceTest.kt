@@ -51,6 +51,27 @@ class PlaybackReferenceTest {
         assertArrayEquals(silence, reference.clean(inverted, inverted.size, 80))
     }
 
+    @Test fun matchingHalfRenewsEchoGainAcrossPlaybackHistoryWrapAfterMicStall() {
+        val reference = PlaybackReference()
+        val pending = ArrayDeque<ShortArray>()
+        // SPK stays 320 ms ahead. MIC stalls for 680 ms, then speech overlaps the
+        // last frame before the original gain reference rolls out and the next one.
+        for (seq in 0..51) {
+            val now = seq * 20L
+            pending.addLast(playback(reference, seq, now))
+            if (now < 320L) continue
+            val echo = pending.removeFirst()
+            when (now) {
+                320L -> assertArrayEquals(ShortArray(echo.size), reference.clean(echo, echo.size, now))
+                1000L, 1020L -> {
+                    val nearby = ShortArray(echo.size) { if (it < echo.size / 2) echo[it] else 0 }
+                    val mic = ShortArray(echo.size) { (echo[it] + nearby[it]).toShort() }
+                    assertArrayEquals(nearby, reference.clean(mic, mic.size, now))
+                }
+            }
+        }
+    }
+
     @Test fun phaseLockedEchoIsReducedWithoutRemovingConcurrentVoice() {
         val reference = PlaybackReference()
         val tone = ShortArray(FRAME_SAMPLES) { (10000 * sin(PI * it / 4)).toInt().toShort() }

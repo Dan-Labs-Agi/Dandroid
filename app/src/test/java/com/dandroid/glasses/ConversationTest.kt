@@ -202,6 +202,25 @@ class ConversationTest {
         }
     }
 
+    @Test fun queuedCallbacksCannotReviveSilenceBeforeTheTimeoutHandlerRuns() {
+        val state = Conversation()
+        state.connected()
+        assertTrue(state.begin(0, keyword = false))
+        assertTrue(state.ready(100, "gpt-realtime"))
+        state.playback(1_000, audible, 500, 0)
+        val expiry = 31_500L
+        assertEquals(1L, state.remaining(expiry - 1))
+
+        // A late VAD start would cancel the pending timeout and wait for a stop edge.
+        state.speech(expiry, active = true)
+        assertFalse(state.speaking)
+        state.playbackProgress(expiry + 1, 0, 250)
+        assertEquals(0L, state.remaining(expiry + 1))
+        assertEquals(0, state.playback(expiry + 2, audible, 500, 0))
+        state.interrupted(expiry + 3)
+        assertEquals(0L, state.remaining(expiry + 3))
+    }
+
     @Test fun silenceStartsAtActualPlayoutEvenWhenBleFallsBehind() {
         val state = Conversation()
         state.connected()

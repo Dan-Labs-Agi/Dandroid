@@ -152,8 +152,11 @@ internal class Conversation {
         return true
     }
 
+    // Queued callbacks can run after silence expires but before the service's timeout handler.
+    fun liveAt(now: Long) = state == State.LIVE && remaining(now) > 0L
+
     fun speech(now: Long, active: Boolean) {
-        if (state != State.LIVE) return
+        if (!liveAt(now)) return
         // Transcript activity is a pulse: only VAD guarantees a matching speech-stopped edge.
         speaking = sustainedVad && active
         deadline = maxOf(deadline, now + SILENCE_MS)
@@ -164,7 +167,7 @@ internal class Conversation {
 
     /** Live can stream silence indefinitely. Track the last audible sample within the 16 kHz queue. */
     fun playback(now: Long, samples: ShortArray, queuedMs: Int, bufferMs: Int): Int {
-        if (state != State.LIVE) return 0
+        if (!liveAt(now)) return 0
         val total = backlog(queuedMs, bufferMs)
         val last = samples.indexOfLast { it > 400 || it < -400 }
         if (last >= 0) {
@@ -179,7 +182,7 @@ internal class Conversation {
     }
 
     fun playbackProgress(now: Long, queuedMs: Int, bufferMs: Int) {
-        if (unplayedMs == 0) return
+        if (unplayedMs == 0 || !liveAt(now)) return
         val left = (backlog(queuedMs, bufferMs) - silentTail / 16).coerceAtLeast(0)
         // Rebase only on evidence of drain. A repeated/stale buffer reading cannot renew the timer.
         if (left >= unplayedMs) return
@@ -195,7 +198,7 @@ internal class Conversation {
     }
 
     fun interrupted(now: Long) {
-        if (state != State.LIVE) return
+        if (!liveAt(now)) return
         clearPlayback()
         deadline = now + SILENCE_MS
     }
