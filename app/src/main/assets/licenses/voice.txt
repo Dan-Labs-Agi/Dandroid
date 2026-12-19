@@ -1,0 +1,15 @@
+Vosk Android and vosk-model-small-en-us-0.15 (unmodified English recognition model)
+Copyright Alpha Cephei Inc. Licensed under the Apache License, Version 2.0.
+https://github.com/alphacep/vosk-api
+https://alphacephei.com/vosk/models
+
+OkHttp and Okio, Copyright Square, Inc. Licensed under the Apache License, Version 2.0.
+https://github.com/square/okhttp
+https://github.com/square/okio
+
+JNA, Copyright the Java Native Access contributors. Distributed under the Apache License, Version 2.0 option.
+https://github.com/java-native-access/jna
+
+The full text of the Apache License, Version 2.0 is included in apache-2.0.txt alongside this notice.
+
+Bluetooth protocol and audio codec ported from Dan-Labs-Agi/Dani-mobile, revision 18a035a943e57d3570695e25fc27a2dd6f00a863, apps/mobile/modules/glasses.
