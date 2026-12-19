@@ -1,0 +1,8 @@
+--------- beginning of main
+12-19 15:39:15.813 19512 19526 I SicoBench: BEGIN model=Sico-GUI-0.8B variant=cpu edge=640 (cpu ctx=4096) ram 2799/5614MB free, worker -1MB rss+-1MB swap, thermal 1 headroom 0.96, battery 39.8°C
+12-19 15:39:20.403 19512 19526 E SicoBench: FAILED model=Sico-GUI-0.8B variant=cpu: io.tether.qvac.sdk.barekit.QvacWorkerRemoteException: QVAC worker stopped. Return to the assistant and reconnect. | ram 2782/5614MB free, worker -1MB rss+-1MB swap, thermal 1 headroom 1.05, battery 39.8°C
+12-19 15:39:20.403 19512 19526 E SicoBench: io.tether.qvac.sdk.barekit.QvacWorkerRemoteException: QVAC worker stopped. Return to the assistant and reconnect.
+12-19 15:39:20.403 19512 19526 E SicoBench: 	at io.tether.qvac.sdk.barekit.AndroidServiceTransport.deathRecipient$lambda$0(AndroidServiceTransport.kt:58)
+12-19 15:39:20.403 19512 19526 E SicoBench: 	at io.tether.qvac.sdk.barekit.AndroidServiceTransport$$ExternalSyntheticLambda0.binderDied(D8$$SyntheticClass:0)
+12-19 15:39:20.403 19512 19526 E SicoBench: 	at android.os.IBinder$DeathRecipient.binderDied(IBinder.java:333)
+12-19 15:39:20.403 19512 19526 E SicoBench: 	at android.os.BinderProxy.sendDeathNotice(BinderProxy.java:831)
