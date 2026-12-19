@@ -8,11 +8,11 @@
     </style>
     <style name="OptionsDialog" parent="android:style/Theme.Material.Dialog.Alert">
         <item name="android:windowBackground">@drawable/dialog_panel</item>
-        <item name="android:colorAccent">#67B3FF</item>
+        <item name="android:colorAccent">#C9A3F5</item>
     </style>
     <style name="App" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">#000000</item>
-        <item name="android:colorAccent">@color/joyride_blue</item>
+        <item name="android:colorAccent">@color/dandroid_purple</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
         <item name="android:alertDialogTheme">@style/OptionsDialog</item>

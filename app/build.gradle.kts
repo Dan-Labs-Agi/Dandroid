@@ -1,14 +1,14 @@
 plugins { id("com.android.application") }
 
 android {
-    namespace = "inc.fun.joyride"
+    namespace = "com.dandroid"
     compileSdk = 37
     // F-Droid requires the APK signature block to omit Play dependency metadata.
     dependenciesInfo { includeInApk = false }
     // Package native libraries unchanged so builds match with or without the NDK.
     packaging.jniLibs.keepDebugSymbols += "**/*.so"
     defaultConfig {
-        applicationId = "inc.fun.joyride"
+        applicationId = "com.dandroid"
         minSdk = 33
         targetSdk = 37
         versionCode = 26
@@ -25,12 +25,12 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    val releaseStore = providers.environmentVariable("SKYDROID_STORE").orNull
+    val releaseStore = providers.environmentVariable("DANDROID_STORE").orNull
     if (releaseStore != null) {
         signingConfigs.create("prototype") {
             storeFile = file(releaseStore)
-            storePassword = providers.environmentVariable("SKYDROID_PASSWORD").get()
-            keyAlias = "skydroid"
+            storePassword = providers.environmentVariable("DANDROID_PASSWORD").get()
+            keyAlias = "dandroid"
             keyPassword = storePassword
         }
     }
@@ -51,6 +51,9 @@ dependencies {
     implementation("io.github.dokar3:quickjs-kt-android:1.0.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("io.github.webrtc-sdk:android:150.7871.10")
+    // On-device Sico-GUI inference (offline mode). Run scripts/fetch-qvac.sh first.
+    implementation("io.tether:qvac-sdk-android-vision:0.27.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     testImplementation("junit:junit:4.13.2")

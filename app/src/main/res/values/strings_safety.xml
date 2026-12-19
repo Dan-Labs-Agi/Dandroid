@@ -1,0 +1,42 @@
+<resources>
+    <!-- plan2: confirmations, lock pauses, payment hand-off -->
+    <string name="confirm_title">Allow this step?</string>
+    <string name="confirm_allow">Allow</string>
+    <string name="confirm_stop">Stop</string>
+    <string name="agent_paused_locked">Paused: unlock your phone to continue</string>
+    <string name="agent_resumed">Unlocked. Continuing…</string>
+    <string name="agent_handoff">Finish this yourself: %1$s</string>
+    <string name="command_done">Done</string>
+    <string name="command_failed">Couldn\'t do that. Is Dandroid Controls turned on?</string>
+
+    <!-- plan2 P9: vault -->
+    <string name="vault_menu">Vault</string>
+    <string name="vault_title">Vault</string>
+    <string name="vault_explain">Saved secrets are encrypted on this phone. The assistant only ever sees their names; when it needs one, the phone types it directly into the allowed app after you unlock. Payment PINs, CVVs and OTPs can\'t be stored: you always enter those yourself.</string>
+    <string name="vault_label_hint">Name, e.g. Home Wi-Fi</string>
+    <string name="vault_value_hint">Secret</string>
+    <string name="vault_apps_hint">Allowed apps, e.g. com.android.settings</string>
+    <string name="vault_save">Save</string>
+    <string name="vault_saved">Saved</string>
+    <string name="vault_entries">Saved</string>
+    <string name="vault_empty">Nothing saved yet.</string>
+    <string name="vault_delete">Delete</string>
+    <string name="vault_delete_confirm">Delete \"%1$s\"?</string>
+    <string name="vault_locked">The vault is locked. Unlock to continue.</string>
+    <string name="vault_needs_lock">Couldn\'t save. The vault needs a screen lock (PIN, pattern or password) on this phone.</string>
+    <string name="vault_unlock_title">Unlock the vault</string>
+    <string name="vault_unlock_task">Unlock the vault for this task</string>
+
+    <!-- OpenAI speech (plan2 §7) -->
+    <string name="voice_speak">🎤 Speak</string>
+    <string name="voice_stop">■ Stop</string>
+    <string name="voice_transcribing">Transcribing…</string>
+    <string name="voice_failed">Couldn\'t transcribe: %1$s</string>
+    <string name="voice_no_mic">Couldn\'t start the microphone.</string>
+    <string name="openai_key_menu">OpenAI API key</string>
+    <string name="openai_key_hint">sk-…</string>
+    <string name="openai_key_explain">Used to turn your spoken task into text and to speak replies. Your voice is sent to OpenAI, so never say a PIN, OTP or password: save those in the Vault.</string>
+    <string name="openai_key_saved">Key saved</string>
+    <string name="openai_key_clear">Remove</string>
+    <string name="openai_key_cleared">Key removed</string>
+</resources>

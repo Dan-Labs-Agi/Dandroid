@@ -1,9 +1,0 @@
-#!/bin/sh
-set -eu
-export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
-ROOT='/Library/Application Support/dani-dex/HostManager'
-"$ROOT/openbot-host" --verify-installation
-if [ -f "$ROOT/config.json" ] && [ ! -L "$ROOT/config.json" ]; then
-  launchctl bootstrap system /Library/LaunchDaemons/app.openbot.host-manager.plist
-fi
-echo 'dani-dex Host installed. Run sudo openbot-host setup, then sudo openbot-host verify.'

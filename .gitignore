@@ -16,3 +16,6 @@ local.properties
 .env
 .env.*
 !.env.example
+
+# QVAC Android SDK, fetched by scripts/fetch-qvac.sh (not on Maven Central)
+/third_party/qvac-maven/

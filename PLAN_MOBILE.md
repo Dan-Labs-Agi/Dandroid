@@ -1,21 +1,37 @@
 # PLAN_MOBILE — on-device mobile-use agent inside Dandroid
 
-A second agent mode for Dandroid: OpenAI plans, orchestrates and verifies; **Sico-GUI-0.8B runs locally
-through QVAC** and predicts every UI action; the existing accessibility service executes them.
+A second agent mode for Dandroid, **hybrid by design**: **Sico-GUI runs locally through QVAC as one
+continuous streaming loop** (screen in → action out → execute → repeat) and chooses every UI action; the
+existing accessibility service executes them. The loop works **fully offline** with no network at all.
+When online, OpenAI can sit on top as an optional planner/verifier that feeds Sico one instruction at a
+time (§4). The cloud makes the agent smarter; it is never needed for the loop to run.
 
 Status: plan only. Nothing here is built or measured yet. Research date: 2026-12-19.
+Last revised 2026-12-19: Sico owns the loop and works offline; OpenAI is the optional online layer.
 
 ---
 
 ## 0. Decisions (settled 2026-12-19)
 
-1. **OpenAI only.** No Gemini, no provider abstraction beyond one small interface used for test fakes.
+1. **Hybrid, with the local loop as the core.** Sico runs the whole agent loop on the phone, in one
+   continuous streaming loop, **offline-capable**. OpenAI is the only cloud planner and is **optional**: used
+   when online, skipped when offline. No provider abstraction beyond the small `Brain` interface (§4).
+   Voice input: the user's existing **Gemini speech-to-text** is kept for spoken tasks while online
+   (to confirm, since this reverses the earlier "no Gemini" rule). Offline, tasks are typed; offline
+   speech-to-text is out of scope here.
 2. **UI: fastest to set up.** One new Compose screen (`AgentActivity`) for the agent. Existing View-based
    setup and sign-in screens are not touched.
-3. **Least orchestrator possible.** No separate planner, verifier or plan data structure. **One OpenAI call
-   per step** looks at the latest screenshot and returns either the next one-line instruction or "done".
-   The Kotlin side is a plain loop with counters (§5).
-4. **Local model: Sico-GUI-2B by default**, 0.8B for bring-up and weaker phones (§1a). Pending your OK.
+3. **Least orchestrator possible.** One Kotlin loop with counters (§5). Offline it is just
+   `screen → Sico → execute`. Online, **one OpenAI call per step** adds a one-line instruction or "done".
+   No separate planner, verifier or plan data structure either way.
+4. **Local model: Sico-GUI-2B, settled.** Set up and measured **directly on the target phone**; there is no
+   laptop `llama-server` stage. We get it running first, then optimize on-device (§2a). The 0.8B is kept
+   only as a fallback if the 2B cannot load on the phone (RAM) and as a speed reference; 4B is out for this
+   device. Because offline mode has no cloud help, 2B is the minimum for real use.
+5. **No WebRTC to Sico.** The loop is in-process on the phone: nothing crosses a network, and Sico takes
+   still images, not video. "Streaming" means a pipelined loop (§5), not a network transport.
+6. **Mode is chosen per task**, automatically: online and an OpenAI key present → hybrid; otherwise →
+   offline. The user can force offline in the UI.
 
 ---
 
@@ -38,8 +54,9 @@ only be settled by running it on a phone. That run is Gate 0 (§2) and blocks al
 Facts that shape the design:
 
 - **Sico is a full agent, not a grounding model.** Input is a task, a list of past step summaries and one
-  screenshot. Output is one action. So each step hands Sico one short instruction as its "Task" with an empty
-  "History"; OpenAI keeps the real history.
+  screenshot. Output is one action. **Offline**, we use it as designed: the user's task is the "Task" and
+  Sico's own `<summary>` lines accumulate as the "History". **Hybrid**, each step hands Sico one short
+  OpenAI instruction as its "Task" with an empty "History"; OpenAI keeps the real history.
 - **Sico-0.8B is weak alone:** 29.0% on AndroidWorld (the 2B scores 41.1%). See §1a for what
   that number does and does not mean here.
 - **Sico's reference harness** (`microsoft/Sico`, `sico_gui.py`) uses temperature 0, thinking on, a
@@ -52,9 +69,11 @@ Facts that shape the design:
 ### 1a. Which local model
 
 Sico's published scores are end-to-end AndroidWorld task success **with the model working alone**: it has
-to plan, remember and recover over many steps. Here OpenAI does that and the local model only turns one
-short instruction ("tap the Wi-Fi switch") plus a screenshot into one action. That is a much easier job,
-but nobody publishes single-step accuracy for these models, so Gate 0 (G4) measures it.
+to plan, remember and recover over many steps. That is exactly the **offline** job, so the table below is
+the honest expectation offline: roughly 4 in 10 tasks for 2B, 3 in 10 for 0.8B. In **hybrid** mode OpenAI
+does the planning and the local model only turns one short instruction ("tap the Wi-Fi switch") plus a
+screenshot into one action, which is much easier. Nobody publishes single-step accuracy for these models,
+so Gate 0 (G4, G8) measures both cases.
 
 | Model | AndroidWorld alone | Download (Q4_K_M + projector) | Use |
 |---|---|---|---|
@@ -77,12 +96,13 @@ Runs **in parallel with** tracks A, C, D, E in §6, which don't need Sico.
 | # | Check | Pass criterion |
 |---|---|---|
 | G1 | Gradle resolves `io.tether:qvac-sdk-android-vision:0.27.0` (vendored ZIP + JitPack) and the debug APK builds and starts next to WebRTC and QuickJS | App launches; `AndroidServiceTransport.connect()` succeeds |
-| G2 | Load `Sico-GUI-0.8B-Q4_K_M.gguf` with **no** projector, text-only prompt | Coherent tokens. Proves `qwen35` arch + tokenizer + template |
+| G2 | Load `Sico-GUI-2B-Q4_K_M.gguf` with **no** projector, text-only prompt (0.8B only if the 2B will not load) | Coherent tokens. Proves `qwen35` arch + tokenizer + template, and that 2B fits in RAM |
 | G3 | Load with `projectionModelSrc` = mmproj (f16 first, then Q8_0), send one screenshot | No load error; output refers to what is on screen. Proves the projector |
 | G4 | Send Sico's real system prompt + `Task:` + screenshot on 10 fixed screenshots with known targets | ≥ 9/10 outputs parse as `<tool_call>` JSON; click points land inside the target element |
 | G5 | Model source: HuggingFace HTTPS URL, then an absolute path in `filesDir` | At least one works from Kotlin, with progress events |
 | G6 | Thinking control and raw output: find the Kotlin option that turns thinking on/off, and confirm we receive the `<think>`/`<summary>` text rather than having it stripped | We can read `<summary>` and `<tool_call>` in both modes |
 | G7 | Latency per step at 3 image sizes (long edge 768 / 1024 / 1344), thinking on vs off, CPU vs GPU, Q4_K_M vs Q8_0 | Numbers recorded in `docs/benchmark.md`. Target in §5 |
+| G8 | **Offline end-to-end:** airplane mode on, model already downloaded, run 10 fixed tasks (toggle Wi-Fi, set an alarm, open a contact, search in Settings…) through the real loop with Sico alone (its own history, no OpenAI) | Record success rate and steps per task. Pass: the loop runs with no network calls (verified by blocking the app's network), stops cleanly on `status`, and the no-progress guard fires on a deliberately impossible task. The success rate sets the offline expectation; it is not a pass/fail gate |
 
 If a check fails:
 
@@ -92,7 +112,64 @@ If a check fails:
 - **G5 fails for both:** register the model through QVAC's lower-level `files.model` path, or host a
   registry entry.
 - **G7 misses the target:** smaller image, thinking off, Q4, or accept slower steps. This is a product
-  call, not a blocker.
+  call, not a blocker. §2a is the optimization loop.
+
+---
+
+## 2a. On-phone setup and optimization (Sico-GUI-2B)
+
+**Target device (queried over adb, 2026-12-19):** realme `RMX3782`, MediaTek `mt6835` (Dimensity 6100+
+class), `arm64-v8a`, **~5.7 GB RAM total**, 44 GB free storage, Android 15. `libOpenCL.so` is present in
+`/vendor/lib64`; a Vulkan driver was **not** confirmed. This is a mid-range, CPU-heavy phone with a Mali
+GPU, so treat it as the **slow case** from §5 (GPU projector falls back to CPU).
+
+**Expectations, stated honestly.** The 2B Q4_K_M weights are 1.23 GB and the projector 365 MB (a Q8_0
+projector should be smaller; size not yet checked), plus KV cache and compute buffers, on a phone where Android and apps
+already use most of 5.7 GB. It probably fits, but memory pressure and the low-memory killer are real risks.
+The §5 target of ≤ 5 s per step was set for a flagship and is **unlikely** here at first. Step 1 is to
+make it work and measure; the numbers then decide how far optimization has to go.
+
+**Setup order (do each only after the previous passes):**
+
+1. **Dev build on the phone.** Add the QVAC repo + JitPack, build the debug APK (`Dandroid Dev`), install
+   with `adb install -r -g`. Passes G1. The phone is already connected and the accessibility service and
+   mic are already granted, so no permission work is left.
+2. **Get the model files onto the phone.** Download the 2B Q4_K_M GGUF and the mmproj from
+   `Xylolabs/Sico-GUI-2B-GGUF` on the laptop, verify SHA-256, and `adb push` them to
+   `/sdcard/Android/data/<debug package>/files/models/` (no in-app download needed yet; that is built
+   later with hash pinning, §6). Avoids spending the phone's data and tests G5's local-path case first.
+3. **G2 → G3 → G6** with `SicoProbe`: text-only load, then the projector with one screenshot, then thinking
+   control and raw `<summary>` / `<tool_call>` output.
+4. **G4** on 10 screenshots **taken from this phone** (`adb exec-out screencap -p`), with known tap
+   targets, so accuracy is measured on the real resolution and UI.
+5. **G7 baseline.** One table, recorded in `docs/benchmark.md`, before any tuning: image encode ms,
+   prompt-eval tokens/s, generation tokens/s, total ms per step, peak RAM (`dumpsys meminfo`), and
+   whether the OS killed the worker. Log with `adb logcat` under one tag.
+6. **G8** offline tasks, airplane mode.
+
+**Optimization loop (one change at a time, re-run G4 + G7 after each; keep it only if accuracy holds):**
+
+| Order | Lever | Why it matters on this phone | Keep if |
+|---|---|---|---|
+| 1 | Screenshot long edge 1344 → 1024 → 768 → 640 | Vision tokens (and encode time) scale with pixels; this is usually the biggest win | G4 accuracy drops ≤ 1 of 10 |
+| 2 | Thinking off (or capped budget) | Every `<think>` token costs a generation step at a few tokens/s | `<summary>` + `<tool_call>` still parse |
+| 3 | Cap `predict` ~120–200 tokens, stop at `</tool_call>` | Stops runaway output | No truncated calls |
+| 4 | KV-cache the ~900-token system prompt | Avoids re-evaluating it every step | Output identical to uncached |
+| 5 | Threads: try 4, then 6 big+little mix; pin to big cores if exposed | The mt6835 has few fast cores; too many threads can be **slower** | Lowest ms/step |
+| 6 | Projector quantization f16 → Q8_0 | Less RAM and faster encode | G4 accuracy holds |
+| 7 | GPU offload via OpenCL (or Vulkan if present), then check the projector separately | May help generation, but Mali drivers are often slower or unstable for these models | Faster **and** stable across 20 runs |
+| 8 | Smaller context (`n_ctx` to what a step needs) | Lower RAM and KV cost | No context overflow on 10-turn offline history |
+| 9 | Skip redundant frames: do not call Sico if the screen is unchanged after an action | Saves whole steps | No missed state changes |
+| 10 | Weights quant Q4_K_M → Q4_0 / IQ4 variants, **or** fall back to 0.8B | Last resort for RAM or speed | Offline success rate (G8) still acceptable |
+
+**Decision rules after the baseline:**
+
+- If a step takes **≤ 10 s** after levers 1–6, ship it as the offline mode and keep optimizing in the
+  background.
+- If **10–30 s**, offline mode is only for simple, short tasks (the plan's offline-limit in §7); hybrid
+  stays the default when online.
+- If **> 30 s** or the worker is repeatedly killed, stop and re-decide: 0.8B, a faster device, or running
+  Sico on a server (a separate, explicit decision; it leaves the "nothing leaves the phone" promise).
 
 ---
 
@@ -153,18 +230,33 @@ noted in `app/build.gradle.kts`. If F-Droid matters, ship the agent as a separat
 
 ## 4. Architecture
 
+One loop, two modes. The loop, Sico and the executor are identical in both; only the source of Sico's
+"Task" line differs.
+
 ```
-User task ─► ┌───────────────── loop (Kotlin, ~100 lines) ─────────────────┐
-             │ screenshot ─► OpenAI.next() ─► instruction ─► Sico (QVAC)   │
-             │      ▲                                            │ Action  │
-             │      └──── settle ◄── ActionExecutor (a11y) ◄─────┘         │
-             └──────────────────────────────────────────────────────────────┘
+OFFLINE (no network, the core)
+  User task ─► ┌──────────── streaming loop (Kotlin, ~100 lines) ────────────┐
+  (typed)      │ latest frame ─► Sico (QVAC) ─► Action ─► ActionExecutor     │
+               │      ▲            (task + own history)         │ (a11y)     │
+               │      └──────────── settle ◄────────────────────┘            │
+               └──────────────────────────────────────────────────────────────┘
+
+HYBRID (online, optional layer on top)
+  User task ─► same loop, but each step first asks OpenAI.next(task, history, frame)
+               → one-line instruction (or DONE / BLOCKED) which becomes Sico's "Task"
 ```
 
-**OpenAI** is planner, orchestrator and verifier in a single call per step: given the task, the short
+**Sico** is the only component that chooses actions, in both modes. **Offline** it also tracks progress
+itself through its `<summary>` history and decides when it is done (`status` action).
+**OpenAI**, when present, is planner and verifier in a single call per step: given the task, the short
 history and the newest screenshot, it judges whether the last instruction worked and says what to do next.
-**Kotlin** only loops, counts, times out and stops. **Sico is the only component that chooses actions:**
-the OpenAI response schema has an instruction string and no field that could carry coordinates or an action.
+Its response schema has an instruction string and no field that could carry coordinates or an action.
+**Kotlin** only loops, counts, times out and stops.
+
+**Mode selection and fallback.** The mode is picked when a task starts (online + key → hybrid). If the
+network drops mid-task, the OpenAI call times out and the loop **continues offline** from the same
+history: the history is kept in Sico's format in both modes, so the switch loses nothing. When the network
+returns, the next step may use OpenAI again.
 
 ### Contracts (frozen first; everything else builds against these)
 
@@ -183,6 +275,8 @@ sealed interface Action {                       // exactly Sico's 12 actions
 }
 interface Executor { suspend fun warm(); suspend fun predict(task: String, history: List<String>, jpeg: File): Prediction; fun cancel() }
 interface Brain    { suspend fun next(task: String, history: List<Turn>, screen: ByteArray): Next }
+// Optional: the loop runs with brain = null (offline). `history` fed to Sico is the list of its own
+// <summary> lines (offline) or empty (hybrid, where OpenAI holds the history).
 data class Turn(val instruction: String, val sicoSummary: String, val executed: Boolean)
 data class Next(val status: Status /* CONTINUE, DONE, BLOCKED */, val instruction: String?,
                 val risky: Boolean, val answer: String?)
@@ -214,24 +308,38 @@ data class Prediction(val action: Action, val summary: String, val raw: String, 
 ## 5. Execution loop and speed
 
 ```
-start:  [load + warm Sico] ‖ [MediaProjection consent] ‖ [open HTTPS connection to OpenAI]
-loop:
-  shot = ScreenSource.latest()
-  next = OpenAI.next(task, history, shot)         // DONE / BLOCKED → stop and report
-  if next.risky → ask the user to confirm
-  pred = Sico.predict(next.instruction, [], shot) // same screenshot OpenAI just saw
-  execute(pred.action); await settle              // parse or dispatch failure → executed = false
-  history += Turn(next.instruction, pred.summary, executed)
+start:  [load + warm Sico] ‖ [MediaProjection consent] ‖ [if online: open HTTPS connection to OpenAI]
+loop:                                              // ONE loop, both modes
+  shot = ScreenSource.latest()                     // continuously captured, never waits for a new request
+  if brain != null && online:
+      next = brain.next(task, history, shot)       // DONE / BLOCKED → stop and report
+      if next.risky → ask the user to confirm
+      sicoTask = next.instruction; sicoHistory = []
+  else:
+      sicoTask = task; sicoHistory = summaries     // offline: Sico plans and tracks progress itself
+  pred = Sico.predict(sicoTask, sicoHistory, shot) // tokens stream; execute as soon as </tool_call> closes
+  if pred.action is Status(complete=true) or Answer → stop and report
+  execute(pred.action); await settle               // parse or dispatch failure → executed = false
+  summaries += pred.summary
 ```
 
-There is no retry or replan logic in Kotlin: if an action did nothing, OpenAI sees an unchanged screen
-plus the history on the next call and rephrases or tries another route itself.
+**What "streaming" means here.** No network stream is involved. The loop is pipelined so the phone is never
+idle: `ScreenSource` keeps the newest frame ready in memory (downscaled, JPEG-encoded off the main thread)
+while the previous action settles; Sico's output is read token by token and the action is dispatched the
+moment `</tool_call>` closes, without waiting for the generation to end; the next frame is grabbed the
+instant settle detection fires. Sico itself stays loaded with its system prompt cached between steps.
+
+There is no retry or replan logic in Kotlin. **Hybrid:** if an action did nothing, OpenAI sees an unchanged
+screen plus the history on the next call and rephrases or tries another route. **Offline:** Sico sees the
+unchanged screen plus its own summaries and is expected to try something else; the repeat-stop limit below
+is the backstop, and it matters more offline because nothing stronger is checking.
 
 Speed measures, in order of expected impact:
 
-1. **One cloud call per step, not two.** Planning and verification are the same request. The two models
-   run in sequence (Sico needs the instruction), so per-step time is one OpenAI round-trip plus one local
-   prediction plus settle.
+1. **Offline is the fast path: no network in the loop.** Per-step time is one local prediction plus
+   settle. In hybrid, planning and verification are one request per step (not two) and the two models run
+   in sequence (Sico needs the instruction), so per-step time is one OpenAI round-trip plus one local
+   prediction plus settle. Hybrid buys accuracy with latency.
 2. **Parallel start-up.** Model load, the consent dialog and the planning call overlap. Sico is loaded
    when `AgentActivity` opens, so it is warm while the user is still typing.
 3. **Image size.** One vision token per 32×32 px: a 1080×2400 screenshot is about 2,500 tokens; at long
@@ -261,13 +369,14 @@ on which devices. "Very fast" depends on that measurement more than on anything 
 |---|---|
 | Same instruction repeated with no screen change | 3, then stop |
 | Total actions / wall clock per task | 40 / 10 min |
-| Sico prediction timeout / OpenAI call timeout | 30 s / 20 s (one retry on network error) |
+| Sico prediction timeout / OpenAI call timeout | 30 s / 20 s (one retry on network error; after that the task continues **offline**) |
+| Offline "no progress" guard | Same screen after 3 actions, or the same action 3 times → stop and tell the user |
 | Stop | Button in `AgentActivity`, notification action, Quick Settings tile; cancels the coroutine scope, `run.cancel()` on QVAC, releases any held gesture |
 | User touches the screen | Agent pauses (existing `TYPE_TOUCH_INTERACTION_START` hook), resume from the UI |
 | Screen off / lock / rotation | End run (same as Skydive) |
-| Risky steps (send, pay, delete, install, share, post) | OpenAI sets `risky`; the loop asks for confirmation before acting |
+| Risky steps (send, pay, delete, install, share, post) | Hybrid: OpenAI sets `risky`. **Offline there is no such flag, so `SafetyPolicy` must catch risky actions itself** (keyword and target checks on the screen text and Sico's `<summary>`, e.g. Send, Pay, Delete, Install) and ask for confirmation. This is weaker than the cloud check and is a known gap (§7) |
 | Never automated | Password fields, permission and installer dialogs, Dandroid itself (all already enforced by `SkydiveWindows.target()`) |
-| Privacy | First run states plainly that screenshots go to OpenAI during a task. Screenshots stay in memory and one overwritten cache file; logs keep action text, not images |
+| Privacy | **Offline: nothing leaves the phone.** Hybrid: first run states plainly that screenshots go to OpenAI during a task, and spoken tasks go to Gemini for speech-to-text. Screenshots stay in memory and one overwritten cache file; logs keep action text, not images |
 
 ---
 
@@ -283,7 +392,7 @@ the Gradle changes. After that, six tracks have **disjoint files** and can run a
 | **B. Sico** | `SicoExecutor.kt`, `SicoPrompt.kt`, model download + checksum + storage | yes | Step 0, then G2–G6 results |
 | **C. Screen** | `ScreenSource.kt`, `AgentForeground.kt`, manifest | yes | Step 0 |
 | **D. Brain** | `Brain.kt`, `OpenAiBrain.kt`, `ApiKeyStore.kt`, prompt + schema tests with recorded responses | no | Step 0 |
-| **E. Loop** | `Orchestrator.kt` (the loop in §5) + JVM tests with a fake `Executor`, fake `Brain`, scripted screens (done, blocked, timeout, cancel, repeat-stop) | no | Step 0 |
+| **E. Loop** | `Orchestrator.kt` (the single loop in §5, both modes) + JVM tests with a fake `Executor`, fake `Brain`, scripted screens (done, blocked, timeout, cancel, repeat-stop, **offline with `brain = null`, and online → offline mid-task switch**) | no | Step 0 |
 | **F. UI** | `ui/*` (Compose), `MainActivity` entry point, strings | no (previews) | Step 0 |
 
 Then:
@@ -297,9 +406,10 @@ Then:
 Tracks A, D, E, F need no device and no model, so they are unaffected if Gate 0 slips. Only B depends on it.
 
 **Model delivery:** downloaded on first use (2B: 1.23 GB + 365 MB projector; 0.8B: 505 MB + 116 MB), not
-bundled. Pin exact file URLs and SHA-256 hashes in code; verify before load. Gate 0 starts on
-`bartowski/Sico-GUI-0.8B-GGUF` (the only repo that states its llama.cpp build), then repeats G3, G4 and G7
-on `Xylolabs/Sico-GUI-2B-GGUF`.
+bundled. Pin exact file URLs and SHA-256 hashes in code; verify before load. Gate 0 runs on
+`Xylolabs/Sico-GUI-2B-GGUF` directly, on the phone (§2a). If G2/G3 fail for the 2B build, try
+`bartowski/Sico-GUI-0.8B-GGUF` (the only repo that states its llama.cpp build) to tell a bad GGUF apart from
+an unsupported architecture. During bring-up the files are `adb push`ed; the in-app download comes later.
 
 **Tests:** JVM unit tests for parser, safety policy, orchestrator and Brain JSON handling live in
 `app/src/test` and run under the existing `./gradlew testDebugUnitTest`. Device tests go in
@@ -311,12 +421,17 @@ on `Xylolabs/Sico-GUI-2B-GGUF`.
 
 1. **fabric's llama.cpp may not support the Qwen3.5 vision projector.** Unknown until G3. Mitigations in §2.
 2. **On-device latency.** CPU-only phones may be too slow to be pleasant. G7 decides device support.
-3. **Local-model accuracy on single instructions is unmeasured.** G4 measures it for 0.8B and 2B; 4B is
-   the fallback if 2B falls short.
-4. **QVAC Kotlin SDK is a preview** with a vendored Maven ZIP; APIs for thinking, KV cache and device
+3. **Local-model accuracy is unmeasured, and offline it has no safety net.** G4 measures single
+   instructions (hybrid) and G8 whole tasks (offline) for 0.8B and 2B; 4B is the fallback if 2B falls
+   short. Published AndroidWorld scores (29% / 41%) suggest offline will fail often on multi-step tasks.
+   Offline also lacks OpenAI's risky-action flag, so `SafetyPolicy` carries that job with weaker keyword
+   checks (§5). Consider limiting offline mode to simple tasks until G8 says otherwise.
+4. **Voice is not offline.** Gemini speech-to-text needs the network, so offline tasks are typed.
+   An on-device speech model is a separate piece of work and is not in this plan.
+5. **QVAC Kotlin SDK is a preview** with a vendored Maven ZIP; APIs for thinking, KV cache and device
    selection are undocumented in Kotlin. Isolated behind `SicoExecutor` so churn touches one file.
-5. **APK size and F-Droid reproducibility** (§3).
-6. **Community GGUFs, not official ones.** Pinned by hash; quantisation quality checked in G4.
+6. **APK size and F-Droid reproducibility** (§3).
+7. **Community GGUFs, not official ones.** Pinned by hash; quantisation quality checked in G4.
 
 ## 8. Sources
 

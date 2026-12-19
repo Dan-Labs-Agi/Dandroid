@@ -7,12 +7,11 @@
     <string name="controls_wait">Connecting to Dandroid Controls…</string>
     <string name="controls_timeout">Dandroid Controls didn’t connect. Tap Start to try again.</string>
     <string name="controls_hint">Tap %1$s.\nBlocked? Return to Dandroid.</string>
-    <string name="home_credit">An experiment by <a href="https://x.com/fundotinc">fun.inc</a>\nNot affiliated with OpenAI</string>
     <string name="more_options">More options</string>
     <string name="replay_setup">Replay setup</string>
     <string name="sign_out">Sign out</string>
     <string name="widget_name">Start Dandroid</string>
-    <string name="widget_description">Start a voice session with Joy.</string>
+    <string name="widget_description">Start a Dandroid session.</string>
     <string name="add_widget">Add Widget to Home</string>
     <string name="add_tile">Add to Quick Settings</string>
     <string name="tile_active">Active</string>
@@ -23,13 +22,14 @@
     <!-- The animation paints each dot independently. -->
     <string name="connecting" tools:ignore="TypographyEllipsis">Connecting...</string>
     <string name="listening">Listening</string>
-    <string name="voice_greeting">"Let's ride!"</string>
+    <string name="voice_greeting">"Let's go!"</string>
     <string name="working">Working</string>
     <string name="access">During a session, Dandroid reads the focused window, taps, swipes and edits text on your behalf. Screen sharing starts separately. Return to Dandroid and tap Stop to end control.</string>
-    <string name="meet_joy">Open the foil pouch to meet Joy</string>
-    <string name="greeting">"Hi, I'm Joy."</string>
+    <string name="greeting">"Hi, I'm Dandroid."</string>
+    <string name="welcome_detail">Ask me to do anything on your phone and I\'ll do it for you.</string>
+    <string name="next">Next</string>
     <string name="sharing_notice">While in use, Dandroid shares microphone and screen input with ChatGPT.</string>
-    <string name="enable_controls">Turn on %1$s to let Joy use any apps you have installed.</string>
+    <string name="enable_controls">Turn on %1$s to let Dandroid use any apps you have installed.</string>
     <string name="access_help_title">Did Android block Dandroid?</string>
     <string name="access_help">In App info, tap ⋮ and choose\n<b>Allow restricted settings</b>.</string>
     <string name="open_app_info">Open App info</string>
@@ -45,4 +45,19 @@
     <string name="return_to_finish">Return to Dandroid to finish signing in. You can close this tab.</string>
     <string name="login_cancelled">Sign-in didn’t complete. Return to Dandroid to try again.</string>
     <string name="pill_timeout">Max session length hit</string>
+    <string name="mode_online">Online</string>
+    <string name="mode_offline">Offline</string>
+    <string name="mode_no_network">No network, using the on-device model</string>
+    <string name="offline_task_title">What should I do?</string>
+    <string name="offline_task_hint">e.g. Turn on Wi-Fi</string>
+    <string name="offline_start">Start</string>
+    <string name="offline_active">Dandroid is working offline</string>
+    <string name="offline_loading">Loading the on-device model…</string>
+    <string name="offline_loading_percent">Loading the on-device model… %1$d%%</string>
+    <string name="offline_ready">On-device model ready</string>
+    <string name="offline_failed">The on-device model couldn\'t load: %1$s</string>
+    <string name="offline_done">Done</string>
+    <string name="offline_infeasible">I couldn\'t do that on this phone.</string>
+    <string name="offline_no_model">The on-device model isn\'t installed yet.</string>
+    <string name="offline_switched">No network. Using the on-device model.</string>
 </resources>
