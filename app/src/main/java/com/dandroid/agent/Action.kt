@@ -23,7 +23,14 @@ sealed interface Action {
 }
 
 /** One step of local-model output: the action plus Sico's own one-line progress note. */
-data class Prediction(val action: Action, val summary: String, val raw: String, val ms: Long)
+data class Prediction(
+    val action: Action,
+    val summary: String,
+    val raw: String,
+    val ms: Long,
+    /** Which engine produced it, as reported by llama.cpp ("gpu"/"cpu"); null when unknown. */
+    val device: String? = null,
+)
 
 /** The local executor. Sico is the only component that chooses actions. */
 interface Executor {

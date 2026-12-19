@@ -30,13 +30,14 @@ import android.net.NetworkCapabilities
 import android.text.InputType
 import com.dandroid.agent.AgentForeground
 import com.dandroid.agent.CommandRouter
+import com.dandroid.agent.Backend
 import com.dandroid.agent.LocalModel
 import com.dandroid.agent.ModelFiles
 import com.dandroid.agent.SystemCommands
 import com.dandroid.agent.vault.Vault
 import com.dandroid.agent.vault.VaultActivity
 import com.dandroid.agent.vault.VaultUnlock
-import com.dandroid.agent.voice.OpenAiVoice
+import com.dandroid.agent.voice.LocalVoice
 import com.dandroid.art.*
 import com.dandroid.skydive.SkydiveForeground
 import com.dandroid.skydive.SkydiveWindows
@@ -418,10 +419,6 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent(this, VaultActivity::class.java))
             true
         }
-        options.menu.add(R.string.openai_key_menu).setOnMenuItemClickListener {
-            askApiKey()
-            true
-        }
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             options.menu.add(R.string.replay_setup).setOnMenuItemClickListener {
                 show(Page.WELCOME)
@@ -516,7 +513,9 @@ class MainActivity : ComponentActivity() {
 
     private fun modelStatus(): String = if (!offline || live) "" else when (val state = LocalModel.state) {
         is LocalModel.State.Loading -> getString(R.string.offline_loading_percent, state.percent)
-        LocalModel.State.Ready -> getString(R.string.offline_ready)
+        LocalModel.State.Tuning -> getString(R.string.offline_tuning)
+        LocalModel.State.Ready -> getString(R.string.offline_ready,
+            getString(if (LocalModel.backend == Backend.VULKAN) R.string.backend_gpu else R.string.backend_cpu))
         is LocalModel.State.Failed -> getString(R.string.offline_failed, state.reason)
         LocalModel.State.Off -> ""
     }
@@ -537,10 +536,12 @@ class MainActivity : ComponentActivity() {
             setSingleLine()
         }
         var spoken = false
-        var recording: OpenAiVoice.Recording? = null
+        var listening: LocalVoice.Listening? = null
         val speak = Button(this).apply {
             text = getString(R.string.voice_speak)
-            visibility = if (networkUp && OpenAiVoice.hasKey(this@MainActivity)) View.VISIBLE else View.GONE
+            // On-device recognition works offline; a network recognizer only helps when online.
+            val usable = LocalVoice.onDeviceAvailable(this@MainActivity) || (networkUp && LocalVoice.available(this@MainActivity))
+            visibility = if (usable) View.VISIBLE else View.GONE
         }
         input.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
@@ -548,36 +549,31 @@ class MainActivity : ComponentActivity() {
             override fun afterTextChanged(s: android.text.Editable?) { if (input.hasFocus()) spoken = false }
         })
         speak.setOnClickListener {
-            val active = recording
-            if (active == null) {
-                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), TASK_MICROPHONE)
-                    return@setOnClickListener
-                }
-                val started = runCatching { OpenAiVoice.record(this) }.getOrNull()
-                    ?: return@setOnClickListener Toast.makeText(this, R.string.voice_no_mic, Toast.LENGTH_SHORT).show()
-                recording = started
-                speak.text = getString(R.string.voice_stop)
-                main.postDelayed({ if (recording === started) speak.performClick() }, OpenAiVoice.MAX_RECORD_MS.toLong())
+            listening?.let {
+                // Stop early; the final text still arrives through the callback below.
+                it.stop()
+                speak.isEnabled = false
+                speak.text = getString(R.string.voice_transcribing)
                 return@setOnClickListener
             }
-            recording = null
-            val audio = active.stop()
-            if (audio == null) { speak.text = getString(R.string.voice_speak); return@setOnClickListener }
-            speak.isEnabled = false
-            speak.text = getString(R.string.voice_transcribing)
-            voiceScope.launch {
-                val heard = runCatching { OpenAiVoice.transcribe(applicationContext, audio) }
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), TASK_MICROPHONE)
+                return@setOnClickListener
+            }
+            val started = LocalVoice.listen(this, partial = { input.clearFocus(); input.setText(it) }) { text, error ->
+                listening = null
                 speak.isEnabled = true
                 speak.text = getString(R.string.voice_speak)
-                heard.onSuccess {
+                if (text != null) {
                     input.clearFocus()
-                    input.setText(it)
+                    input.setText(text)
                     spoken = true
-                }.onFailure {
-                    Toast.makeText(this@MainActivity, getString(R.string.voice_failed, it.message.orEmpty()), Toast.LENGTH_LONG).show()
-                }
-            }
+                } else Toast.makeText(this, getString(R.string.voice_failed, error.orEmpty()), Toast.LENGTH_LONG).show()
+            } ?: return@setOnClickListener Toast.makeText(this, R.string.voice_unavailable, Toast.LENGTH_LONG).show()
+            listening = started
+            speak.text = getString(R.string.voice_stop)
+            // Say so when audio may leave the phone: no on-device recognizer was available.
+            if (!started.onDevice) Toast.makeText(this, R.string.voice_online_notice, Toast.LENGTH_LONG).show()
         }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -587,12 +583,12 @@ class MainActivity : ComponentActivity() {
         }
         dialog = AlertDialog.Builder(this).setTitle(R.string.offline_task_title).setView(box)
             .setPositiveButton(R.string.offline_start) { _, _ ->
-                recording?.stop()
-                recording = null
+                listening?.cancel()
+                listening = null
                 submitOffline(input.text.toString().trim(), spoken)
             }
-            .setNegativeButton(android.R.string.cancel) { _, _ -> recording?.stop(); recording = null }
-            .setOnDismissListener { recording?.stop(); recording = null }
+            .setNegativeButton(android.R.string.cancel) { _, _ -> listening?.cancel(); listening = null }
+            .setOnDismissListener { listening?.cancel(); listening = null }
             .show()
         input.requestFocus()
     }
@@ -603,7 +599,7 @@ class MainActivity : ComponentActivity() {
         CommandRouter.match(task)?.let { command ->
             val ok = SystemCommands.run(this, SkydiveWindows.instance, command)
             message = getString(if (ok) R.string.command_done else R.string.command_failed)
-            if (spoken && ok && command != CommandRouter.Command.LOCK) OpenAiVoice.speakIfSafe(this, message)
+            if (spoken && ok && command != CommandRouter.Command.LOCK) LocalVoice.speakIfSafe(this, message)
             return refresh()
         }
         if (ModelFiles.find(this) == null) {
@@ -627,28 +623,6 @@ class MainActivity : ComponentActivity() {
         val lower = task.lowercase()
         return entries.any { it.label.lowercase() in lower } ||
             listOf("password", "log in", "login", "sign in", "wifi", "wi-fi", "vault").any { it in lower }
-    }
-
-    private fun askApiKey() {
-        val input = EditText(this).apply {
-            hint = getString(R.string.openai_key_hint)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setSingleLine()
-        }
-        val box = FrameLayout(this).apply { setPadding(dp(24), dp(8), dp(24), 0); addView(input) }
-        dialog = AlertDialog.Builder(this).setTitle(R.string.openai_key_menu).setMessage(R.string.openai_key_explain)
-            .setView(box)
-            .setPositiveButton(R.string.vault_save) { _, _ ->
-                val key = input.text.toString().trim()
-                if (key.isEmpty()) return@setPositiveButton
-                OpenAiVoice.setKey(this, key)
-                Toast.makeText(this, R.string.openai_key_saved, Toast.LENGTH_SHORT).show()
-            }
-            .setNeutralButton(R.string.openai_key_clear) { _, _ ->
-                OpenAiVoice.setKey(this, null)
-                Toast.makeText(this, R.string.openai_key_cleared, Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton(android.R.string.cancel, null).show()
     }
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
@@ -723,7 +697,6 @@ class MainActivity : ComponentActivity() {
         private const val LOCAL_SCREEN = 3
         private const val NOTIFICATIONS = 4
         private const val TASK_MICROPHONE = 5
-        private val voiceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main + CoroutineName("Voice"))
         private val visible = MutableStateFlow<MainActivity?>(null)
         private val loginScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("ChatGPT sign-in"))
         private const val RETURN_TIMEOUT_MS = 180_000L

@@ -271,6 +271,7 @@ Report any place the value could leak that the tests cannot reach.
 | Prompt | Status | Where |
 |---|---|---|
 | P1 lock pause/resume | Built, wired, unit-tested. Device behaviour of MediaProjection on lock untested: if Android ends sharing, the task stops with a clear message instead of using a stale frame | `LockGate.kt`, `Orchestrator.kt`, `AgentForeground.kt`, `ScreenSource.kt` |
+| P1 online mode (Skydive) | Built, compiles, **untested on device**. Lock pauses the session instead of ending it: voice keeps going, phone control and video are refused until the user unlocks. If Android ends screen sharing on lock, the session ends with that reason | `kernel/.../SkydiveForeground.kt`, `SkydivePeer.kt` |
 | P2 system commands | Built, wired into the task dialog, matcher unit-tested | `CommandRouter.kt`, `SystemCommands.kt`, `MainActivity.kt` |
 | P3 SafetyPolicy | Built, wired, unit-tested | `safety/SafetyPolicy.kt`, `ScreenReader.kt` |
 | P4 payments | Built, wired, unit-tested. **Package list from memory: verify on device** | `safety/PaymentGuard.kt`, `safety/SafetyLists.kt` |

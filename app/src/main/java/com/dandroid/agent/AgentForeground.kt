@@ -10,7 +10,7 @@ import android.content.pm.ServiceInfo
 import com.dandroid.agent.safety.SafetyPolicy
 import com.dandroid.agent.vault.Placeholders
 import com.dandroid.agent.vault.Vault
-import com.dandroid.agent.voice.OpenAiVoice
+import com.dandroid.agent.voice.LocalVoice
 import android.media.projection.MediaProjectionManager
 import android.os.IBinder
 import android.util.Log
@@ -96,13 +96,15 @@ class AgentForeground : Service() {
                     if (LocalModel.state != LocalModel.State.Ready) status(getString(R.string.offline_loading))
                     val progress = launch {
                         while (true) {
-                            (LocalModel.state as? LocalModel.State.Loading)?.let {
-                                status(getString(R.string.offline_loading_percent, it.percent))
+                            when (val state = LocalModel.state) {
+                                is LocalModel.State.Loading -> status(getString(R.string.offline_loading_percent, state.percent))
+                                LocalModel.State.Tuning -> status(getString(R.string.offline_tuning))
+                                else -> Unit
                             }
                             delay(500)
                         }
                     }
-                    val model = try { LocalModel.ready(this@AgentForeground, files) } finally { progress.cancel() }
+                    val model = try { LocalModel.ready(this@AgentForeground, files, ::status) } finally { progress.cancel() }
                     shown.connected(false)
                     ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
                     source.settle()
@@ -182,8 +184,8 @@ class AgentForeground : Service() {
         current.value = null
         lockReceiver?.let { runCatching { unregisterReceiver(it) } }
         lockReceiver = null
-        // A spoken task gets a spoken answer, unless it could carry a secret (plan2 P8).
-        if (spoken && !reason.isNullOrBlank()) OpenAiVoice.speakIfSafe(applicationContext, reason)
+        // A spoken task gets a spoken answer, on the phone, unless it could carry a secret.
+        if (spoken && !reason.isNullOrBlank()) LocalVoice.speakIfSafe(applicationContext, reason)
         scope.cancel()
         gesture?.cancel()
         overlays?.close()

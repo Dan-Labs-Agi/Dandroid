@@ -46,8 +46,23 @@ class SkydiveForeground : android.app.Service() {
     private var peak = 0
     @Volatile var generation = -1L
         private set
+    /**
+     * True while the phone is locked. The session stays open and the voice conversation keeps
+     * going, but phone control is off: [SkydiveWindows.target] refuses the lock screen, so
+     * [observe] drops the input generation and every command and frame is rejected until unlock.
+     * Dandroid never unlocks the phone; the user does (plan2 P1, online mode).
+     */
+    @Volatile var paused = false
+        private set
     private val locked = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = end("Screen locked")
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> pause()
+                // SCREEN_ON covers phones without a secure lock, where USER_PRESENT may not follow.
+                Intent.ACTION_USER_PRESENT, Intent.ACTION_SCREEN_ON ->
+                    if (!getSystemService(KeyguardManager::class.java)!!.isKeyguardLocked) resume()
+            }
+        }
     }
     override fun onBind(intent: Intent?) = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -61,14 +76,13 @@ class SkydiveForeground : android.app.Service() {
         ax.dismissEndAlert()
         val manager = getSystemService(NotificationManager::class.java)!!
         manager.createNotificationChannel(NotificationChannel("session", getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW))
-        val stop = PendingIntent.getService(this, 0, Intent(this, javaClass).setAction("stop"), PendingIntent.FLAG_IMMUTABLE)
-        val note = Notification.Builder(this, "session").setSmallIcon(R.drawable.notification_cursor)
-            .setContentTitle(getString(R.string.session_active)).setContentText("Tap to stop sharing and control")
-            .setContentIntent(stop).setOngoing(true).build()
         val audio = if (task.isEmpty()) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
-        startForeground(1, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or audio)
+        startForeground(1, note(getString(R.string.session_active), "Tap to stop sharing and control"),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or audio)
         current.value = this
-        registerReceiver(locked, IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
+        registerReceiver(locked, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_USER_PRESENT)
+        }, RECEIVER_NOT_EXPORTED)
         try {
             screen = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
             controls = SkydiveOverlays(ax, timing.getJSONObject("overlay").getLong("announcementMs"))
@@ -82,6 +96,32 @@ class SkydiveForeground : android.app.Service() {
                 transport.getLong("skydiveCallMs"))
         } catch (_: Exception) { end("Could not start screen sharing. Check app control and try again.") }
         return START_NOT_STICKY
+    }
+
+    private fun note(title: String, text: String): Notification {
+        val stop = PendingIntent.getService(this, 0, Intent(this, javaClass).setAction("stop"), PendingIntent.FLAG_IMMUTABLE)
+        return Notification.Builder(this, "session").setSmallIcon(R.drawable.notification_cursor)
+            .setContentTitle(title).setContentText(text).setContentIntent(stop).setOngoing(true).build()
+    }
+
+    private fun pause() {
+        if (active !== this || paused) return
+        paused = true
+        observe() // locked: target() is null, so input is interrupted and every command refused
+        getSystemService(NotificationManager::class.java)!!
+            .notify(1, note(getString(R.string.session_paused_title), getString(R.string.session_paused_text)))
+        MainActivity.update(getString(R.string.session_paused_title))
+        Log.i("Dandroid", "Paused: phone locked")
+    }
+
+    private fun resume() {
+        if (active !== this || !paused) return
+        paused = false
+        observe() // unlocked: a fresh input generation, so only new pictures and commands count
+        getSystemService(NotificationManager::class.java)!!
+            .notify(1, note(getString(R.string.session_active), "Tap to stop sharing and control"))
+        MainActivity.update(getString(R.string.listening))
+        Log.i("Dandroid", "Resumed after unlock")
     }
 
     fun connected(voice: Boolean) {

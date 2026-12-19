@@ -5,6 +5,8 @@
     <string name="confirm_stop">Stop</string>
     <string name="agent_paused_locked">Paused: unlock your phone to continue</string>
     <string name="agent_resumed">Unlocked. Continuing…</string>
+    <string name="session_paused_title">Paused: phone locked</string>
+    <string name="session_paused_text">Still listening. Unlock to let Dandroid use your phone again.</string>
     <string name="agent_handoff">Finish this yourself: %1$s</string>
     <string name="command_done">Done</string>
     <string name="command_failed">Couldn\'t do that. Is Dandroid Controls turned on?</string>
@@ -27,16 +29,11 @@
     <string name="vault_unlock_title">Unlock the vault</string>
     <string name="vault_unlock_task">Unlock the vault for this task</string>
 
-    <!-- OpenAI speech (plan2 §7) -->
+    <!-- Android built-in speech (plan2 §6) -->
     <string name="voice_speak">🎤 Speak</string>
-    <string name="voice_stop">■ Stop</string>
-    <string name="voice_transcribing">Transcribing…</string>
-    <string name="voice_failed">Couldn\'t transcribe: %1$s</string>
-    <string name="voice_no_mic">Couldn\'t start the microphone.</string>
-    <string name="openai_key_menu">OpenAI API key</string>
-    <string name="openai_key_hint">sk-…</string>
-    <string name="openai_key_explain">Used to turn your spoken task into text and to speak replies. Your voice is sent to OpenAI, so never say a PIN, OTP or password: save those in the Vault.</string>
-    <string name="openai_key_saved">Key saved</string>
-    <string name="openai_key_clear">Remove</string>
-    <string name="openai_key_cleared">Key removed</string>
+    <string name="voice_stop">■ Done talking</string>
+    <string name="voice_transcribing">Finishing…</string>
+    <string name="voice_failed">Speech: %1$s</string>
+    <string name="voice_unavailable">This phone has no speech recognizer.</string>
+    <string name="voice_online_notice">This phone has no on-device speech recognizer, so your voice goes to its online one (usually Google). Don\'t say a PIN or password.</string>
 </resources>

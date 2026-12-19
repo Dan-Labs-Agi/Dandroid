@@ -2,6 +2,7 @@ package com.dandroid.agent
 
 import android.os.SystemClock
 import com.dandroid.agent.safety.SafetyPolicy
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import java.io.File
 
@@ -72,6 +73,9 @@ class Orchestrator(
             } catch (e: ActionParser.Invalid) {
                 if (++failures >= NO_PROGRESS_LIMIT) return Outcome.Stopped("The local model gave unreadable answers")
                 continue
+            } catch (e: TimeoutCancellationException) {
+                // Not a cancellation of the task: report it instead of ending the loop silently.
+                return Outcome.Stopped("The local model took too long to answer")
             }
             failures = 0
             when (val action = prediction.action) {

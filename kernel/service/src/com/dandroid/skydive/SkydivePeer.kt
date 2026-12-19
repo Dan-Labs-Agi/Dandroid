@@ -197,7 +197,8 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
             try {
                 if (closed) return@launch
                 val capturer = ScreenCapturerAndroid(permission, object : MediaProjection.Callback() {
-                    override fun onStop() = finish(null)
+                    // Android may end screen sharing when the phone locks; say why instead of a bare stop.
+                    override fun onStop() = finish(if (owner.paused) "Screen sharing ended while the phone was locked" else null)
                     override fun onCapturedContentResize(width: Int, height: Int) {
                         main.post { if (!closed) owner.observe() }
                     }
