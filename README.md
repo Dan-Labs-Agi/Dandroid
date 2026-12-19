@@ -1,11 +1,6 @@
-# Dandroid
-
-Best mobile use agent on phone, powered by Lenskart glasses.
-
-You’ll also need an ARM64 phone running **Android 13 or later**.
-
-
-
+<p align="center">
+  <img src="assets/banner.png" alt="Dandroid" width="100%" />
+</p>
 
 ## How to use
 
