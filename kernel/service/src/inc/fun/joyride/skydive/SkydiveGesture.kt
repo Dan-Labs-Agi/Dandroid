@@ -117,7 +117,7 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         }
         val accepted = try { ax.dispatchGesture(gesture, callback, main) }
         catch (e: RuntimeException) {
-            Log.w("Joyride", "Touch dispatch failed", e)
+            Log.w("Dandroid", "Touch dispatch failed", e)
             false
         }
         if (!accepted) done(false)

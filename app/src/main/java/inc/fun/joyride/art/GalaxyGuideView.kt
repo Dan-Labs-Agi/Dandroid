@@ -112,7 +112,7 @@ internal class GalaxyGuideView @JvmOverloads constructor(
             drawColor(surface)
             if (appInfo) drawInfo(step, phase) else drawAccess(step, phase)
         }
-        // The caption sits on Joyride's black background in both system themes.
+        // The caption sits on Dandroid's black background in both system themes.
         val caption = 0xffb5b5ba.toInt()
         label(if (appInfo) warningOnly else heading, 26f, 264f, 13f, caption)
         for (i in 0 until steps) {

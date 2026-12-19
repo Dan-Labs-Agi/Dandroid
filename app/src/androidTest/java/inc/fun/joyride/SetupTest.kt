@@ -191,7 +191,7 @@ class SetupTest {
                 assertTrue(a.button("Sign in with ChatGPT").isShown)
             }
             scenario.awaitText("I'm powered by ChatGPT")
-            scenario.awaitText("While in use, Joyride shares microphone and screen input with ChatGPT.")
+            scenario.awaitText("While in use, Dandroid shares microphone and screen input with ChatGPT.")
             scenario.awaitText("Sign in with ChatGPT")
             scenario.onActivity { a ->
                 val signIn = a.controls().filterIsInstance<SetupView>().single()
@@ -247,7 +247,7 @@ class SetupTest {
                 assertEquals(1, a.controls().filterIsInstance<Button>().count())
                 assertTrue(a.controls().none { it is EditText })
                 val start = a.button("Start")
-                assertEquals("Start Joyride with voice", start.contentDescription)
+                assertEquals("Start Dandroid with voice", start.contentDescription)
                 assertTrue(start.isLongClickable)
                 start.performClick()
                 assertTrue(a.button("Enable app access").isEnabled)
@@ -317,7 +317,7 @@ class SetupTest {
             val widget = idle.apply(context, FrameLayout(context))
             fun checkIdle() {
                 assertEquals(View.VISIBLE, widget.visibility)
-                assertEquals("Start Joyride", widget.contentDescription)
+                assertEquals("Start Dandroid", widget.contentDescription)
                 assertTrue(widget.hasOnClickListeners())
             }
             checkIdle()
@@ -336,7 +336,7 @@ class SetupTest {
         val provider = AppWidgetManager.getInstance(context).installedProviders
             .single { it.provider.packageName == context.packageName }
         assertEquals(context.getString(R.string.app_name), context.applicationInfo.loadLabel(context.packageManager).toString())
-        assertEquals("Start Joyride", provider.loadLabel(context.packageManager))
+        assertEquals("Start Dandroid", provider.loadLabel(context.packageManager))
         assertEquals("Start a voice session with Joy.", provider.loadDescription(context).toString())
         assertEquals(1, provider.targetCellWidth)
         assertEquals(1, provider.targetCellHeight)

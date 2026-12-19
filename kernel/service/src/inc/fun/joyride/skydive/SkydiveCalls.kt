@@ -72,7 +72,7 @@ internal class SkydiveCalls(
                 engine.evaluate<Unit>("const timing = " + asset("skydive/timing.json") + ";\n" + code + "\nvoid 0;")
                 pump = engine.compile("pump()", "message.js")
             } catch (e: Exception) {
-                android.util.Log.e("Joyride", "Protocol initialization failed " + e.javaClass.simpleName)
+                android.util.Log.e("Dandroid", "Protocol initialization failed " + e.javaClass.simpleName)
                 main.post { end(Outcome.FAILED) }
             }
         }

@@ -172,7 +172,7 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
             } catch (e: SkydiveSignaling.Status) {
                 finish("Skydive HTTP ${e.code} ${e.category}", e.accessDenied())
             } catch (e: Exception) {
-                Log.w("Joyride", "$stage failed: " + e.javaClass.simpleName)
+                Log.w("Dandroid", "$stage failed: " + e.javaClass.simpleName)
                 finish("$stage failed")
             }
         }

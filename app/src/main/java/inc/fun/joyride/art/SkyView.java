@@ -34,7 +34,7 @@ final class SkyView extends KineticView {
         slop = ViewConfiguration.get(context).getScaledTouchSlop();
         motion = new UnwrapMotion(getResources().getDisplayMetrics().density, scene != Scene.WELCOME);
         renderer = new UnwrapRenderer(getResources(), motion, scene, error -> post(() -> {
-            Log.w("Joyride", "Could not render artwork: " + error);
+            Log.w("Dandroid", "Could not render artwork: " + error);
             if (isAttachedToWindow()) listener.failed();
         }));
         orbit = renderer.orbit;

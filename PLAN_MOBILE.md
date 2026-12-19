@@ -1,6 +1,6 @@
-# PLAN_MOBILE — on-device mobile-use agent inside Joyride
+# PLAN_MOBILE — on-device mobile-use agent inside Dandroid
 
-A second agent mode for Joyride: OpenAI plans, orchestrates and verifies; **Sico-GUI-0.8B runs locally
+A second agent mode for Dandroid: OpenAI plans, orchestrates and verifies; **Sico-GUI-0.8B runs locally
 through QVAC** and predicts every UI action; the existing accessibility service executes them.
 
 Status: plan only. Nothing here is built or measured yet. Research date: 2026-12-19.
@@ -32,8 +32,8 @@ only be settled by running it on a phone. That run is Gate 0 (§2) and blocks al
 | Vision projector | Qwen3.5 ViT (patch 16, merge 2 → one token per 32×32 px). Projector frozen during fine-tune. Community mmproj GGUFs exist: f16 205 MB, Q8_0 116 MB | `projectionModelSrc` in `modelConfig`; images passed as file paths (`QvacContentPart.Media(path)`). Documented VLMs: Qwen3-VL, SmolVLM2, Qwen2.5-Omni. Qwen3.5 vision is **not** on the documented list | **Biggest unknown.** fabric's mtmd must support the Qwen3.5 projector. Must test |
 | Custom model loading | No official GGUF; three community repos | JS docs: `modelSrc` takes a local path, HTTPS URL or registry constant. Kotlin examples only show registry constants, but the helper takes a plain `src` string | **Probably OK.** Must test a HuggingFace URL and a local path from Kotlin |
 | Action format | Plain text: `<think>…</think><summary>…</summary><tool_call>{JSON}</tool_call>`. 12 actions, coordinates normalised 0–1000 | Token stream; also has grammar / `json_schema` options | **OK, with one rule:** do **not** enable QVAC tool mode. The GGUF template's tool format is Qwen XML (`<function=…>`), which is not what Sico was trained to emit. We send Sico's own system prompt and parse raw text |
-| Build | — | arm64-v8a only, API 29+, compileSdk 36+, Kotlin 2.3+ | **OK.** Joyride is arm64-only, minSdk 33, compileSdk 37, Kotlin 2.3.10 |
-| License | MIT (plus base model's licence) | Apache-2.0 | OK with Joyride's MIT |
+| Build | — | arm64-v8a only, API 29+, compileSdk 36+, Kotlin 2.3+ | **OK.** Dandroid is arm64-only, minSdk 33, compileSdk 37, Kotlin 2.3.10 |
+| License | MIT (plus base model's licence) | Apache-2.0 | OK with Dandroid's MIT |
 
 Facts that shape the design:
 
@@ -96,7 +96,7 @@ If a check fails:
 
 ---
 
-## 3. How it fits into Joyride
+## 3. How it fits into Dandroid
 
 Reuse what exists; add one package; touch the Skydive code in three small places.
 
@@ -104,7 +104,7 @@ Reuse what exists; add one package; touch the Skydive code in three small places
 
 | Existing | Used for |
 |---|---|
-| `SkydiveWindows` (accessibility service) | Gesture dispatch, global actions, `target()` safety gate: refuses on lock screen, password fields, permission/installer dialogs and Joyride's own windows |
+| `SkydiveWindows` (accessibility service) | Gesture dispatch, global actions, `target()` safety gate: refuses on lock screen, password fields, permission/installer dialogs and Dandroid's own windows |
 | `SkydiveGesture.apply(method, params, width, height, done)` | Taps, long-presses, drags. It scales from "picture" coordinates, so passing `width = height = 1000` consumes Sico's 0–1000 coordinates **directly**, with no conversion code |
 | `SkydiveEditor.apply(...)` | Text entry and Enter, with the existing password-field refusal |
 | `SkydiveOverlays` / `SkydivePointer` | The on-screen cursor showing where the agent taps |
@@ -266,7 +266,7 @@ on which devices. "Very fast" depends on that measurement more than on anything 
 | User touches the screen | Agent pauses (existing `TYPE_TOUCH_INTERACTION_START` hook), resume from the UI |
 | Screen off / lock / rotation | End run (same as Skydive) |
 | Risky steps (send, pay, delete, install, share, post) | OpenAI sets `risky`; the loop asks for confirmation before acting |
-| Never automated | Password fields, permission and installer dialogs, Joyride itself (all already enforced by `SkydiveWindows.target()`) |
+| Never automated | Password fields, permission and installer dialogs, Dandroid itself (all already enforced by `SkydiveWindows.target()`) |
 | Privacy | First run states plainly that screenshots go to OpenAI during a task. Screenshots stay in memory and one overwritten cache file; logs keep action text, not images |
 
 ---

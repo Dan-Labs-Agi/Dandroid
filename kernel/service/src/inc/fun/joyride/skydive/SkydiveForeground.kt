@@ -90,7 +90,7 @@ class SkydiveForeground : android.app.Service() {
         controls?.connected(voice)
         MainActivity.update(getString(if (voice) R.string.listening else R.string.working))
         observe()
-        Log.i("Joyride", "Connected in ${SystemClock.elapsedRealtime()-start} ms")
+        Log.i("Dandroid", "Connected in ${SystemClock.elapsedRealtime()-start} ms")
     }
 
     private fun captureSize() = SkydiveVideo.captureSize(screen.width(), screen.height())
@@ -140,7 +140,7 @@ class SkydiveForeground : android.app.Service() {
             inSecond = 0
         }
         peak = maxOf(peak, ++inSecond)
-        if (++count == 1) Log.i("Joyride", "First picture ${w}x$h in ${SystemClock.elapsedRealtime()-start} ms")
+        if (++count == 1) Log.i("Dandroid", "First picture ${w}x$h in ${SystemClock.elapsedRealtime()-start} ms")
         return true
     }
 
@@ -188,7 +188,7 @@ class SkydiveForeground : android.app.Service() {
         val pillShown = try {
             timedOut && reason != null && controls?.showEndPill(reason) == true
         } catch (e: RuntimeException) {
-            Log.w("Joyride", "Could not show timeout message", e)
+            Log.w("Dandroid", "Could not show timeout message", e)
             false
         }
         if (!pillShown) controls?.close()
@@ -204,11 +204,11 @@ class SkydiveForeground : android.app.Service() {
                 if (launcher != null && ax.target()?.app == launcher) {
                     ax.startActivity(Intent(ax, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
-            }.onFailure { Log.w("Joyride", "Could not return to Joyride") }
+            }.onFailure { Log.w("Dandroid", "Could not return to Dandroid") }
         } else MainActivity.update(reason.orEmpty())
         val message = reason ?: "Session ended"
         if (reason != null && !pillShown && !accessDenied) Toast.makeText(this, reason, Toast.LENGTH_SHORT).show()
-        Log.i("Joyride", "$message · $count usable frames · peak $peak in one second")
+        Log.i("Dandroid", "$message · $count usable frames · peak $peak in one second")
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
