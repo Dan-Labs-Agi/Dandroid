@@ -28,6 +28,8 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.text.InputType
+import android.text.method.PasswordTransformationMethod
+import android.view.inputmethod.EditorInfo
 import com.dandroid.agent.AgentForeground
 import com.dandroid.agent.CommandRouter
 import com.dandroid.agent.LocalModel
@@ -289,7 +291,7 @@ class MainActivity : ComponentActivity() {
         return false
     }
 
-    private class PairingCleanupFailed(cause: Exception) : Exception(cause)
+    private class ConsentCleanupFailed(cause: Exception) : Exception(cause)
 
     private fun signIn() {
         val switching = page == Page.HOME
@@ -335,23 +337,28 @@ class MainActivity : ComponentActivity() {
                         // A connection made while the browser was open still belongs to the old account.
                         if (switching) GlassesService.current?.stopEverything()
                     }
-                    // Revoke the old gateway before ChatLogin can commit the new account.
+                    // Revoke before ChatLogin can commit another account or workspace.
                     try {
                         VoiceSettings(app).clear()
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
-                        throw PairingCleanupFailed(e)
+                        throw ConsentCleanupFailed(e)
                     }
                 })
             }.exceptionOrNull()
             withContext(Dispatchers.Main) {
                 finishCallback()
-                if (switching && failure == null) GlassesService.current?.stopEverything()
                 signing = false
+                if (failure == null) {
+                    if (switching) GlassesService.current?.stopEverything()
+                    else GlassesService.current?.credentialsChanged()
+                }
                 finishingLogin = false
                 signInError = when (failure) {
                     null -> null
                     is ActivityNotFoundException -> "A web browser is required."
-                    is PairingCleanupFailed -> "Couldn’t remove the previous Dan glasses pairing. Unlock your phone and try again."
+                    is ConsentCleanupFailed -> "Couldn’t turn off glasses voice. Check phone storage and try again."
                     is ChatLogin.Denied -> "Sign-in didn’t complete. Try again."
                     is UnknownHostException -> "Couldn’t reach OpenAI. Check your connection and try again."
                     is TimeoutCancellationException, is java.net.SocketTimeoutException -> "Sign-in timed out. Try again."
@@ -481,7 +488,7 @@ class MainActivity : ComponentActivity() {
             awaitingLogin = false
             GlassesService.current?.stopEverything()
             runCatching { VoiceSettings(this).clear() }.onFailure {
-                Toast.makeText(this, "Check voice pairing in Dan glasses.", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "Couldn’t save glasses voice settings. Check phone storage.", Toast.LENGTH_LONG).show()
             }
             login.signOut()
             setup.edit().remove("finished").apply()
@@ -691,25 +698,69 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun askApiKey() {
+        GlassesService.current?.stopTalk()
         val input = EditText(this).apply {
             hint = getString(R.string.openai_key_hint)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setSingleLine()
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            // Android's default password transformation briefly reveals the last character.
+            transformationMethod = object : PasswordTransformationMethod() {
+                override fun getTransformation(source: CharSequence, view: View) = object : CharSequence {
+                    override val length get() = source.length
+                    override fun get(index: Int) = '•'
+                    override fun subSequence(startIndex: Int, endIndex: Int) = "•".repeat(endIndex - startIndex)
+                    override fun toString() = subSequence(0, length)
+                }
+            }
+            imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            isSaveEnabled = false
+            isSaveFromParentEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+            importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
         }
         val box = FrameLayout(this).apply { setPadding(dp(24), dp(8), dp(24), 0); addView(input) }
-        dialog = AlertDialog.Builder(this).setTitle(R.string.openai_key_menu).setMessage(R.string.openai_key_explain)
+        val prompt = AlertDialog.Builder(this).setTitle(R.string.openai_key_menu).setMessage(R.string.openai_key_explain)
             .setView(box)
-            .setPositiveButton(R.string.vault_save) { _, _ ->
-                val key = input.text.toString().trim()
-                if (key.isEmpty()) return@setPositiveButton
-                OpenAiVoice.setKey(this, key)
-                Toast.makeText(this, R.string.openai_key_saved, Toast.LENGTH_SHORT).show()
+            .setPositiveButton(R.string.vault_save) { _, _ -> updateApiKey(input.text.toString().trim()) }
+            .setNeutralButton(R.string.openai_key_clear) { _, _ -> updateApiKey(null) }
+            .setNegativeButton(android.R.string.cancel, null)
+            .setOnDismissListener { source ->
+                input.text.clear()
+                phoneInputs--
+                if (dialog === source) dialog = null
             }
-            .setNeutralButton(R.string.openai_key_clear) { _, _ ->
-                OpenAiVoice.setKey(this, null)
-                Toast.makeText(this, R.string.openai_key_cleared, Toast.LENGTH_SHORT).show()
+            .create()
+        prompt.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog = prompt
+        phoneInputs++
+        prompt.show()
+        prompt.getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured = true
+        prompt.getButton(AlertDialog.BUTTON_NEUTRAL).filterTouchesWhenObscured = true
+    }
+
+    private fun updateApiKey(key: String?) {
+        val app = applicationContext
+        phoneInputs++
+        voiceScope.launch {
+            try {
+                val result = try {
+                    withContext(Dispatchers.IO) { OpenAiVoice.setKey(app, key) }
+                    if (key == null) R.string.openai_key_cleared else R.string.openai_key_saved
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: IllegalArgumentException) {
+                    R.string.openai_key_invalid
+                } catch (_: Exception) {
+                    R.string.openai_key_failed
+                }
+                // A write failure can still have revoked consent for the previous key.
+                if (result != R.string.openai_key_invalid) GlassesService.current?.credentialsChanged()
+                Toast.makeText(app, result, Toast.LENGTH_LONG).show()
+            } finally {
+                phoneInputs--
             }
-            .setNegativeButton(android.R.string.cancel, null).show()
+        }
     }
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
@@ -830,7 +881,8 @@ class MainActivity : ComponentActivity() {
         internal val phoneBusy get() = phoneInputs > 0 || signing
 
         private var finishingLogin = false
-        private var signing = false
+        @Volatile internal var signing = false
+            private set
         private var browserUrl: Uri? = null
         private var cancelCallback: (() -> Unit)? = null
         private var signInError: String? = null

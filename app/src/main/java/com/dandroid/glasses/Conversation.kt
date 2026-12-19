@@ -76,7 +76,6 @@ internal class Conversation {
     var speaking = false; private set
     val active get() = state == State.OPENING || state == State.LIVE
     val standby get() = state == State.STANDBY
-    private var sustainedVad = false
     private var downAt: Long? = null
     private var deadline = 0L
     private var playbackDeadline = 0L
@@ -144,10 +143,9 @@ internal class Conversation {
         return true
     }
 
-    fun ready(now: Long, model: String): Boolean {
+    fun ready(now: Long): Boolean {
         if (state != State.OPENING || now >= deadline) return false
         state = State.LIVE
-        sustainedVad = model == "gpt-realtime" || model == "gpt-realtime-2.1"
         deadline = now + SILENCE_MS
         return true
     }
@@ -157,15 +155,14 @@ internal class Conversation {
 
     fun speech(now: Long, active: Boolean) {
         if (!liveAt(now)) return
-        // Transcript activity is a pulse: only VAD guarantees a matching speech-stopped edge.
-        speaking = sustainedVad && active
+        speaking = active
         deadline = maxOf(deadline, now + SILENCE_MS)
     }
 
     private fun backlog(queuedMs: Int, bufferMs: Int) =
         queuedMs.coerceIn(0, 30_000) + bufferMs.coerceIn(0, 8_000)
 
-    /** Live can stream silence indefinitely. Track the last audible sample within the 16 kHz queue. */
+    /** Track the last audible sample within the 16 kHz queue. */
     fun playback(now: Long, samples: ShortArray, queuedMs: Int, bufferMs: Int): Int {
         if (!liveAt(now)) return 0
         val total = backlog(queuedMs, bufferMs)

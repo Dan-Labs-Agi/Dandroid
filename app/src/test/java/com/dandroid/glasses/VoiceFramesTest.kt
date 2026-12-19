@@ -1,6 +1,5 @@
 package com.dandroid.glasses
 
-import okio.ByteString.Companion.toByteString
 import org.junit.Assert.*
 import org.junit.Test
 import java.nio.ByteBuffer
@@ -145,40 +144,7 @@ class VoiceFramesTest {
         assertFalse(frames.hasFrame)
     }
 
-    @Test fun gatewayModelsRequireTheirNativeSampleRate() {
-        assertTrue(validVoiceFormat("gpt-live-1.2", 16_000))
-        assertFalse(validVoiceFormat("gpt-live-1.2", 24_000))
-        for (model in listOf("gpt-realtime", "gpt-realtime-2.1", "chatgpt-realtime")) {
-            assertTrue(validVoiceFormat(model, 24_000))
-            assertFalse(validVoiceFormat(model, 16_000))
-            assertFalse(validVoiceFormat(model, 48_000))
-        }
-        assertFalse(validVoiceFormat("unknown", 24_000))
-    }
-
-    @Test fun interruptsDiscardInFlightAudioAndResetFilterHistory() {
-        val output = VoicePlayback(24_000)
-        val loud = ByteArray(640) { 64 }.toByteString()
-        val quiet = ByteArray(960).toByteString()
-        assertTrue(output.decode(loud)!!.any { it != 0.toShort() })
-        output.interrupt()
-        assertNull(output.decode(loud))
-        output.onInterrupt(ack = true)
-        assertArrayEquals(ShortArray(320), output.decode(quiet))
-        output.decode(loud)
-        output.onInterrupt(ack = false)
-        assertArrayEquals(ShortArray(320), output.decode(quiet))
-
-        output.interrupt()
-        output.interrupt()
-        output.onInterrupt(ack = false)
-        output.onInterrupt(ack = true)
-        assertNull(output.decode(loud))
-        output.onInterrupt(ack = true)
-        assertArrayEquals(ShortArray(320), output.decode(quiet))
-    }
-
-    @Test fun gatewayClosingStopsScheduledWritesButDrainsEarlierEventsInOrder() {
+    @Test fun socketClosingStopsScheduledWritesButDrainsEarlierEventsInOrder() {
         val queue = ArrayDeque<Runnable>()
         val inbox = VoiceInbox { queue.addLast(it) }
         val events = mutableListOf<String>()
@@ -194,7 +160,7 @@ class VoiceFramesTest {
         assertEquals(listOf("ready", "error", "end"), events)
     }
 
-    @Test fun queuedGatewayErrorWinsOverTheCloseNotification() {
+    @Test fun queuedServerErrorWinsOverTheCloseNotification() {
         val queue = ArrayDeque<Runnable>()
         val inbox = VoiceInbox { queue.addLast(it) }
         val errors = mutableListOf<String>()
@@ -204,14 +170,7 @@ class VoiceFramesTest {
         assertEquals(listOf("transport"), errors)
     }
 
-    @Test fun transportErrorGivesNetworkAdviceInsteadOfAccountAdvice() {
-        val transport = voiceGatewayError("upstream_transport")
-        assertTrue(transport.contains("network", ignoreCase = true))
-        assertFalse(transport.contains("account", ignoreCase = true))
-        assertTrue(voiceGatewayError("upstream_error").contains("account", ignoreCase = true))
-    }
-
-    @Test fun closeRejectsQueuedAndLateGatewayFrames() {
+    @Test fun closeRejectsQueuedAndLateServerFrames() {
         val queue = ArrayDeque<Runnable>()
         val inbox = VoiceInbox { queue.addLast(it) }
         var delivered = 0

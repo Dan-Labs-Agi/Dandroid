@@ -1,7 +1,0 @@
-<network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
-    <!-- adb reverse to the developer's loopback-only voice gateway. Remote gateways require TLS. -->
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">127.0.0.1</domain>
-    </domain-config>
-</network-security-config>

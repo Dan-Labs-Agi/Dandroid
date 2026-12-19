@@ -26,6 +26,7 @@ import android.widget.TextView
 import android.widget.VideoView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import com.dandroid.agent.voice.OpenAiVoice
 import com.dandroid.art.HomeView
 import com.dandroid.art.SetupView
 import com.dandroid.art.WelcomeView
@@ -159,14 +160,97 @@ class SetupTest {
         }
     }
 
-    @Test fun signedOutGlassesOfferScanningButNotVoicePairing() = withSetup(true, false) {
+    @Test fun signedOutGlassesOfferScanningAndLocalWakeButNotRealtime() = withSetup(true, false) {
         ActivityScenario.launch(GlassesActivity::class.java).use { scenario ->
             scenario.awaitText("Scan nearby")
             scenario.onActivity { a ->
-                assertFalse(a.button("Pair OpenAI voice").isEnabled)
-                assertTrue(a.controls().filterIsInstance<TextView>().any { "Sign in to Dandroid with ChatGPT" in it.text })
+                assertFalse(a.button("Enable OpenAI Realtime").isEnabled)
+                assertTrue(a.controls().filterIsInstance<TextView>().any {
+                    "Sign in to Dandroid with ChatGPT" in it.text && "local “Hey Dani”" in it.text
+                })
                 assertTrue(a.controls().none { it is EditText })
             }
+        }
+    }
+
+    @Test fun chatGptSignInAloneDirectsGlassesUsersToTheApiKeyMenu() = withSetup(true, true, true) {
+        assumeFalse(OpenAiVoice.hasKey(context))
+        ActivityScenario.launch(GlassesActivity::class.java).use { scenario ->
+            scenario.onActivity { a ->
+                assertFalse(a.button("Enable OpenAI Realtime").isEnabled)
+                assertTrue(a.controls().filterIsInstance<TextView>().any { "More options → OpenAI API key" in it.text })
+                assertTrue(a.controls().none { it is EditText })
+            }
+        }
+    }
+
+    @Test fun glassesRequirePaidVoiceConsentAndDisablingKeepsThePhoneKey() {
+        val isolated = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
+                super.getSharedPreferences("test-glasses-$name", mode)
+        }
+        val login = isolated.getSharedPreferences("account", Context.MODE_PRIVATE)
+        val openai = isolated.getSharedPreferences("openai", Context.MODE_PRIVATE)
+        try {
+            login.edit().clear().commit()
+            OpenAiVoice.setKey(isolated, "sk-" + "x".repeat(48))
+            val encrypted = checkNotNull(openai.getString("key", null))
+            val settings = VoiceSettings(isolated)
+            assertTrue(settings.keyAvailable)
+            assertFalse(settings.hasKey)
+            login.edit().putString("session", "test-only").commit()
+            assertFalse(settings.hasKey)
+            settings.enable()
+            assertTrue(settings.hasKey)
+            assertEquals(encrypted, openai.getString("key", null))
+            settings.clear()
+            assertFalse(settings.hasKey)
+            assertFalse(login.contains("glassesVoice"))
+            assertEquals(encrypted, openai.getString("key", null))
+        } finally {
+            context.deleteSharedPreferences("test-glasses-account")
+            context.deleteSharedPreferences("test-glasses-openai")
+        }
+    }
+
+    @Test fun failedGlassesConsentSaveRestoresThePreviousChoice() {
+        val name = "test-failed-glasses-consent"
+        val stored = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+        // A failed commit still updates Android’s in-memory map.
+        val failing = object : SharedPreferences by stored {
+            override fun edit(): SharedPreferences.Editor {
+                val editor = stored.edit()
+                return object : SharedPreferences.Editor by editor {
+                    override fun putBoolean(key: String, value: Boolean): SharedPreferences.Editor {
+                        editor.putBoolean(key, value)
+                        return this
+                    }
+                    override fun remove(key: String): SharedPreferences.Editor {
+                        editor.remove(key)
+                        return this
+                    }
+                    override fun commit(): Boolean {
+                        editor.apply()
+                        return false
+                    }
+                }
+            }
+        }
+        try {
+            for (enable in listOf(true, false)) {
+                if (enable) stored.edit().remove("glassesVoice").commit()
+                else stored.edit().putBoolean("glassesVoice", true).commit()
+                try {
+                    VoiceSettings.saveConsent(failing, enable)
+                    fail("Saving consent must report the disk failure")
+                } catch (_: IllegalStateException) {
+                    if (enable) assertFalse(stored.contains("glassesVoice"))
+                    else assertTrue(stored.getBoolean("glassesVoice", false))
+                }
+            }
+        } finally {
+            context.deleteSharedPreferences(name)
         }
     }
 
@@ -208,42 +292,6 @@ class SetupTest {
         assertTrue(waitingForAndroid.approve())
         now++
         assertNull(waitingForAndroid.approvedText)
-    }
-
-    @Test fun failedPairingSaveRestoresThePreviousInMemoryValue() {
-        val name = "test-failed-voice-save"
-        val stored = context.getSharedPreferences(name, Context.MODE_PRIVATE)
-        // Android updates the memory map before commit reports a disk failure.
-        val failing = object : SharedPreferences by stored {
-            override fun edit(): SharedPreferences.Editor {
-                val editor = stored.edit()
-                return object : SharedPreferences.Editor by editor {
-                    override fun putString(key: String, value: String?): SharedPreferences.Editor {
-                        editor.putString(key, value)
-                        return this
-                    }
-                    override fun commit(): Boolean {
-                        editor.apply()
-                        return false
-                    }
-                }
-            }
-        }
-        try {
-            for (previous in listOf(null, "previous")) {
-                stored.edit().putString("pairing", previous).commit()
-                try {
-                    VoiceSettings.saveEncrypted(failing, "replacement")
-                    fail("Saving must report the disk failure")
-                } catch (_: IllegalStateException) {
-                    assertEquals(previous, stored.getString("pairing", null))
-                    assertEquals(previous != null, stored.contains("pairing"))
-                }
-            }
-        } finally {
-            stored.edit().clear().commit()
-            context.deleteSharedPreferences(name)
-        }
     }
 
     @Test fun deniedSessionReplacesStartOnHomeAcrossRotation() = withSetup(true, true, true) {

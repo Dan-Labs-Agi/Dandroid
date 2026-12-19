@@ -21,15 +21,11 @@ import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.*
 import android.provider.Settings
-import android.text.InputType
-import android.text.method.PasswordTransformationMethod
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
-import android.view.WindowManager
-import android.view.inputmethod.EditorInfo
 import android.widget.*
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -45,7 +41,8 @@ private val muted = 0xffa1a1a6.toInt()
 class GlassesActivity : ComponentActivity(), GlassesService.Ui {
     private val adapter by lazy { getSystemService(BluetoothManager::class.java)?.adapter }
     private val settings by lazy { VoiceSettings(applicationContext) }
-    private var pairingDialog: AlertDialog? = null
+    private var consentDialog: AlertDialog? = null
+    private var realtimeEnabled = false
     private var volumeMenu: PopupMenu? = null
     private var service: GlassesService? = null
     private var bound = false
@@ -78,9 +75,8 @@ class GlassesActivity : ComponentActivity(), GlassesService.Ui {
     private lateinit var wake: Switch
     private lateinit var review: LinearLayout
     private lateinit var task: TextView
-    private lateinit var pairingStatus: TextView
-    private lateinit var pairVoice: Button
-    private lateinit var unpairVoice: Button
+    private lateinit var realtimeStatus: TextView
+    private lateinit var realtimeAction: Button
     private lateinit var tests: LinearLayout
     private lateinit var level: ProgressBar
     private lateinit var packets: TextView
@@ -142,7 +138,7 @@ class GlassesActivity : ComponentActivity(), GlassesService.Ui {
         super.onResume()
         resumed = true
         notificationsGranted = granted(POST_NOTIFICATIONS)
-        showPairingStatus()
+        showRealtimeStatus()
         updateBluetooth()
         scanIfRequested()
     }
@@ -155,7 +151,7 @@ class GlassesActivity : ComponentActivity(), GlassesService.Ui {
 
     override fun onStop() {
         scanRequested = false
-        pairingDialog?.dismiss()
+        consentDialog?.dismiss()
         unregisterReceiver(bluetoothChanged)
         detach()
         if (bound) unbindService(connection)
@@ -340,83 +336,42 @@ class GlassesActivity : ComponentActivity(), GlassesService.Ui {
         }
     }
 
-    private fun showPairingStatus(message: String = "") {
+    private fun showRealtimeStatus() {
         val signedIn = settings.signedIn
-        val saved = signedIn && settings.hasKey
-        pairVoice.text = if (saved) "Change pairing code" else "Pair OpenAI voice"
-        pairVoice.isEnabled = signedIn
-        pairVoice.alpha = if (signedIn) 1f else .5f
-        unpairVoice.isVisible = saved
-        pairingStatus.show(if (signedIn) message else
-            "Sign in to Dandroid with ChatGPT for Talk and phone controls. You can connect and test your glasses without signing in.")
+        val available = signedIn && settings.keyAvailable
+        realtimeEnabled = available && settings.hasKey
+        realtimeAction.text = if (realtimeEnabled) "Disable OpenAI Realtime" else "Enable OpenAI Realtime"
+        realtimeAction.isEnabled = available
+        realtimeAction.alpha = if (available) 1f else .5f
+        realtimeStatus.show(when {
+            !signedIn -> "Sign in to Dandroid with ChatGPT to use Talk. Bluetooth and local “Hey Dani” detection work without signing in."
+            !available -> "On the Dandroid home screen, open More options → OpenAI API key to add your key."
+            realtimeEnabled -> "On for glasses. Disabling ends any conversation but keeps your API key on this phone."
+            else -> "Off for glasses. Your saved API key won’t be used for glasses until you enable it."
+        })
     }
 
-    private fun savePairing(code: String) {
+    private fun setRealtime(enabled: Boolean) {
         try {
-            if (code.isEmpty()) settings.clear() else settings.save(code)
-        } catch (_: IllegalArgumentException) {
-            pairingStatus.show("Invalid pairing code. Check the address and code from your computer.")
-            return
-        } catch (_: Exception) {
-            pairingStatus.show("Couldn’t update the pairing securely. Unlock your phone and try again.")
+            if (enabled) settings.enable() else settings.clear()
+        } catch (_: IllegalStateException) {
+            if (!enabled) service?.credentialsChanged()
+            showRealtimeStatus()
+            if (realtimeAction.isEnabled) realtimeStatus.show("Couldn’t save your glasses voice setting. Try again.")
             return
         }
+        showRealtimeStatus()
         service?.credentialsChanged()
-        showPairingStatus(if (code.isEmpty()) "Voice pairing removed." else "Pairing code saved on this phone.")
     }
 
-    private fun enterPairingCode() {
-        val input = EditText(this).apply {
-            hint = "Voice pairing code"
-            isSingleLine = true
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or
-                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            // Android's default password transformation briefly reveals the most recent character.
-            transformationMethod = object : PasswordTransformationMethod() {
-                override fun getTransformation(source: CharSequence, view: View) = object : CharSequence {
-                    override val length get() = source.length
-                    override fun get(index: Int) = '•'
-                    override fun subSequence(startIndex: Int, endIndex: Int) = "•".repeat(endIndex - startIndex)
-                    override fun toString() = subSequence(0, length)
-                }
-            }
-            imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_FLAG_NO_EXTRACT_UI
-            isSaveEnabled = false
-            isSaveFromParentEnabled = false
-            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
-            importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
-        }
-        val fields = column().apply {
-            setPadding(dp(24), dp(8), dp(24), 0)
-            add(input)
-        }
-        pairingDialog = AlertDialog.Builder(this)
-            .setTitle("Pair OpenAI voice")
-            .setMessage("Use your computer’s gateway code: wss://your-host/voice#code, or just the code for USB with adb reverse. Never enter an API key or ChatGPT credentials. Changing the code ends the current conversation.")
-            .setView(fields)
+    private fun confirmRealtime() {
+        consentDialog = AlertDialog.Builder(this)
+            .setTitle("Enable paid voice for glasses?")
+            .setMessage("Talk and hands-free “Hey Dani” can start conversations that send glasses audio directly from this phone to OpenAI. OpenAI bills your API account separately from ChatGPT. Wake detection stays on this phone.")
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Save") { _, _ ->
-                val code = input.text.toString().trim()
-                if (code.isNotEmpty()) savePairing(code) else pairingStatus.show("Enter a voice pairing code to save it.")
-            }
-            .create().apply {
-                window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                setOnDismissListener {
-                    input.text.clear()
-                    if (pairingDialog === this) pairingDialog = null
-                }
-                show()
-            }
-    }
-
-    private fun confirmRemoval() {
-        pairingDialog = AlertDialog.Builder(this)
-            .setTitle("Remove voice pairing?")
-            .setMessage("This ends any active conversation. Your glasses stay connected.")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Remove") { _, _ -> savePairing("") }
-            .setOnDismissListener { if (pairingDialog === it) pairingDialog = null }
-            .show()
+            .setPositiveButton("Enable paid voice") { _, _ -> setRealtime(true) }
+            .setOnDismissListener { if (consentDialog === it) consentDialog = null }
+            .show().apply { getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured = true }
     }
 
     private fun dismissVolumeMenu() {
@@ -444,7 +399,7 @@ class GlassesActivity : ComponentActivity(), GlassesService.Ui {
         voiceStatus.show(link?.voiceStatus.orEmpty())
         voice.isVisible = connected || talking || handsFree
         talk.show(if (talking) "End" else "Talk")
-        talk.isEnabled = connected || talking
+        talk.isEnabled = talking || (connected && realtimeEnabled)
         talk.alpha = if (talk.isEnabled) 1f else .5f
         wake.isEnabled = handsFree || connected
         wake.isChecked = handsFree
@@ -577,14 +532,14 @@ class GlassesActivity : ComponentActivity(), GlassesService.Ui {
         }
         page.add(notifications, 20)
 
-        page.add(label("OpenAI voice", 18, ink).apply { isAccessibilityHeading = true }, 28)
-        page.add(label("For voice, sign in to Codex with ChatGPT on your computer, then pair its voice gateway here. This sign-in is separate from Dandroid’s. No API key is needed by default. Optional API mode is billed separately."), 8)
-        pairingStatus = liveLabel()
-        page.add(pairingStatus, 8)
-        pairVoice = button("Pair OpenAI voice") { enterPairingCode() }
-        unpairVoice = button("Remove pairing code") { confirmRemoval() }
-        page.add(pairVoice, 12)
-        page.add(unpairVoice, 8)
+        page.add(label("OpenAI Realtime", 18, ink).apply { isAccessibilityHeading = true }, 28)
+        page.add(label("Talk uses your OpenAI API key on this phone. API usage is billed separately from ChatGPT."), 8)
+        realtimeStatus = liveLabel()
+        page.add(realtimeStatus, 8)
+        realtimeAction = button("") {
+            if (realtimeEnabled) setRealtime(false) else confirmRealtime()
+        }
+        page.add(realtimeAction, 12)
         return ScrollView(this).apply {
             isFillViewport = true
             setOnApplyWindowInsetsListener { view, insets ->

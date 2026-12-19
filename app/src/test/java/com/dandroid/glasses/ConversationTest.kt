@@ -90,7 +90,7 @@ class ConversationTest {
             state.buttonDown(now + 10)
             assertEquals(Conversation.Button.TALK, state.buttonUp(now + 110))
             assertFalse(state.beginIfAllowed(now + 110, keyword = false, offlineSelected, phoneBusy))
-            assertFalse(state.ready(now + 120, "gpt-realtime"))
+            assertFalse(state.ready(now + 120))
             assertTrue(state.standby)
         }
 
@@ -100,12 +100,12 @@ class ConversationTest {
         assertBlocked(400, offlineSelected = false, phoneBusy = true)
 
         assertTrue(state.beginIfAllowed(600, keyword = true, offlineSelected = false, phoneBusy = false))
-        assertTrue(state.ready(700, "gpt-realtime"))
+        assertTrue(state.ready(700))
         state.sleep()
         state.buttonDown(800)
         assertEquals(Conversation.Button.TALK, state.buttonUp(900))
         assertTrue(state.beginIfAllowed(900, keyword = false, offlineSelected = false, phoneBusy = false))
-        assertTrue(state.ready(1_000, "gpt-realtime"))
+        assertTrue(state.ready(1_000))
     }
 
     @Test fun normalWakeBuffersOnlyPostWakeAudioAndNeedsBothConfirmations() {
@@ -121,7 +121,7 @@ class ConversationTest {
         assertFalse(gate.authorized(101))
         gate.gateOff()
         assertTrue(gate.authorized(102))
-        assertTrue(state.ready(200, "gpt-realtime"))
+        assertTrue(state.ready(200))
         state.sleep()
         assertTrue(gate.end())
         assertTrue(state.standby)
@@ -145,11 +145,12 @@ class ConversationTest {
             assertTrue(state.begin(start, keyword = true))
             assertFalse(state.begin(start, keyword = false))
             val ready = start + i % 1_023
-            assertTrue(state.ready(ready, "gpt-live-1.2"))
+            assertTrue(state.ready(ready))
             assertFalse(state.standby)
             assertEquals(1L, state.remaining(ready + 29_999))
             state.speech(ready + 29_999, active = true)
             assertEquals(30_000L, state.remaining(ready + 29_999))
+            state.speech(ready + 30_000, active = false)
             // An assistant reply still playing on the glasses isn't silence.
             state.playback(ready + 31_000, audible, 400, 0)
             assertEquals(1L, state.remaining(ready + 61_399))
@@ -158,16 +159,16 @@ class ConversationTest {
             state.sleep()
             assertTrue(state.standby)
             assertNull(state.buttonUp(ready + 61_401))
-            assertFalse(state.ready(ready + 61_401, "gpt-live-1.2"))
+            assertFalse(state.ready(ready + 61_401))
             assertTrue(state.begin(ready + 61_420, keyword = true))
             if (i % 2 == 0) {
-                assertTrue(state.ready(ready + 61_500, "gpt-realtime"))
+                assertTrue(state.ready(ready + 61_500))
                 state.speech(ready + 61_501, active = true)
             }
             state.buttonDown(ready + 61_505)
             state.disconnected(userStopped = false)
             assertFalse(state.active)
-            assertFalse(state.ready(ready + 61_510, "gpt-realtime"))
+            assertFalse(state.ready(ready + 61_510))
             state.buttonDown(ready + 61_511)
             state.connected()
             assertNull(state.buttonUp(ready + 61_512))
@@ -177,36 +178,29 @@ class ConversationTest {
         }
     }
 
-    @Test fun realtimeHoldsTheTimerUntilSpeechStopsButTranscriptPulsesExpire() {
+    @Test fun realtimeHoldsTheTimerUntilSpeechStops() {
         val state = Conversation()
         state.connected()
         state.enableWake(true)
-        for (model in listOf("gpt-realtime", "gpt-realtime-2.1", "gpt-live-1.2", "chatgpt-realtime")) {
-            assertTrue(state.begin(0, keyword = true))
-            assertTrue(state.ready(100, model))
-            state.speech(1_000, active = true)
-            if (model == "gpt-live-1.2" || model == "chatgpt-realtime") {
-                assertEquals(1L, state.remaining(30_999))
-                assertEquals(0L, state.remaining(31_000))
-            } else {
-                state.playback(2_000, audible, 400, 0)
-                assertTrue(state.speaking)
-                assertEquals(30_000L, state.remaining(41_000))
-                state.speech(41_000, active = false)
-                assertFalse(state.speaking)
-                assertEquals(1L, state.remaining(70_999))
-                assertEquals(0L, state.remaining(71_000))
-            }
-            state.sleep()
-            assertTrue(state.standby)
-        }
+        assertTrue(state.begin(0, keyword = true))
+        assertTrue(state.ready(100))
+        state.speech(1_000, active = true)
+        state.playback(2_000, audible, 400, 0)
+        assertTrue(state.speaking)
+        assertEquals(30_000L, state.remaining(41_000))
+        state.speech(41_000, active = false)
+        assertFalse(state.speaking)
+        assertEquals(1L, state.remaining(70_999))
+        assertEquals(0L, state.remaining(71_000))
+        state.sleep()
+        assertTrue(state.standby)
     }
 
     @Test fun queuedCallbacksCannotReviveSilenceBeforeTheTimeoutHandlerRuns() {
         val state = Conversation()
         state.connected()
         assertTrue(state.begin(0, keyword = false))
-        assertTrue(state.ready(100, "gpt-realtime"))
+        assertTrue(state.ready(100))
         state.playback(1_000, audible, 500, 0)
         val expiry = 31_500L
         assertEquals(1L, state.remaining(expiry - 1))
@@ -225,7 +219,7 @@ class ConversationTest {
         val state = Conversation()
         state.connected()
         assertTrue(state.begin(0, keyword = false))
-        assertTrue(state.ready(100, "gpt-realtime"))
+        assertTrue(state.ready(100))
         assertEquals(12_800, state.playback(1_000, audible, 12_000, 800))
         assertEquals(30_000L, state.remaining(13_800))
         // After 12.8 seconds the glasses still have seven seconds left, not zero.
@@ -243,7 +237,7 @@ class ConversationTest {
         val state = Conversation()
         state.connected()
         assertTrue(state.begin(0, keyword = false))
-        assertTrue(state.ready(0, "gpt-live-1.2"))
+        assertTrue(state.ready(0))
         state.playback(0, ShortArray(1_600) { 1_000 }, 100, 0)
         state.playback(5_000, ShortArray(1_600), 100, 0)
         assertEquals(1L, state.remaining(30_099))
@@ -254,7 +248,7 @@ class ConversationTest {
         val state = Conversation()
         state.connected()
         assertTrue(state.begin(0, keyword = false))
-        assertTrue(state.ready(0, "gpt-live-1.2"))
+        assertTrue(state.ready(0))
         val mixed = ShortArray(32_000).apply { fill(1_000, toIndex = 16_000) }
         state.playback(1_000, mixed, 2_000, 0)
         assertEquals(1L, state.remaining(31_999))
@@ -265,7 +259,7 @@ class ConversationTest {
         val state = Conversation()
         state.connected()
         assertTrue(state.begin(0, keyword = false))
-        assertTrue(state.ready(100, "gpt-live-1.2"))
+        assertTrue(state.ready(100))
         val silence = ShortArray(16_000)
         state.playback(1_000, audible, 1_500, 500)
         repeat(35) { i ->
@@ -277,7 +271,7 @@ class ConversationTest {
         assertEquals(0L, state.remaining(36_000))
         state.sleep()
         assertTrue(state.begin(37_000, keyword = false))
-        assertTrue(state.ready(37_100, "gpt-live-1.2"))
+        assertTrue(state.ready(37_100))
         assertEquals(38_000, state.playback(38_000, audible, Int.MAX_VALUE, Int.MAX_VALUE))
         state.playbackProgress(75_000, Int.MAX_VALUE, Int.MAX_VALUE)
         assertEquals(1L, state.remaining(105_999))
@@ -292,7 +286,7 @@ class ConversationTest {
         assertNull(state.buttonUp(101))
         assertTrue(state.begin(100, keyword = false))
         state.buttonDown(200)
-        assertTrue(state.ready(300, "gpt-realtime"))
+        assertTrue(state.ready(300))
         state.playback(350, audible, 12_000, 4_000)
         assertEquals(Conversation.Button.INTERRUPT, state.buttonUp(400))
         state.interrupted(400)
@@ -316,11 +310,11 @@ class ConversationTest {
         state.connected()
         assertTrue(state.begin(0, keyword = false))
         assertEquals(12_000L, state.remaining(0))
-        assertFalse(state.ready(12_000, "gpt-realtime"))
+        assertFalse(state.ready(12_000))
         state.sleep()
         assertFalse(state.standby)
         assertTrue(state.begin(15_000, keyword = false))
-        assertTrue(state.ready(16_000, "gpt-realtime"))
+        assertTrue(state.ready(16_000))
         state.enableWake(true)
         assertTrue(state.active)
         state.speech(16_050, active = true)
@@ -364,28 +358,4 @@ class ConversationTest {
         assertEquals(window, state.retryAwakeMs(5_000 + window * 3))
     }
 
-    @Test fun onlyKnownModelsAndMatchingPcmRatesAreAccepted() {
-        assertTrue(validVoiceFormat("gpt-live-1.2", 16_000))
-        assertTrue(validVoiceFormat("gpt-realtime", 24_000))
-        assertTrue(validVoiceFormat("gpt-realtime-2.1", 24_000))
-        assertTrue(validVoiceFormat("chatgpt-realtime", 24_000))
-        assertFalse(validVoiceFormat("chatgpt-realtime", 16_000))
-        assertFalse(validVoiceFormat("gpt-live-1.2", 24_000))
-        assertFalse(validVoiceFormat("gpt-realtime-2.1", 16_000))
-        assertFalse(validVoiceFormat("other", 16_000))
-    }
-
-    @Test fun pairingIsBoundToOneHostAndNeverUsesAProjectKey() {
-        val token = "a".repeat(40)
-        assertEquals("ws://127.0.0.1:8791/voice", VoicePairing.parse(token).url)
-        val pair = VoicePairing.parse("wss://gateway.example:9443/voice#$token")
-        assertEquals("wss://gateway.example:9443/voice", pair.url)
-        assertEquals(token, pair.token)
-        assertFalse(pair.toString().contains(token))
-        for (bad in listOf("short", "sk-$token", "ws://remote.example/voice#$token", "https://host/voice#$token",
-            "wss://name@host/voice#$token", "wss://host/voice?q=yes#$token", "wss://host/other#$token",
-            "wss://host/voice#sk-proj-$token", "wss://host/voice#$token\r\nOther: header")) {
-            assertThrows(IllegalArgumentException::class.java) { VoicePairing.parse(bad) }
-        }
-    }
 }

@@ -89,7 +89,7 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
     private var detector: HeyDani? = null
     private var detectorReady = false
     private var session: VoiceSocket? = null
-    private var pairingJob: Job? = null
+    private var opening: Job? = null
     private val duplex = DuplexGate()
     private var proposal: PhoneTask? = null
     private var lastUi = 0L
@@ -225,10 +225,7 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
             "button down" -> conversation.buttonDown(SystemClock.elapsedRealtime())
             "button up" -> when (conversation.buttonUp(SystemClock.elapsedRealtime())) {
                 Conversation.Button.TALK -> startTalk()
-                Conversation.Button.INTERRUPT -> {
-                    onInterrupt()
-                    session?.interrupt()
-                }
+                Conversation.Button.INTERRUPT -> session?.interrupt()
                 Conversation.Button.END -> stopTalk()
                 null -> return
             }
@@ -238,7 +235,11 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
 
     override fun onStat(level: Int, bufferMs: Int) {
         if (!glassesConnected || (!talking && !conversation.standby)) return
-        if (talking) conversation.playbackProgress(SystemClock.elapsedRealtime(), link.queuedMs(), bufferMs)
+        if (talking) {
+            val queued = link.queuedMs()
+            conversation.playbackProgress(SystemClock.elapsedRealtime(), queued, bufferMs)
+            session?.backlog(queued + bufferMs.coerceIn(0, 8_000))
+        }
         micLevel = if (level <= 100) 0 else (log10(level / 100.0) * 44).toInt().coerceIn(0, 100)
         ui?.onStateChanged()
     }
@@ -249,7 +250,7 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
         else if (talking && count > 0 && duplex.audio(link.micPackets)) {
             if (conversation.remaining(SystemClock.elapsedRealtime()) == 0L) return
             session?.input(pcm, count)
-            if (pairingJob == null) openIfDuplex()
+            if (opening == null) openIfDuplex()
         } else return
         val now = SystemClock.uptimeMillis()
         if (ui != null && now - lastUi >= 500) {
@@ -327,13 +328,13 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
 
     private fun beginTalk(keyword: Boolean) {
         if (!glassesConnected || talking || (keyword && !conversation.standby)) return
-        // A USB gateway can be online even when Android has no validated network.
         val offlineSelected = setup.getBoolean("offline", false)
         val phoneBusy = MainActivity.phoneBusy || SkydiveForeground.active != null || AgentForeground.active != null
         val now = SystemClock.elapsedRealtime()
         val issue = when {
             !login.signedIn -> "Sign in with ChatGPT in Dandroid first."
-            !settings.hasKey -> "Pair OpenAI voice below to start a conversation."
+            !settings.keyAvailable -> "Add an OpenAI API key in More options to use Realtime voice."
+            !settings.hasKey -> "Enable OpenAI Realtime below to use glasses voice."
             conversation.beginIfAllowed(now, keyword, offlineSelected, phoneBusy) -> null
             offlineSelected -> "Switch Dandroid to Online to start glasses voice."
             else -> "Finish the phone task before starting voice."
@@ -378,17 +379,22 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
     // No paid session until real MIC data and the firmware's echo-gate acknowledgement arrive.
     private fun openIfDuplex() {
         val voice = session ?: return
-        if (pairingJob != null || !duplex.authorized(SystemClock.elapsedRealtime())) return
+        if (opening != null || !duplex.authorized(SystemClock.elapsedRealtime())) return
         main.removeCallbacks(duplexDeadline)
         voiceStatus = "Connecting to OpenAI…"
-        pairingJob = scope.launch {
+        opening = scope.launch {
             try {
-                val pairing = withContext(Dispatchers.IO) { settings.load() }
+                val request = withContext(Dispatchers.IO) { settings.request() }
                 if (session !== voice || !glassesConnected) return@launch
-                if (conversation.remaining(SystemClock.elapsedRealtime()) == 0L) onVoiceError("Voice connection timed out.")
-                else voice.open(pairing)
+                when {
+                    !settings.hasKey || setup.getBoolean("offline", false) -> stopTalk()
+                    conversation.remaining(SystemClock.elapsedRealtime()) == 0L -> onVoiceError("Voice connection timed out.")
+                    else -> voice.open(request)
+                }
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { if (session === voice) onVoiceError("Unlock your phone or pair OpenAI voice again.") }
+            catch (_: Exception) {
+                if (session === voice) onVoiceError("Unlock your phone and check your OpenAI API key in More options.")
+            }
         }
         refresh()
     }
@@ -406,7 +412,7 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
 
     override fun onReady(model: String) {
         if (!glassesConnected || conversation.state != Conversation.State.OPENING) return
-        if (!conversation.ready(SystemClock.elapsedRealtime(), model)) return onVoiceError("Voice connection timed out.")
+        if (!conversation.ready(SystemClock.elapsedRealtime())) return onVoiceError("Voice connection timed out.")
         voiceStatus = "Listening and speaking · $model"
         refresh()
     }
@@ -444,8 +450,8 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
     private fun releaseSession() {
         main.removeCallbacks(deadline)
         main.removeCallbacks(duplexDeadline)
-        pairingJob?.cancel()
-        pairingJob = null
+        opening?.cancel()
+        opening = null
         session?.close()
         session = null
     }

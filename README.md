@@ -30,43 +30,21 @@ Install **`dandroid.apk`** on your phone. Bluetooth, speaker and microphone test
 4. Match your glasses by name and Bluetooth address. Tap **Connect** and wait for **Connected**.
 5. Tap **Ping** and look for `pong`. Tap **Test tone** and listen for the tone from the glasses.
 6. Turn on **Hands-free “Hey Dani”** and wait for **Standby · Say “Hey Dani”**. Speak and watch the **Glasses microphone** level and packet count rise.
-7. Say **“Hey Dani”** by itself, then pause. Without voice pairing, a sign-in or pairing prompt means the phone detected the phrase locally. No cloud conversation starts.
+7. Say **“Hey Dani”** by itself, then pause. If voice isn’t enabled, a sign-in or setup prompt confirms local detection. No cloud conversation starts.
 
 Turn off hands-free to stop local listening, or tap **Disconnect** to close Bluetooth. Anyone nearby can trigger the wake phrase. It isn’t speaker authentication.
 
 The glasses must support the [Dani-mobile BLE protocol](https://github.com/Dan-Labs-Agi/Dani-mobile/blob/18a035a943e57d3570695e25fc27a2dd6f00a863/apps/mobile/modules/glasses/BLE-PROTOCOL.md) with CTRL, MIC and SPK channels and MTU ≥168. A `Dani-` or `DAN-` name alone doesn’t establish compatibility. The original firmware doesn’t bond; use your own hardware in a trusted setting.
 
-### Optional: live ChatGPT voice over USB
+### Talk through the glasses
 
-Live voice requires a trusted Mac running the voice gateway and the official Codex CLI. Neither is in the APK. Sign in to ChatGPT separately in Dandroid and in Codex on the Mac. Signing in to Dandroid doesn’t authorize Codex.
+The Android app sends audio directly to OpenAI Realtime. It doesn’t need a computer, USB cable, gateway or companion app. **Realtime uses separately billed OpenAI API access, not your ChatGPT subscription.** Signing in alone never starts paid voice.
 
-Install Node 24+ and Android Platform Tools on the Mac. Connect the phone over USB and authorize USB debugging. Open Terminal at the root of the Dandroid source matching your APK (the directory containing `gradlew` and `voice/`):
-
-```sh
-cd voice
-npm ci --ignore-scripts
-./node_modules/.bin/codex login status
-```
-
-If Codex isn’t signed in with ChatGPT, run `./node_modules/.bin/codex login` and choose ChatGPT. In the same terminal, generate a private pairing code, copy it to the Mac clipboard and start the gateway:
-
-```sh
-unset DANDROID_VOICE_MODEL
-export DANDROID_VOICE_TOKEN="dan_$(node -p 'require("node:crypto").randomBytes(32).toString("base64url")')"
-printf %s "$DANDROID_VOICE_TOKEN" | pbcopy
-adb reverse tcp:8791 tcp:8791
-npm start
-```
-
-On the phone, open **Connect Dan glasses → Pair OpenAI voice**. Transfer only the `dan_` code privately, tap **Save**, then clear both clipboards. Never enter an API key or ChatGPT credentials in the pairing field.
-
-Keep the Mac awake, the gateway running and USB connected. Repeat `adb reverse tcp:8791 tcp:8791` after reconnecting. To revoke a code, stop the gateway, generate a new code, restart and use **Change pairing code**.
-
-- Tap **Talk** or say **“Hey Dani”** in standby. Wait for **Listening and speaking** before asking your question. The phone microphone never substitutes for the glasses.
-- Tap **End** or long-press the glasses to close cloud voice without dropping Bluetooth. A call also ends after 30 seconds of conversational silence.
-- For a proposed phone action, tap **Review on phone**, check the exact request and tap **Continue** only if you approve. Dandroid Controls and Android screen-sharing consent still apply.
-
-The default `chatgpt-realtime` mode uses Codex without an API key. Account limits apply. There’s no automatic fallback to paid API voice. For separately billed API voice, supply `OPENAI_API_KEY` through your Mac’s secret manager and explicitly select a model your project can access, for example `DANDROID_VOICE_MODEL=gpt-realtime npm start`.
+1. Sign in to Dandroid and select Online mode. In **More options → OpenAI API key**, save your own Realtime-enabled key. The app encrypts it with Android Keystore. Don’t put a shared key in the APK.
+2. Open **Connect Dan glasses** and enable **OpenAI Realtime**. Review the audio sharing and billing prompt. Re-enable it if you change accounts or replace the key.
+3. Connect your glasses. Tap **Talk** or say **“Hey Dani”** in standby. Wait for **Listening and speaking**, then ask a question. Only the glasses microphone is used.
+4. Speak over a reply or briefly press the glasses button to interrupt. Tap **End** or hold the button for 1.5 seconds to stop talking without dropping Bluetooth. After 30 seconds of conversational silence, voice ends automatically.
+5. Phone actions require **Review on phone** and your approval. The voice session cannot execute an action on its own.
 
 ## Develop
 
@@ -74,7 +52,14 @@ Use JDK 21, Android SDK 37, Build Tools 37.0.0 or 36.0.0, and Node 24+. Set `JAV
 
 Gradle downloads and verifies the Vosk wake model on the first build. To cache it before building offline, run `./gradlew :app:fetchWakeModel` while online. The archive stays in `.gradle/voice/`; the APK includes the model.
 
-For a debug build, run `./gradlew assembleDebug` and install `app/build/outputs/apk/debug/app-debug.apk`.
+For a clean checkout on Windows, open PowerShell at the repository root with JDK 21 and Android SDK 37 configured. Run the two steps separately so the local Maven repository exists before dependency resolution:
+
+```powershell
+.\gradlew.bat :app:prepareQvac
+.\gradlew.bat :app:assembleDebug
+```
+
+On macOS or Linux, use `./gradlew` instead of `.\gradlew.bat`. Install `app/build/outputs/apk/debug/app-debug.apk` on an ARM64 Android 13+ phone. No API key is required at build time.
 Look for **Dandroid Dev** and **Dandroid Controls (Dev)** when testing alongside the release app.
 
 ```sh

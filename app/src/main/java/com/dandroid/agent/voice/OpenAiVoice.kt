@@ -9,11 +9,14 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
 import com.dandroid.agent.safety.CloudGate
+import com.dandroid.glasses.REALTIME_MODEL
+import com.dandroid.glasses.VoiceSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.net.URL
@@ -45,15 +48,40 @@ object OpenAiVoice {
 
     // --- API key (encrypted at rest; prefs are excluded from backup) ---
 
+    private val apiKey = Regex("sk-[A-Za-z0-9_-]{20,}")
+
     fun hasKey(context: Context) = prefs(context).contains("key")
 
+    @Synchronized
     fun setKey(context: Context, key: String?) {
-        if (key.isNullOrBlank()) { prefs(context).edit().remove("key").apply(); return }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, secret()) }
-        val sealed = cipher.iv + cipher.doFinal(key.trim().toByteArray())
-        prefs(context).edit().putString("key", Base64.encodeToString(sealed, Base64.NO_WRAP)).apply()
+        val replacement = key?.let {
+            require(apiKey.matches(it))
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, secret()) }
+            Base64.encodeToString(cipher.iv + cipher.doFinal(it.toByteArray()), Base64.NO_WRAP)
+        }
+        val prefs = prefs(context)
+        val previous = prefs.getString("key", null)
+        // Never let consent for one billing key carry over to another.
+        VoiceSettings(context).clear()
+        if (!prefs.edit().putString("key", replacement).commit()) {
+            prefs.edit().putString("key", previous).apply()
+            error("Could not update the OpenAI API key")
+        }
     }
 
+    /** Called on IO. No caller-supplied destination or access to the decrypted key. */
+    @Synchronized
+    internal fun realtimeRequest(context: Context): Request {
+        check(VoiceSettings(context).hasKey)
+        val key = checkNotNull(key(context))
+        check(apiKey.matches(key))
+        return Request.Builder()
+            .url("wss://api.openai.com/v1/realtime?model=$REALTIME_MODEL")
+            .header("Authorization", "Bearer $key")
+            .build()
+    }
+
+    @Synchronized
     private fun key(context: Context): String? {
         val blob = prefs(context).getString("key", null)?.let { Base64.decode(it, Base64.NO_WRAP) } ?: return null
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
