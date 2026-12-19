@@ -112,7 +112,7 @@ internal class SetupView(
     private val heading = context.title("")
     private val detail = context.label("").apply { accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE }
     private val action = context.pill("", tap = primary)
-    private val later = context.pill("Skip for now", false, skip)
+    private val later = context.pill(if (access) "Skip for now" else context.getString(R.string.connect_glasses), false, skip)
     private val center: FrameLayout
 
     init {

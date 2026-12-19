@@ -1,4 +1,55 @@
+import java.net.URI
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.HexFormat
+
 plugins { id("com.android.application") }
+
+// Keep the pinned model out of Git, but inside every APK for offline wake detection.
+val wakeModel = "vosk-model-small-en-us-0.15"
+val wakeHash = "30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498"
+val wakeZip = rootProject.file(".gradle/voice/$wakeModel.zip")
+val wakeAssets = layout.buildDirectory.dir("generated/wakeAssets")
+val fetchWakeModel = tasks.register("fetchWakeModel") {
+    inputs.property("sha256", wakeHash)
+    outputs.file(wakeZip)
+    val offline = gradle.startParameter.isOffline
+    doLast {
+        fun verified(file: File): Boolean {
+            val sha = MessageDigest.getInstance("SHA-256")
+            file.forEachBlock(65536) { bytes, size -> sha.update(bytes, 0, size) }
+            return HexFormat.of().formatHex(sha.digest()) == wakeHash
+        }
+
+        if (wakeZip.isFile && verified(wakeZip)) return@doLast
+        check(!offline) {
+            "Wake model missing or corrupt at $wakeZip. Run :app:fetchWakeModel without --offline."
+        }
+        Files.createDirectories(wakeZip.parentFile.toPath())
+        val download = File.createTempFile("wake-", ".zip", wakeZip.parentFile)
+        try {
+            val source = URI("https://alphacephei.com/vosk/models/$wakeModel.zip").toURL().openConnection()
+            source.connectTimeout = 15000
+            source.readTimeout = 60000
+            source.getInputStream().use { input -> download.outputStream().use(input::copyTo) }
+            check(verified(download)) { "Wake model checksum mismatch. Download not cached." }
+            Files.move(download.toPath(), wakeZip.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            download.delete()
+        }
+    }
+}
+val prepareWakeAssets = tasks.register<Sync>("prepareWakeAssets") {
+    dependsOn(fetchWakeModel)
+    from(zipTree(wakeZip)) {
+        include("$wakeModel/**")
+        eachFile { path = "wake-en-us-0.15/" + path.removePrefix("$wakeModel/") }
+        includeEmptyDirs = false
+    }
+    into(wakeAssets)
+}
+tasks.named("preBuild") { dependsOn(prepareWakeAssets) }
 
 android {
     namespace = "com.dandroid"
@@ -20,6 +71,7 @@ android {
         java.directories.add("../kernel/service/src")
         kotlin.directories.add("../kernel/service/src")
         assets.directories.add("../kernel/runtime")
+        assets.directories.add(wakeAssets.get().asFile.absolutePath)
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -51,6 +103,8 @@ dependencies {
     implementation("io.github.dokar3:quickjs-kt-android:1.0.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("io.github.webrtc-sdk:android:150.7871.10")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.alphacephei:vosk-android:0.3.75")
     // On-device Sico-GUI inference (offline mode). Run scripts/fetch-qvac.sh first.
     implementation("io.tether:qvac-sdk-android-vision:0.27.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")

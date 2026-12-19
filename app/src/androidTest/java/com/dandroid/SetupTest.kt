@@ -1,9 +1,11 @@
 package com.dandroid
 
+import android.app.Activity
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Rect
@@ -28,6 +30,10 @@ import com.dandroid.art.HomeView
 import com.dandroid.art.SetupView
 import com.dandroid.art.WelcomeView
 import com.dandroid.art.dp
+import com.dandroid.glasses.GlassesActivity
+import com.dandroid.glasses.GlassesService
+import com.dandroid.glasses.PhoneTask
+import com.dandroid.glasses.VoiceSettings
 import com.dandroid.skydive.SkydiveWindows
 import java.util.Locale
 import org.junit.Assert.*
@@ -42,6 +48,7 @@ class SetupTest {
     // Simulate only the presence of an account. No browser, network, access grant or projection.
     private fun withSetup(welcomed: Boolean, signedIn: Boolean, finished: Boolean = false, body: () -> Unit) {
         assumeFalse(account.contains("session"))
+        assumeFalse(GlassesService.current != null)
         val saved = setup.all
         try {
             setup.edit().putBoolean("welcomed", welcomed).putBoolean("finished", finished).commit()
@@ -65,9 +72,9 @@ class SetupTest {
         }
     }
 
-    private fun MainActivity.controls() = window.decorView.descendants().filter { it.isShown }
-    private fun MainActivity.button(name: String) = controls().filterIsInstance<Button>().single { it.text == name }
-    private fun ActivityScenario<MainActivity>.awaitText(text: String) {
+    private fun Activity.controls() = window.decorView.descendants().filter { it.isShown }
+    private fun Activity.button(name: String) = controls().filterIsInstance<Button>().single { it.text == name }
+    private fun <A : Activity> ActivityScenario<A>.awaitText(text: String) {
         val deadline = SystemClock.uptimeMillis() + 4000
         while (SystemClock.uptimeMillis() < deadline) {
             var found = false
@@ -92,12 +99,12 @@ class SetupTest {
                 return Rect(0, lastBaseline, view.width, view.height).also { offsetDescendantRectToMyCoords(view, it) }
             }
             val welcome = WelcomeView(context) {}
-            val signIn = SetupView(context, false, {}, {}, {}).apply { show("ChatGPT", "", "Sign in") }
+            val signIn = SetupView(context, false, {}, {}, {}).apply { show("", "", "Sign in", canSkip = true) }
             val access = SetupView(context, true, {}, {}, {}).apply { show("Apps", "", "Enable app access", true) }
-            val home = HomeView(context, {}, {})
             val next = welcome.footer("Next")
             assertEquals(height - context.dp(24), next.bottom)
-            assertEquals(next, signIn.footer("Sign in"))
+            assertEquals(next, signIn.footer(context.getString(R.string.connect_glasses)))
+            assertEquals(signIn.footer("Sign in"), access.footer("Enable app access"))
             assertEquals(next, access.footer("Skip for now"))
         }
     }
@@ -140,19 +147,102 @@ class SetupTest {
             scenario.recreate()
             scenario.awaitText("Hi, I'm Dandroid.")
             scenario.awaitText(context.getString(R.string.welcome_detail))
-            scenario.onActivity { a ->
-                a.button("Next").performClick()
-                assertTrue(a.button("Sign in").isShown)
-            }
-            scenario.awaitText("Sign in")
-            scenario.awaitText("While in use, Dandroid shares microphone and screen input with ChatGPT.")
+            scenario.onActivity { a -> a.button("Next").performClick() }
             scenario.awaitText("Sign in")
             scenario.onActivity { a ->
-                val signIn = a.controls().filterIsInstance<SetupView>().single()
-                assertEquals(1, signIn.descendants().filterIsInstance<Button>().count { it.isShown })
+                assertTrue(a.button("Sign in").isEnabled)
+                assertTrue(a.button("Connect Dan glasses").isEnabled)
+                assertTrue(a.controls().none { it is Button && it.text == "Skip for now" })
                 a.controls().single { it.contentDescription == "Back" }.performClick()
                 assertTrue(a.button("Next").isShown)
             }
+        }
+    }
+
+    @Test fun signedOutGlassesOfferScanningButNotVoicePairing() = withSetup(true, false) {
+        ActivityScenario.launch(GlassesActivity::class.java).use { scenario ->
+            scenario.awaitText("Scan nearby")
+            scenario.onActivity { a ->
+                assertFalse(a.button("Pair OpenAI voice").isEnabled)
+                assertTrue(a.controls().filterIsInstance<TextView>().any { "Sign in to Dandroid with ChatGPT" in it.text })
+                assertTrue(a.controls().none { it is EditText })
+            }
+        }
+    }
+
+    @Test fun phoneReviewCannotExtendTheOriginalDeadline() {
+        var now = 100L
+        val task = PhoneTask("Open Maps") { now }
+        assertNull(task.takeReview())
+        assertFalse(task.approve())
+        now += 89_999
+        assertTrue(task.requestReview())
+        assertFalse(task.approve())
+        val displayed = checkNotNull(task.takeReview())
+        assertNull(task.pendingText)
+        assertNull(task.takeReview())
+        assertNull(displayed.approvedText)
+        now++
+        assertFalse(displayed.approve())
+        assertNull(displayed.approvedText)
+    }
+
+    @Test fun phoneReviewIsRevocableThroughProjectionConsent() {
+        var now = 0L
+        fun displayed(): PhoneTask {
+            val task = PhoneTask("Open Maps") { now }
+            assertTrue(task.requestReview())
+            return checkNotNull(task.takeReview())
+        }
+        val cancelled = displayed()
+        cancelled.cancellation.cancel()
+        assertFalse(cancelled.approve())
+        val disconnected = displayed()
+        assertTrue(disconnected.approve())
+        assertFalse(disconnected.approve())
+        assertEquals("Open Maps", disconnected.approvedText)
+        disconnected.cancellation.cancel()
+        assertNull(disconnected.approvedText)
+        val waitingForAndroid = displayed()
+        now = 89_999
+        assertTrue(waitingForAndroid.approve())
+        now++
+        assertNull(waitingForAndroid.approvedText)
+    }
+
+    @Test fun failedPairingSaveRestoresThePreviousInMemoryValue() {
+        val name = "test-failed-voice-save"
+        val stored = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+        // Android updates the memory map before commit reports a disk failure.
+        val failing = object : SharedPreferences by stored {
+            override fun edit(): SharedPreferences.Editor {
+                val editor = stored.edit()
+                return object : SharedPreferences.Editor by editor {
+                    override fun putString(key: String, value: String?): SharedPreferences.Editor {
+                        editor.putString(key, value)
+                        return this
+                    }
+                    override fun commit(): Boolean {
+                        editor.apply()
+                        return false
+                    }
+                }
+            }
+        }
+        try {
+            for (previous in listOf(null, "previous")) {
+                stored.edit().putString("pairing", previous).commit()
+                try {
+                    VoiceSettings.saveEncrypted(failing, "replacement")
+                    fail("Saving must report the disk failure")
+                } catch (_: IllegalStateException) {
+                    assertEquals(previous, stored.getString("pairing", null))
+                    assertEquals(previous != null, stored.contains("pairing"))
+                }
+            }
+        } finally {
+            stored.edit().clear().commit()
+            context.deleteSharedPreferences(name)
         }
     }
 
@@ -223,8 +313,8 @@ class SetupTest {
                     val list = WindowInspector.getGlobalWindowViews().asSequence()
                         .flatMap { it.descendants() }.filterIsInstance<ListView>().single { it.isShown }
                     val labels = (0 until list.count).map { (list.getItemAtPosition(it) as MenuItem).title }
-                    assertEquals(listOf("Add Widget to Home", "Add to Quick Settings", "Replay setup",
-                        "Switch account or workspace", "Sign out"), labels)
+                    assertEquals(listOf("Connect Dan glasses", "Add Widget to Home", "Add to Quick Settings",
+                        "Vault", "OpenAI API key", "Replay setup", "Switch account or workspace", "Sign out"), labels)
                     val anchor = a.controls().single { it.contentDescription == "More options" }
                     val buttonPosition = IntArray(2).also(anchor::getLocationOnScreen)
                     val menuPosition = IntArray(2).also(list::getLocationOnScreen)

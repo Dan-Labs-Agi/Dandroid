@@ -8,6 +8,8 @@
     <string name="controls_timeout">Dandroid Controls didn’t connect. Tap Start to try again.</string>
     <string name="controls_hint">Tap %1$s.\nBlocked? Return to Dandroid.</string>
     <string name="more_options">More options</string>
+    <string name="connect_glasses">Connect Dan glasses</string>
+    <string name="glasses_task_online">Phone tasks from Dan glasses require Online mode. Switch to Online and ask again.</string>
     <string name="replay_setup">Replay setup</string>
     <string name="sign_out">Sign out</string>
     <string name="widget_name">Start Dandroid</string>
