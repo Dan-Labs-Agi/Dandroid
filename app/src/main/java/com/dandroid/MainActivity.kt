@@ -50,6 +50,7 @@ import com.dandroid.glasses.VoiceSettings
 import com.dandroid.skydive.OfflineMock
 import com.dandroid.skydive.SkydiveForeground
 import com.dandroid.skydive.SkydiveWindows
+import com.dandroid.update.Updates
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
@@ -474,6 +475,10 @@ class MainActivity : ComponentActivity() {
             addTile()
             true
         }
+        options.menu.add(R.string.check_updates).setOnMenuItemClickListener {
+            checkUpdates()
+            true
+        }
         options.menu.add(R.string.vault_menu).setOnMenuItemClickListener {
             startActivity(Intent(this, VaultActivity::class.java))
             true
@@ -537,6 +542,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onRequestPermissionsResult(code: Int, names: Array<String>, grants: IntArray) {
         super.onRequestPermissionsResult(code, names, grants)
+        if (code == UPDATE_NOTIFICATIONS) {
+            if (grants.firstOrNull() != PackageManager.PERMISSION_GRANTED)
+                Toast.makeText(this, R.string.update_notifications_off, Toast.LENGTH_LONG).show()
+            return
+        }
         if (code != MICROPHONE || !pendingStart || approvedTask != null) return
         if (grants.firstOrNull() == PackageManager.PERMISSION_GRANTED) share()
         else {
@@ -808,6 +818,33 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         widgetStart = isWidgetStart(intent)
+        openUpdate(intent)
+    }
+
+    // Tapped the "new version available" notification.
+    private fun openUpdate(intent: Intent?) {
+        if (intent?.getBooleanExtra(Updates.EXTRA, false) != true) return
+        intent.removeExtra(Updates.EXTRA)
+        checkUpdates()
+    }
+
+    // Keep the update prompt in `dialog`, so onDestroy and the glasses task review dismiss it too.
+    private fun checkUpdates() {
+        // Update notifications need this permission; ask while the user is looking at updates.
+        if (Updates.supported && !Updates.canNotify(this)) {
+            // After repeated denials Android answers "denied" at once, which shows the Settings hint.
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), UPDATE_NOTIFICATIONS)
+            else Toast.makeText(this, R.string.update_notifications_off, Toast.LENGTH_LONG).show()
+        }
+        showUpdate()
+    }
+
+    private fun showUpdate() = Updates.checkNow(this) { builder ->
+        dialog?.dismiss()
+        val prompt = builder.setOnDismissListener { source -> if (dialog === source) dialog = null }.create()
+        dialog = prompt
+        prompt.show()
     }
 
     private fun reviewOnline(): Boolean {
@@ -845,6 +882,9 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // Reconnect the glasses if the app was killed (e.g. cleared from Recents) while they were connected.
         GlassesService.resume(this)
+        Updates.schedule(this)
+        Updates.checkSoon(this)
+        openUpdate(intent)
         networkUp = hasNetwork()
         connectivity.registerDefaultNetworkCallback(networkWatch)
         visible.value = this
@@ -885,6 +925,7 @@ class MainActivity : ComponentActivity() {
         private const val NOTIFICATIONS = 4
         private const val TASK_MICROPHONE = 5
         private const val GLASSES_SCREEN = 6
+        private const val UPDATE_NOTIFICATIONS = 7
         private val voiceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main + CoroutineName("Voice"))
         private val visible = MutableStateFlow<MainActivity?>(null)
         private val loginScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("ChatGPT sign-in"))
