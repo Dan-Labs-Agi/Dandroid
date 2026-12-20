@@ -194,6 +194,10 @@ private class SkydiveAccessView(context: Context, switch: () -> Unit) :
         setLinkTextColor(0xffc9a3f5.toInt())
         movementMethod = LinkMovementMethod.getInstance()
     }
+    private val reason = context.label("").apply {
+        alpha = .6f
+        setTextIsSelectable(true)
+    }
     private val action = context.pill(context.getString(R.string.switch_account), tap = switch)
 
     init {
@@ -204,13 +208,14 @@ private class SkydiveAccessView(context: Context, switch: () -> Unit) :
         addView(AccessArt(context), side, side)
         addView(title, MATCH_PARENT, WRAP_CONTENT)
         addView(detail, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(10) })
+        addView(reason, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(8) })
         addView(action, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
             topMargin = context.dp(24)
             action.setPadding(context.dp(28), context.dp(12), context.dp(28), context.dp(12))
         })
     }
 
-    fun show(signing: Boolean, finishing: Boolean, canResume: Boolean, error: String?) {
+    fun show(signing: Boolean, finishing: Boolean, canResume: Boolean, error: String?, server: String?) {
         title.setText(if (signing) R.string.switch_account else R.string.skydive_access_title)
         detail.text = when {
             signing && !finishing -> "Finish sign-in in your browser, then return here."
@@ -218,6 +223,9 @@ private class SkydiveAccessView(context: Context, switch: () -> Unit) :
             else -> context.getText(R.string.skydive_access_detail)
         }
         detail.visibility = if (detail.text.isEmpty()) GONE else VISIBLE
+        val shown = !signing && error.isNullOrEmpty()
+        reason.text = if (shown) context.getString(R.string.skydive_access_reason, server ?: "no reason given") else ""
+        reason.visibility = if (shown) VISIBLE else GONE
         action.text = when {
             finishing -> "Finishing sign-in…"
             !signing -> context.getString(R.string.switch_account)
@@ -364,7 +372,8 @@ internal class HomeView(context: Context, start: () -> Unit, options: (View) -> 
         status.offsetTopAndBottom(control.bottom + context.dp(16) - status.top)
     }
 
-    fun showAccount(signing: Boolean, finishing: Boolean, canResume: Boolean, error: String?, switch: () -> Unit) {
+    fun showAccount(signing: Boolean, finishing: Boolean, canResume: Boolean, error: String?, reason: String?,
+                    switch: () -> Unit) {
         control.visibility = GONE
         status.visibility = GONE
         modes.visibility = GONE
@@ -373,7 +382,7 @@ internal class HomeView(context: Context, start: () -> Unit, options: (View) -> 
             access = it
             addView(it, LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER))
         }
-        panel.show(signing, finishing, canResume, error)
+        panel.show(signing, finishing, canResume, error, reason)
     }
 
     /** [offline] is the mode in effect; [networkUp] false locks the switch to Offline. */

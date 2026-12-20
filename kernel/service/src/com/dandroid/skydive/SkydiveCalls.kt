@@ -25,6 +25,9 @@ internal class SkydiveCalls(
     private lateinit var pump: ByteArray
     private var current = ""
     @Volatile private var closed = false
+    /** Why the service ended the call, when it said; set before [end] runs. */
+    @Volatile var reason: String? = null
+        private set
 
     init {
         scope.launch {
@@ -41,6 +44,8 @@ internal class SkydiveCalls(
                         args[0] == true -> Outcome.FAILED
                         else -> Outcome.FINISHED
                     }
+                    // Sanitized in session.mjs: a bare error code and known category words only.
+                    reason = (args.getOrNull(2) as? String)?.takeIf { it.isNotBlank() }?.take(200)
                     if (!closed) main.post { end(outcome) }
                     Unit
                 }
