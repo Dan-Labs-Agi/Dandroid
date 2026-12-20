@@ -2,6 +2,7 @@
     <string name="app_name" translatable="false">Dandroid</string>
     <string name="skydive_access_title">Skydive isn\'t available on your account</string>
     <string name="skydive_access_detail">Skydive is available with ChatGPT Pro in supported regions outside the EU, Switzerland and the UK. <a href="https://openai.com/index/meet-skydive/">Learn&#160;more</a></string>
+    <string name="skydive_access_reason">Server said: %1$s</string>
     <string name="switch_account">Switch account or workspace</string>
     <string name="controls_name">Dandroid Controls</string>
     <string name="controls_wait">Connecting to Dandroid Controls…</string>

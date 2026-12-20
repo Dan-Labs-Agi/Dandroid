@@ -72,6 +72,23 @@ test('only a startup access refusal triggers the account screen', async () => {
   }
 });
 
+test('an access refusal reports only a bare code and known categories', async () => {
+  for (const [error, reason] of [
+    [{code:'skydive_not_enabled'}, 'skydive_not_enabled'],
+    [{code:'permission_denied', message:'Permission denied for plan free'}, 'permission_denied'],
+    [{message:"You don't have access to Skydive"}, 'access'],
+    [{code:'forbidden v=0 o=- 1 IN IP4 10.0.0.2'}, 'forbidden'],
+  ]) {
+    const {client, receive} = setup();
+    client.answer({session,transport});
+    await assert.rejects(receive({type:'error', error}), e => {
+      assert.equal(e.code, 'SKYDIVE_ACCESS');
+      assert.equal(e.reason, reason);
+      return true;
+    });
+  }
+});
+
 test('errors after submission cannot imply that an instruction was never delivered', async () => {
   for (const active of [false, true]) {
     const {client, receive, accept} = setup();

@@ -249,7 +249,7 @@ class MainActivity : ComponentActivity() {
             is HomeView -> {
                 if ((accessDenied || awaitingLogin) && !live) {
                     if (signing || (accessDenied && (!awaitingLogin || signInError != null))) {
-                        return view.showAccount(signing, finishingLogin, browserUrl != null, signInError, ::signIn)
+                        return view.showAccount(signing, finishingLogin, browserUrl != null, signInError, denialReason, ::signIn)
                     }
                     message = signInError.orEmpty()
                     awaitingLogin = false
@@ -945,8 +945,12 @@ class MainActivity : ComponentActivity() {
         private var message = ""
         private var denialPending = false
 
-        internal fun skydiveDenied() {
+        /** The service's sanitized reason for the last access refusal, shown under the eligibility text. */
+        private var denialReason: String? = null
+
+        internal fun skydiveDenied(reason: String? = null) {
             denialPending = true
+            denialReason = reason
             update("")
         }
 

@@ -39,6 +39,11 @@ function serviceError(event, beforeCreation) {
     'command','status','result','results','interrupted','cancelled','failed','code','timestamp','error','value',
   ].filter(name => terms.includes(name));
   const error = Error('Skydive service error' + (categories.length ? ' (' + categories.join(',') + ')' : ''));
+  // A bare identifier such as "skydive_not_enabled" cannot carry the offer or
+  // other free text, so it is safe to show the user alongside the categories.
+  const id = [code, event.error].find(v => typeof v === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(v));
+  error.reason = [id, ...categories.filter(c => !id?.toLowerCase().split(/[^a-z]+/).includes(c))]
+    .filter(Boolean).join(', ') || 'no reason given';
   // Only a refusal before session.created guarantees that neither text
   // nor a frame could have reached the peer.
   if (beforeCreation && categories.includes('platform')) error.code = 'SKYDIVE_PLATFORM';

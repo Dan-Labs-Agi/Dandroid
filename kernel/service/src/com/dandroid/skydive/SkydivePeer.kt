@@ -60,15 +60,15 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
     @Volatile private var exchange: SkydiveSignaling? = null
     @Volatile private var closed = false
     @Volatile private var live = false
-    private val calls = SkydiveCalls(owner, ::send, ::activate, { outcome ->
+    private val calls: SkydiveCalls = SkydiveCalls(owner, ::send, ::activate, { outcome ->
         when (outcome) {
             SkydiveCalls.Outcome.FINISHED -> finish(null)
             SkydiveCalls.Outcome.FAILED -> finish("Session declined or interrupted")
-            SkydiveCalls.Outcome.ACCESS_DENIED -> finish("Skydive access denied", denied = true)
+            SkydiveCalls.Outcome.ACCESS_DENIED -> finish("Skydive access denied", denied = true, server = calls.reason)
         }
     }, owner::dispatch)
-    private fun finish(reason: String?, denied: Boolean = false) {
-        main.post { if (!closed) owner.end(reason, accessDenied = denied) }
+    private fun finish(reason: String?, denied: Boolean = false, server: String? = null) {
+        main.post { if (!closed) owner.end(reason, accessDenied = denied, serverReason = server) }
     }
     private fun send(text: String) {
         if (closed) return

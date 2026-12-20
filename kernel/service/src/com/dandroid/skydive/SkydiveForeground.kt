@@ -299,7 +299,8 @@ class SkydiveForeground : android.app.Service() {
         } catch (_: Exception) { done(false) }
     }
 
-    fun end(reason: String? = null, timedOut: Boolean = false, accessDenied: Boolean = false) {
+    fun end(reason: String? = null, timedOut: Boolean = false, accessDenied: Boolean = false,
+            serverReason: String? = null) {
         if (active !== this) return
         current.value = null
         ax.clearBinding()
@@ -318,7 +319,8 @@ class SkydiveForeground : android.app.Service() {
         StartWidget.refresh(this)
         if (reason == null && count > 0) StartWidget.sessionCompleted(this)
         if (accessDenied) {
-            MainActivity.skydiveDenied()
+            Log.i("Dandroid", "Skydive access denied by the service: ${serverReason ?: "no reason given"}")
+            MainActivity.skydiveDenied(serverReason)
             // We sent the user home for startup. Don't interrupt another app
             // if they moved on while waiting for the server.
             runCatching {
