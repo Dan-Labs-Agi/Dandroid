@@ -4,8 +4,11 @@ dependencyResolutionManagement {
     repositories {
         mavenCentral()
         google()
-        // QVAC's Android SDK ships as a Maven repo ZIP. Run scripts/fetch-qvac.sh to populate it.
-        maven { url = uri(file("third_party/qvac-maven")) }
+        // Run :app:prepareQvac separately, before Gradle resolves app dependencies.
+        exclusiveContent {
+            forRepository { maven { url = uri(file("third_party/qvac-maven")) } }
+            filter { includeGroup("io.tether") }
+        }
         exclusiveContent {
             forRepository { maven { url = uri("https://jitpack.io") } }
             filter { includeGroupByRegex("com\\.github\\.holepunchto.*") }

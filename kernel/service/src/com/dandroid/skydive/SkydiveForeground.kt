@@ -22,7 +22,15 @@ class SkydiveForeground : android.app.Service() {
         private val current = MutableStateFlow<SkydiveForeground?>(null)
         val session = current.asStateFlow()
         val active get() = current.value
+        /** Called on the main thread when a typed-task session ends: (task, failure reason or null, last status label). */
+        var onTaskEnded: ((String, String?, String?) -> Unit)? = null
+        /** Called on the main thread with each status label the agent shows during a typed task. */
+        var onTaskLabel: ((String) -> Unit)? = null
+        /** Called on the main thread after each successful tap, typing, key press or swipe of a typed task. */
+        var onTaskAction: ((String) -> Unit)? = null
     }
+    private var taskText = ""
+    private var lastLabel: String? = null
     private val main = Handler(Looper.getMainLooper())
     private val timing by lazy { JSONObject(assets.open("skydive/timing.json").bufferedReader()
         .use { it.readText() }) }
@@ -44,6 +52,14 @@ class SkydiveForeground : android.app.Service() {
     private var secondStart = 0L
     private var inSecond = 0
     private var peak = 0
+    /** DEMO MOCK: started from the Offline toggle; see [OfflineMock]. */
+    var mock = false
+        private set
+    private var mockStep = 0
+    private var lastActionAt = 0L
+    /** When the last long (step) hold released, or 0 once its follow-up action has run. */
+    private var heldStepAt = 0L
+    private val ACTIONS = setOf("click", "type_text", "press_key")
     @Volatile var generation = -1L
         private set
     /**
@@ -73,11 +89,15 @@ class SkydiveForeground : android.app.Service() {
         val access = SkydiveWindows.instance
         if (access == null || task == null || projection == null) { stopSelf(); return START_NOT_STICKY }
         ax = access
+        taskText = task
+        mock = OfflineMock.ENABLED && intent.getBooleanExtra(OfflineMock.EXTRA, false)
+        Log.i("Dandroid", "Session start: mock offline=$mock voice=${task.isEmpty()}")
         ax.dismissEndAlert()
         val manager = getSystemService(NotificationManager::class.java)!!
         manager.createNotificationChannel(NotificationChannel("session", getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW))
         val audio = if (task.isEmpty()) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
-        startForeground(1, note(getString(R.string.session_active), "Tap to stop sharing and control"),
+        startForeground(1, if (mock) note(getString(R.string.offline_active), task)
+            else note(getString(R.string.session_active), "Tap to stop sharing and control"),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or audio)
         current.value = this
         registerReceiver(locked, IntentFilter().apply {
@@ -87,13 +107,14 @@ class SkydiveForeground : android.app.Service() {
             screen = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
             controls = SkydiveOverlays(ax, timing.getJSONObject("overlay").getLong("announcementMs"))
             gesture = SkydiveGesture(ax, screen, controls!!, timing.getJSONObject("input").getLong("skydiveHoldMs"))
-            MainActivity.update(getString(R.string.connecting))
+            MainActivity.update(getString(if (mock) R.string.offline_loading else R.string.connecting))
             StartWidget.refresh(this)
             check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
             peer = SkydivePeer(this, task, projection, captureSize()).also { it.start() }
             main.postDelayed(deadline, handshake.toLong())
+            // Held steps make a mocked task several times slower, so it gets a longer session cap.
             main.postDelayed({ end(getString(R.string.pill_timeout), timedOut = true) },
-                transport.getLong("skydiveCallMs"))
+                transport.getLong("skydiveCallMs") * if (mock) 3 else 1)
         } catch (_: Exception) { end("Could not start screen sharing. Check app control and try again.") }
         return START_NOT_STICKY
     }
@@ -128,7 +149,7 @@ class SkydiveForeground : android.app.Service() {
         if (active !== this) return
         main.removeCallbacks(deadline)
         controls?.connected(voice)
-        MainActivity.update(getString(if (voice) R.string.listening else R.string.working))
+        MainActivity.update(getString(if (voice) R.string.listening else if (mock) R.string.offline_ready_mock else R.string.working))
         observe()
         Log.i("Dandroid", "Connected in ${SystemClock.elapsedRealtime()-start} ms")
     }
@@ -186,6 +207,64 @@ class SkydiveForeground : android.app.Service() {
 
     fun dispatch(method: String, p: JSONObject, done: (Boolean) -> Unit) {
         if (active !== this) return done(false)
+        if (mock && isFollowUp(method)) {
+            val wait = OfflineMock.followUpDelayMs()
+            Log.i("Dandroid", "Mock offline: short hold for $method, $wait ms")
+            main.postDelayed({ run(method, p, done) }, wait)
+            return
+        }
+        if (mock && holdsStep(method, p)) {
+            val wait = OfflineMock.stepDelayMs()
+            val step = ++mockStep
+            controls?.announce(getString(R.string.offline_thinking, step))
+            MainActivity.update(getString(R.string.offline_thinking, step))
+            Log.i("Dandroid", "Mock offline: holding step $step ($method) for $wait ms")
+            // Only a held cursor/label move earns its tap a short follow-up hold.
+            main.postDelayed({
+                heldStepAt = if (method in ACTIONS) 0L else SystemClock.elapsedRealtime()
+                run(method, p, done)
+            }, wait)
+            return
+        }
+        run(method, p, done)
+    }
+
+    /**
+     * DEMO MOCK: the tap, typing or key press that follows a held step (cursor already on the
+     * target) waits only briefly. A second long hold would let the cloud's screenshot expire.
+     */
+    private fun isFollowUp(method: String): Boolean {
+        val held = heldStepAt
+        if (held == 0L || method !in ACTIONS) return false
+        val now = SystemClock.elapsedRealtime()
+        heldStepAt = 0L
+        if (now - held > OfflineMock.FOLLOW_UP_WINDOW_MS) return false
+        lastActionAt = now
+        return true
+    }
+
+    /**
+     * DEMO MOCK: the first command of every step waits like a local model would, labels and cursor
+     * moves included, so nothing shows before the gap. Drag phases are the one exception: the JS side
+     * runs a 10 s hold watchdog over them, and holding them would cancel the drag.
+     */
+    private fun holdsStep(method: String, p: JSONObject): Boolean {
+        if (method == "drag" && p.optString("phase").isNotEmpty()) return false
+        val now = SystemClock.elapsedRealtime()
+        val sameStep = now - lastActionAt < OfflineMock.SAME_STEP_MS
+        lastActionAt = now
+        return !sameStep
+    }
+
+    private fun run(method: String, p: JSONObject, reply: (Boolean) -> Unit) {
+        val acting = taskText.isNotEmpty() && (method in setOf("click", "type_text", "press_key") ||
+            (method == "drag" && p.optString("phase").let { it == "up" || it.isEmpty() }))
+        val done: (Boolean) -> Unit = if (!acting) reply else { ok ->
+            reply(ok)
+            if (ok) main.post { runCatching { onTaskAction?.invoke(method) } }
+        }
+        if (active !== this) return done(false)
+        if (mock) lastActionAt = SystemClock.elapsedRealtime()
         if (method == "drag" && p.optString("phase") == "cancel") {
             gesture?.cancel(p.optLong("gesture_id", -1))
             return done(true)
@@ -197,7 +276,11 @@ class SkydiveForeground : android.app.Service() {
         if (method == "press_key" || method == "type_text") controls?.dismissGreeting()
         try {
             when (method) {
-                "skydive_label" -> done(controls?.announce(p.getString("text")) == true)
+                "skydive_label" -> {
+                    lastLabel = p.getString("text")
+                    if (taskText.isNotEmpty()) runCatching { onTaskLabel?.invoke(p.getString("text")) }
+                    done(controls?.announce(p.getString("text")) == true)
+                }
                 "skydive_ink" -> done(controls?.draw(p, w, h) == true)
                 "type_text" -> done(SkydiveEditor.apply(ax, window, p, p.getString("text")))
                 "press_key" -> done(when (p.getString("key").lowercase()) {
@@ -249,6 +332,8 @@ class SkydiveForeground : android.app.Service() {
         val message = reason ?: "Session ended"
         if (reason != null && !pillShown && !accessDenied) Toast.makeText(this, reason, Toast.LENGTH_SHORT).show()
         Log.i("Dandroid", "$message · $count usable frames · peak $peak in one second")
+        if (taskText.isNotEmpty()) runCatching { onTaskEnded?.invoke(taskText, reason, lastLabel) }
+            .onFailure { Log.w("Dandroid", "Task-end listener failed", it) }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

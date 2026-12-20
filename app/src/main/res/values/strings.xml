@@ -8,6 +8,8 @@
     <string name="controls_timeout">Dandroid Controls didn’t connect. Tap Start to try again.</string>
     <string name="controls_hint">Tap %1$s.\nBlocked? Return to Dandroid.</string>
     <string name="more_options">More options</string>
+    <string name="connect_glasses">Connect Dan glasses</string>
+    <string name="glasses_task_online">Phone tasks from Dan glasses require Online mode. Switch to Online and ask again.</string>
     <string name="replay_setup">Replay setup</string>
     <string name="sign_out">Sign out</string>
     <string name="widget_name">Start Dandroid</string>
@@ -54,8 +56,11 @@
     <string name="offline_active">Dandroid is working offline</string>
     <string name="offline_loading">Loading the on-device model…</string>
     <string name="offline_loading_percent">Loading the on-device model… %1$d%%</string>
-    <string name="offline_ready">On-device model ready � %1$s</string>
-    <string name="offline_tuning">Checking the fastest way to run the model on this phone�</string>
+    <string name="offline_ready">On-device model ready · %1$s</string>
+    <string name="offline_mock_sign_in">Sign in first to use this mode.</string>
+    <string name="offline_ready_mock">On-device model ready · GPU</string>
+    <string name="offline_thinking">Thinking… (step %1$d)</string>
+    <string name="offline_tuning">Checking the fastest way to run the model on this phone…</string>
     <string name="backend_gpu">GPU</string>
     <string name="backend_cpu">CPU</string>
     <string name="offline_failed">The on-device model couldn\'t load: %1$s</string>

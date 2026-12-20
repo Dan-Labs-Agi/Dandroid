@@ -29,11 +29,23 @@
     <string name="vault_unlock_title">Unlock the vault</string>
     <string name="vault_unlock_task">Unlock the vault for this task</string>
 
-    <!-- Android built-in speech (plan2 §6) -->
+    <!-- Android built-in speech (plan2 §6) for offline tasks; OpenAI credentials are used by glasses. -->
     <string name="voice_speak">🎤 Speak</string>
     <string name="voice_stop">■ Done talking</string>
     <string name="voice_transcribing">Finishing…</string>
     <string name="voice_failed">Speech: %1$s</string>
     <string name="voice_unavailable">This phone has no speech recognizer.</string>
     <string name="voice_online_notice">This phone has no on-device speech recognizer, so your voice goes to its online one (usually Google). Don\'t say a PIN or password.</string>
+    <string name="openai_key_menu">OpenAI API key</string>
+    <string name="gemini_key_menu">Gemini API key</string>
+    <string name="gemini_key_hint">AIza…</string>
+    <string name="gemini_key_explain">For Dan glasses voice. Get a key at aistudio.google.com. Google bills API use on your AI Studio account. Glasses voice uses Gemini whenever this key is saved. Never say a PIN, OTP or password. After saving, open Connect Dan glasses to enable voice.</string>
+    <string name="gemini_key_invalid">That doesn’t look like a Gemini API key.</string>
+    <string name="openai_key_hint">sk-…</string>
+    <string name="openai_key_explain">OpenAI bills API use separately from ChatGPT. Spoken tasks and replies go to OpenAI. Never say a PIN, OTP or password. After saving, open Connect Dan glasses to enable voice.</string>
+    <string name="openai_key_invalid">Enter an OpenAI API key starting with sk-.</string>
+    <string name="openai_key_failed">Couldn’t update the key. Check phone storage and try again.</string>
+    <string name="openai_key_saved">Key saved</string>
+    <string name="openai_key_clear">Remove</string>
+    <string name="openai_key_cleared">Key removed</string>
 </resources>

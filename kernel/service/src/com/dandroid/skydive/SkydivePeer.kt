@@ -85,6 +85,10 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
             if (state == PeerConnectionState.FAILED || state == PeerConnectionState.DISCONNECTED ||
                 state == PeerConnectionState.CLOSED) finish("Connection lost")
         }
+        // DEMO MOCK: a local model has no cloud voice, so the spoken reply is muted in mocked Offline.
+        override fun onAddTrack(receiver: RtpReceiver, streams: Array<out MediaStream>) {
+            if (owner.mock) (receiver.track() as? AudioTrack)?.setEnabled(false)
+        }
     }
     private val listener = object : DataChannel.Observer {
         override fun onBufferedAmountChange(previous: Long) {}
