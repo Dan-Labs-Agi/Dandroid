@@ -1,6 +1,7 @@
 name: Release
 
-# Every RELEASE_EVERY pushes to master publish a signed APK on the Releases page.
+# Every RELEASE_EVERY pushes to master (push events, however many commits each has) publish a
+# signed APK on the Releases page, after the runtime and unit tests pass.
 # Run it by hand (Actions > Release > Run workflow) to release right away.
 on:
   push:
@@ -17,19 +18,24 @@ env:
 jobs:
   decide:
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     outputs:
       release: ${{ steps.count.outputs.release }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - id: count
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          last=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
-          if [ -z "$last" ]; then pending=$RELEASE_EVERY
-          else pending=$(git rev-list --first-parent --count "$last"..HEAD); fi
-          echo "Pushes since ${last:-the start}: $pending"
-          if [ "${{ github.event_name }}" = workflow_dispatch ] || [ "$pending" -ge "$RELEASE_EVERY" ]; then
+          # Count push-triggered runs of this workflow since the last release was published,
+          # including this one. Runs cancelled while queued still count as pushes.
+          since=$(gh release list -R "$GITHUB_REPOSITORY" -L 1 --exclude-drafts --json publishedAt --jq '.[0].publishedAt // empty')
+          if [ -z "$since" ]; then pushes=$RELEASE_EVERY
+          else pushes=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs" \
+            -f event=push -f branch=master -f "created=>=$since" --jq .total_count); fi
+          echo "Pushes since the last release: $pushes"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || [ "$pushes" -ge "$RELEASE_EVERY" ]; then
             echo "release=true" >> "$GITHUB_OUTPUT"
           else
             echo "release=false" >> "$GITHUB_OUTPUT"
@@ -43,10 +49,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: 21
@@ -55,9 +61,9 @@ jobs:
         run: |
           sdk=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin | sort -V | tail -1)
           yes 2>/dev/null | "$sdk/sdkmanager" --licenses > /dev/null || true
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
       - name: Cache QVAC SDK and wake model downloads
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             .gradle/qvac
@@ -76,10 +82,20 @@ jobs:
           test -n "$KEYSTORE" || { echo "::error::Add the DANDROID_KEYSTORE_B64 and DANDROID_PASSWORD secrets"; exit 1; }
           echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.jks"
           echo "DANDROID_STORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      # Never publish a build whose tests fail.
+      - name: Runtime tests
+        run: node --test tests/*.test.mjs
       - name: Fetch QVAC SDK
         env:
           DANDROID_PASSWORD: ${{ secrets.DANDROID_PASSWORD }}
         run: ./gradlew --no-daemon :app:prepareQvac
+      - name: Unit tests
+        env:
+          DANDROID_PASSWORD: ${{ secrets.DANDROID_PASSWORD }}
+        run: ./gradlew --no-daemon :app:testDebugUnitTest
       - name: Build signed release APK
         env:
           DANDROID_PASSWORD: ${{ secrets.DANDROID_PASSWORD }}
