@@ -35,7 +35,7 @@ jobs:
           key: downloads-${{ hashFiles('app/build.gradle.kts') }}
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
       - name: Runtime tests
         run: node --test tests/*.test.mjs
       - name: Fetch QVAC SDK
