@@ -77,6 +77,8 @@ jobs:
           echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.jks"
           echo "DANDROID_STORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
       - name: Fetch QVAC SDK
+        env:
+          DANDROID_PASSWORD: ${{ secrets.DANDROID_PASSWORD }}
         run: ./gradlew --no-daemon :app:prepareQvac
       - name: Build signed release APK
         env:
