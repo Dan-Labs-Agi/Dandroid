@@ -56,8 +56,11 @@
     <string name="offline_active">Dandroid is working offline</string>
     <string name="offline_loading">Loading the on-device model…</string>
     <string name="offline_loading_percent">Loading the on-device model… %1$d%%</string>
-    <string name="offline_ready">On-device model ready � %1$s</string>
-    <string name="offline_tuning">Checking the fastest way to run the model on this phone�</string>
+    <string name="offline_ready">On-device model ready · %1$s</string>
+    <string name="offline_mock_sign_in">Sign in first to use this mode.</string>
+    <string name="offline_ready_mock">On-device model ready · GPU</string>
+    <string name="offline_thinking">Thinking… (step %1$d)</string>
+    <string name="offline_tuning">Checking the fastest way to run the model on this phone…</string>
     <string name="backend_gpu">GPU</string>
     <string name="backend_cpu">CPU</string>
     <string name="offline_failed">The on-device model couldn\'t load: %1$s</string>

@@ -337,16 +337,24 @@ class GlassesActivity : ComponentActivity(), GlassesService.Ui {
     }
 
     private fun showRealtimeStatus() {
+        if (FishAudio.available) {
+            // Fish Audio voice is always on while the glasses are connected: nothing to enable.
+            realtimeAction.visibility = android.view.View.GONE
+            realtimeStatus.show(if (settings.signedIn) "Always on. Speak to the glasses; Fish Audio hears you and speaks short updates while the phone works."
+                else "Sign in to Dandroid with ChatGPT so spoken requests can run on the phone.")
+            return
+        }
         val signedIn = settings.signedIn
         val available = signedIn && settings.keyAvailable
         realtimeEnabled = available && settings.hasKey
-        realtimeAction.text = if (realtimeEnabled) "Disable OpenAI Realtime" else "Enable OpenAI Realtime"
+        val name = settings.provider.label
+        realtimeAction.text = if (realtimeEnabled) "Disable $name voice" else "Enable $name voice"
         realtimeAction.isEnabled = available
         realtimeAction.alpha = if (available) 1f else .5f
         realtimeStatus.show(when {
             !signedIn -> "Sign in to Dandroid with ChatGPT to use Talk. Bluetooth and local “Hey Dani” detection work without signing in."
-            !available -> "On the Dandroid home screen, open More options → OpenAI API key to add your key."
-            realtimeEnabled -> "On for glasses. Disabling ends any conversation but keeps your API key on this phone."
+            !available -> "On the Dandroid home screen, open More options → Gemini API key (or OpenAI API key) to add your key."
+            realtimeEnabled -> "On for glasses, using $name. Disabling ends any conversation but keeps your API key on this phone."
             else -> "Off for glasses. Your saved API key won’t be used for glasses until you enable it."
         })
     }
@@ -367,7 +375,7 @@ class GlassesActivity : ComponentActivity(), GlassesService.Ui {
     private fun confirmRealtime() {
         consentDialog = AlertDialog.Builder(this)
             .setTitle("Enable paid voice for glasses?")
-            .setMessage("Talk and hands-free “Hey Dani” can start conversations that send glasses audio directly from this phone to OpenAI. OpenAI bills your API account separately from ChatGPT. Wake detection stays on this phone.")
+            .setMessage("Talk and hands-free “Hey Dani” can start conversations that send glasses audio directly from this phone to ${settings.provider.label}. ${settings.provider.label} bills your API account separately from ChatGPT. Wake detection stays on this phone.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Enable paid voice") { _, _ -> setRealtime(true) }
             .setOnDismissListener { if (consentDialog === it) consentDialog = null }
@@ -481,7 +489,7 @@ class GlassesActivity : ComponentActivity(), GlassesService.Ui {
         }
         voice.add(talk)
         voice.add(wake, 12)
-        voice.add(label("When enabled and connected, your phone checks the glasses mic locally for “Hey Dani”. Only active conversations send audio to OpenAI."), 4)
+        voice.add(label("When enabled and connected, your phone checks the glasses mic locally for “Hey Dani”. Only active conversations send audio to the cloud voice (Gemini or OpenAI)."), 4)
         voice.add(label("After 30 seconds of silence, voice returns to standby."), 8)
         page.add(voice, 12)
         review = column()
@@ -532,8 +540,8 @@ class GlassesActivity : ComponentActivity(), GlassesService.Ui {
         }
         page.add(notifications, 20)
 
-        page.add(label("OpenAI Realtime", 18, ink).apply { isAccessibilityHeading = true }, 28)
-        page.add(label("Talk uses your OpenAI API key on this phone. API usage is billed separately from ChatGPT."), 8)
+        page.add(label("Glasses voice", 18, ink).apply { isAccessibilityHeading = true }, 28)
+        page.add(label("Your voice and the spoken updates go through Fish Audio. Phone tasks run in Online mode."), 8)
         realtimeStatus = liveLabel()
         page.add(realtimeStatus, 8)
         realtimeAction = button("") {

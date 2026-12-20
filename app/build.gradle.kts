@@ -129,8 +129,28 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (releaseStore != null) signingConfig = signingConfigs.getByName("prototype")
         }
-        debug { applicationIdSuffix = ".debug" }
+        // Debug builds carry the Gemini key from the gitignored .env, so glasses voice needs no
+        // pasting. Release builds never embed it.
+        debug {
+            applicationIdSuffix = ".debug"
+            buildConfigField("String", "GEMINI_API_KEY", "\"${envKey("GEMINI_API_KEY")}\"")
+            buildConfigField("String", "FISHAUDIO_API_KEY", "\"${envKey("FISHAUDIO_API_KEY")}\"")
+        }
+        release {
+            buildConfigField("String", "GEMINI_API_KEY", "\"\"")
+            buildConfigField("String", "FISHAUDIO_API_KEY", "\"\"")
+        }
     }
+    buildFeatures { buildConfig = true }
+}
+
+fun envKey(name: String): String {
+    val env = rootProject.file(".env")
+    val fromFile = if (env.isFile) env.readLines().firstOrNull { it.startsWith("$name=") }
+        ?.substringAfter('=')?.trim()?.trim('"') else null
+    val key = fromFile ?: providers.environmentVariable(name).orNull ?: ""
+    check(key.all { it.isLetterOrDigit() || it in "._-" }) { "Unexpected characters in $name" }
+    return key
 }
 
 dependencies {

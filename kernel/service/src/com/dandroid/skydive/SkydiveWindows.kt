@@ -23,6 +23,8 @@ class SkydiveWindows : AccessibilityService() {
         // Restore the widget if Android killed the previous process before the session could end.
         StartWidget.refresh(this)
         MainActivity.update()
+        // Android restarts this service after the app is killed: bring the glasses back too.
+        com.dandroid.glasses.GlassesService.resume(this)
     }
     override fun onUnbind(intent: Intent): Boolean {
         dismissEndAlert()

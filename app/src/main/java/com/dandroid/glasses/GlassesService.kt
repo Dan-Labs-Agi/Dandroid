@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.bluetooth.BluetoothAdapter
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -16,16 +17,19 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.Log
 import com.dandroid.ChatLogin
 import com.dandroid.MainActivity
 import com.dandroid.R
 import com.dandroid.agent.AgentForeground
+import com.dandroid.skydive.OfflineMock
 import com.dandroid.skydive.SkydiveForeground
+import com.dandroid.skydive.SkydiveWindows
 import kotlinx.coroutines.*
 import kotlin.math.log10
 
 // Review hands the activity this same revocable request, never a fresh 90-second window.
-internal class PhoneTask(val text: String, private val now: () -> Long = SystemClock::elapsedRealtime) {
+internal class PhoneTask(val text: String, val auto: Boolean = false, private val now: () -> Long = SystemClock::elapsedRealtime) {
     companion object { const val LIFETIME_MS = 90_000L }
 
     private enum class Stage { PENDING, REQUESTED, DISPLAYED, APPROVED }
@@ -55,6 +59,15 @@ internal class PhoneTask(val text: String, private val now: () -> Long = SystemC
     }
 }
 
+private val WAKE = Regex("^\\s*(hey|hi|okay|ok)?[ ,]*(dani|danny|dany|daniel|dan)\\b[ ,.!?]*", RegexOption.IGNORE_CASE)
+private val STEP_PHRASES = listOf("Okay, done.", "Done, next.", "Okay, got it.", "Done.")
+// Words that never make a phone request on their own: greetings, fillers, the glasses' name.
+private val FILLERS = setOf("hey", "hi", "hello", "hallo", "ok", "okay", "yes", "yeah", "yep", "no", "nope", "thanks",
+    "thank", "you", "hmm", "hm", "uh", "um", "ah", "oh", "bye", "good", "morning", "night", "dani", "danny", "dany",
+    "dan", "daniel", "so", "well", "right", "cool", "nice", "great", "the", "a", "and")
+private val STOP_WORDS = Regex("^\\W*(please\\s+)?(stop|cancel|stop it|cancel it|that's enough|never ?mind)\\b", RegexOption.IGNORE_CASE)
+private const val STUCK_MS = 60_000L
+
 internal fun Conversation.beginIfAllowed(now: Long, keyword: Boolean, offlineSelected: Boolean, phoneBusy: Boolean) =
     !offlineSelected && !phoneBusy && begin(now, keyword)
 
@@ -63,6 +76,23 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
     companion object {
         const val ACTION_CONNECT = "com.dandroid.glasses.CONNECT"
         const val EXTRA_ADDRESS = "address"
+        private const val PREFS = "glasses"
+        private const val KEY_ADDRESS = "address"
+
+        /**
+         * Reconnects the last glasses after the app process was killed (on realme, clearing Recents
+         * kills it even mid-task). Called when Android restarts the accessibility service or the
+         * app opens. Does nothing if the user disconnected the glasses themselves.
+         */
+        fun resume(context: Context) {
+            if (current != null) return
+            val address = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_ADDRESS, null) ?: return
+            runCatching {
+                context.startForegroundService(Intent(context, GlassesService::class.java)
+                    .setAction(ACTION_CONNECT).putExtra(EXTRA_ADDRESS, address))
+                Log.i("DandroidGlasses", "Reconnecting the glasses after a restart")
+            }.onFailure { Log.w("DandroidGlasses", "Couldn't reconnect the glasses: ${it.javaClass.simpleName}") }
+        }
         private const val STOP = "com.dandroid.glasses.STOP"
         private const val END = "com.dandroid.glasses.END"
         private const val CHANNEL = "dan_glasses"
@@ -114,6 +144,10 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
         // Also cover a voice attempt between consent returning and the foreground service starting.
         scope.launch { AgentForeground.session.collect { if (it != null) stopTalk() } }
         scope.launch { SkydiveForeground.session.collect { if (it != null) stopTalk() } }
+        SkydiveForeground.onTaskEnded = { task, reason, _ -> taskEnded(task, reason) }
+        SkydiveForeground.onTaskLabel = { label -> if (runningTask != null) say(feedback(label)) }
+        SkydiveForeground.onTaskAction = { method -> if (runningTask != null) stepDone(method) }
+        scope.launch { SkydiveForeground.session.collect { if (it != null) { main.removeCallbacks(startTimeout); lastStepAt = SystemClock.elapsedRealtime() } } }
         power = getSystemService(PowerManager::class.java)!!.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,
             "Dandroid:glasses").apply { setReferenceCounted(false) }
         getSystemService(NotificationManager::class.java)!!.createNotificationChannel(
@@ -125,7 +159,7 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
             Intent(this, GlassesService::class.java).setAction(name), PendingIntent.FLAG_IMMUTABLE)
         val open = PendingIntent.getActivity(this, 0, Intent(this, GlassesActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val title = when {
-            talking -> "Dan glasses · OpenAI voice active"
+            talking -> "Dan glasses · ${session?.provider?.label ?: settings.provider.label} voice active"
             conversation.standby -> "Dan glasses · Local wake listening"
             else -> "Dan glasses"
         }
@@ -181,6 +215,7 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
         main.removeCallbacks(stable)
         releasePower()
         if (connected) {
+            address?.let { getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_ADDRESS, it).apply() }
             conversation.connected()
             duplex.reset()
             glassesName = name?.take(54) ?: "Dan glasses"
@@ -246,6 +281,14 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
 
     override fun onMicAudio(pcm: ShortArray, count: Int) {
         if (!glassesConnected) return
+        if (alwaysOn && !talking) {
+            // Ignore the glasses' own voice and anything said while the phone is still working.
+            // While the phone works, keep listening only for "stop"; the starting gap and our own voice are ignored.
+            val starting = runningTask != null && SkydiveForeground.active == null
+            val busy = starting || announcer.speaking
+            if (busy || count <= 0) listener.reset() else listener.accept(pcm, count)
+            return
+        }
         if (conversation.standby) detector?.accept(pcm, count)
         else if (talking && count > 0 && duplex.audio(link.micPackets)) {
             if (conversation.remaining(SystemClock.elapsedRealtime()) == 0L) return
@@ -265,7 +308,7 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
 
     private val renewPower = object : Runnable {
         override fun run() {
-            if (glassesConnected && (talking || wakeEnabled)) {
+            if (glassesConnected && (talking || wakeEnabled || alwaysOn)) {
                 power.acquire(600_000L)
                 main.postDelayed(this, 540_000L)
             }
@@ -311,6 +354,15 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
 
     private fun idleAudio() {
         if (!glassesConnected) return
+        if (alwaysOn) {
+            // Fish Audio voice: the glasses mic stays on while connected; no Talk or wake word.
+            keepAwake()
+            Log.i("DandroidGlasses", "Always-on listening: mic on (task running=${runningTask != null})")
+            detector?.setListening(false)
+            link.command("mic on")
+            voiceStatus = runningTask?.let { "Working on: $it" } ?: "Listening · just speak to the glasses"
+            return
+        }
         if (conversation.standby) {
             keepAwake()
             listenLocally()
@@ -327,14 +379,19 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
     fun startTalk() = beginTalk(keyword = false)
 
     private fun beginTalk(keyword: Boolean) {
+        if (alwaysOn) {
+            if (glassesConnected) { idleAudio(); refresh() }
+            return
+        }
         if (!glassesConnected || talking || (keyword && !conversation.standby)) return
-        val offlineSelected = setup.getBoolean("offline", false)
+        // DEMO MOCK: Offline is really Online underneath, so glasses voice still works.
+        val offlineSelected = setup.getBoolean("offline", false) && !OfflineMock.ENABLED
         val phoneBusy = MainActivity.phoneBusy || SkydiveForeground.active != null || AgentForeground.active != null
         val now = SystemClock.elapsedRealtime()
         val issue = when {
             !login.signedIn -> "Sign in with ChatGPT in Dandroid first."
-            !settings.keyAvailable -> "Add an OpenAI API key in More options to use Realtime voice."
-            !settings.hasKey -> "Enable OpenAI Realtime below to use glasses voice."
+            !settings.keyAvailable -> "Add a Gemini or OpenAI API key in More options to use glasses voice."
+            !settings.hasKey -> "Enable ${settings.provider.label} voice below to use glasses voice."
             conversation.beginIfAllowed(now, keyword, offlineSelected, phoneBusy) -> null
             offlineSelected -> "Switch Dandroid to Online to start glasses voice."
             else -> "Finish the phone task before starting voice."
@@ -356,7 +413,7 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
     }
 
     private fun requestDuplex() {
-        session = VoiceSocket(this)
+        session = VoiceSocket(this, settings.provider)
         link.command("mic on")
         link.command("gate off")
     }
@@ -381,19 +438,20 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
         val voice = session ?: return
         if (opening != null || !duplex.authorized(SystemClock.elapsedRealtime())) return
         main.removeCallbacks(duplexDeadline)
-        voiceStatus = "Connecting to OpenAI…"
+        voiceStatus = "Connecting to ${voice.provider.label}…"
         opening = scope.launch {
             try {
-                val request = withContext(Dispatchers.IO) { settings.request() }
+                val request = withContext(Dispatchers.IO) { settings.request(voice.provider) }
                 if (session !== voice || !glassesConnected) return@launch
                 when {
-                    !settings.hasKey || setup.getBoolean("offline", false) -> stopTalk()
+                    !settings.hasKey || settings.provider != voice.provider ||
+                        (setup.getBoolean("offline", false) && !OfflineMock.ENABLED) -> stopTalk()
                     conversation.remaining(SystemClock.elapsedRealtime()) == 0L -> onVoiceError("Voice connection timed out.")
                     else -> voice.open(request)
                 }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) {
-                if (session === voice) onVoiceError("Unlock your phone and check your OpenAI API key in More options.")
+                if (session === voice) onVoiceError("Unlock your phone and check your ${voice.provider.label} API key in More options.")
             }
         }
         refresh()
@@ -488,9 +546,170 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
     override fun onTask(text: String) {
         if (!glassesConnected || !talking || proposal?.valid == true) return
         clearTask()
-        proposal = PhoneTask(text)
+        // With Gemini, the wearer's spoken request goes straight to the Online phone agent.
+        val auto = session?.provider == VoiceProvider.GEMINI
+        val task = PhoneTask(text, auto = auto)
+        proposal = task
         main.postDelayed(expireTask, PhoneTask.LIFETIME_MS)
+        if (auto) startPhoneTask(task)
         refresh()
+    }
+
+    // Glasses task flow: start the phone's Online session with the spoken request, then speak a
+    // short result in the glasses when that session ends.
+    private val announcer by lazy { FishAnnouncer { samples ->
+        if (glassesConnected && !talking) link.streamAudio(samples)
+    } }
+    private var runningTask: String? = null
+
+    /** Fish Audio is configured: the glasses always listen and speak without Talk. */
+    private val alwaysOn get() = FishAudio.available
+    private val listener by lazy { FishListener(::heard) }
+
+    // A spoken request from the always-on glasses mic, transcribed by Fish Audio.
+    private fun heard(text: String) {
+        // "Hey Dani" is the glasses' name, not part of the request.
+        val request = text.trim().replace(WAKE, "").trim().trimStart(',', '.', '!', ' ').trim()
+        Log.i("DandroidGlasses", "Request heard: \"$request\" (task running=${runningTask != null}, signed in=${login.signedIn})")
+        if (!glassesConnected) return
+        if (runningTask != null || SkydiveForeground.active != null) {
+            if (STOP_WORDS.containsMatchIn(request)) stopRunningTask("Okay, stopped.")
+            return
+        }
+        // Just "Hey Dani": answer, then listen for the request.
+        if (request.isEmpty() && WAKE.containsMatchIn(text)) return say("Yes?")
+        val words = request.lowercase().split(Regex("[^a-z0-9']+")).filter { it.isNotEmpty() }
+        if (words.isEmpty() || words.all { it in FILLERS }) {
+            // "Hey Dani", "hello": a greeting, not a task.
+            if (words.any { it in setOf("hey", "hi", "hello", "dani", "danny", "dany", "dan") }) say("Yes?")
+            return
+        }
+        // Skip noise and one-word fragments so only real requests start a task.
+        if (request.count { it.isLetter() } < 4 || words.size < 2) return
+        if (!login.signedIn) return say("Sign in to Dandroid on the phone first.")
+        clearTask()
+        val task = PhoneTask(request, auto = true)
+        proposal = task
+        main.postDelayed(expireTask, PhoneTask.LIFETIME_MS)
+        voiceStatus = "Heard: $request"
+        startPhoneTask(task)
+        idleAudio()
+        refresh()
+    }
+
+    private fun startPhoneTask(task: PhoneTask) {
+        if (!login.signedIn || !task.requestReview()) return
+        stopTalk()
+        if (!glassesConnected || !task.valid) return
+        runningTask = task.text
+        lastApp = null
+        say("On it.")
+        // If the phone never starts the task (prompt cancelled, phone locked), listen again.
+        main.removeCallbacks(startTimeout)
+        main.postDelayed(startTimeout, 40_000)
+        lastStepAt = SystemClock.elapsedRealtime() + 40_000
+        main.removeCallbacks(stuckCheck)
+        main.postDelayed(stuckCheck, 10_000)
+        val open = Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        // The accessibility service may open activities from the background; this service may not.
+        val launcher = SkydiveWindows.instance ?: this
+        runCatching { launcher.startActivity(open) }.onFailure {
+            voiceStatus = "Open Dandroid on the phone to start the task."
+            refresh()
+        }
+    }
+
+    private var lastStepAt = 0L
+    // A glasses task that makes no move for a minute is stuck: stop it and listen again.
+    private val stuckCheck = object : Runnable {
+        override fun run() {
+            if (runningTask == null) return
+            if (SkydiveForeground.active != null && SystemClock.elapsedRealtime() - lastStepAt > STUCK_MS)
+                return stopRunningTask("I got stuck, so I stopped.")
+            main.postDelayed(this, 10_000)
+        }
+    }
+
+    private var stopLine: String? = null
+    private fun stopRunningTask(line: String) {
+        val session = SkydiveForeground.active ?: return abandonTask(line)
+        Log.i("DandroidGlasses", "Stopping the glasses task: $line")
+        stopLine = line
+        session.end()
+    }
+
+    private val startTimeout = Runnable {
+        if (runningTask != null && SkydiveForeground.active == null) abandonTask("I couldn't start that on the phone.")
+    }
+
+    /** MainActivity: the screen-share prompt for a glasses task was cancelled. */
+    fun phoneTaskCancelled() = abandonTask("Okay, cancelled.")
+
+    private fun abandonTask(line: String) {
+        if (runningTask == null) return
+        Log.i("DandroidGlasses", "Glasses task did not start: $line")
+        main.removeCallbacks(startTimeout)
+        runningTask = null
+        clearTask()
+        say(line)
+        idleAudio()
+        refresh()
+    }
+
+    private var lastApp: String? = null
+    private var stepPhrase = 0
+
+    // Small spoken feedback after each action: the app that opened, or a short "done".
+    private fun stepDone(method: String) {
+        lastStepAt = SystemClock.elapsedRealtime()
+        main.postDelayed({
+            if (runningTask == null || announcer.speaking) return@postDelayed
+            val pkg = SkydiveWindows.instance?.target()?.app
+            val app = pkg?.takeIf { it != packageName }?.let { appLabel(it) }
+            if (app != null && app != lastApp) {
+                lastApp = app
+                say("Okay, $app is open.")
+            } else {
+                say(STEP_PHRASES[stepPhrase++ % STEP_PHRASES.size])
+            }
+        }, 900)
+    }
+
+    private fun appLabel(pkg: String): String? = runCatching {
+        val home = packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
+        if (home?.activityInfo?.packageName == pkg) "the home screen"
+        else packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+    }.getOrNull()
+
+    private fun say(line: String) {
+        // Spoken with Android's built-in text-to-speech (free, on the phone).
+        if (glassesConnected) announcer.say(line)
+    }
+
+    private fun taskEnded(task: String, reason: String?) {
+        if (task != runningTask) return
+        main.removeCallbacks(startTimeout)
+        main.removeCallbacks(stuckCheck)
+        runningTask = null
+        val stopped = stopLine
+        stopLine = null
+        say(stopped ?: if (reason == null) "Okay, that's done." else "Couldn't finish that. ${reason.take(40)}.")
+        idleAudio()
+        refresh()
+    }
+
+    /** Turns an agent status label into small spoken feedback: "Okay, opening Settings." */
+    private fun feedback(label: String): String {
+        val text = label.trim().trimEnd('.', '…')
+        if (text.isEmpty()) return ""
+        val lower = text.replaceFirstChar { it.lowercase() }
+        return if (text.startsWith("I ") || text.startsWith("I'") || text.startsWith("Okay", true)) "$text." else "Okay, $lower."
+    }
+
+    private fun shortTask(task: String): String {
+        val words = task.trim().trimEnd('.', '!', '?').split(Regex("\\s+"))
+        return words.take(6).joinToString(" ").replaceFirstChar { it.lowercase() }
     }
     fun declineTask() { clearTask(); refresh() }
     fun reviewTask() {
@@ -512,7 +731,11 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
         return review
     }
 
-    fun stopEverything() = shutdown("Not connected")
+    fun stopEverything() {
+        // The user disconnected: don't reconnect on the next restart.
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove(KEY_ADDRESS).apply()
+        shutdown("Not connected")
+    }
     private fun shutdown(reason: String) = selectDevice(null, reason)
 
     private fun selectDevice(target: String?, reason: String) {
@@ -564,6 +787,11 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
 
     override fun onDestroy() {
         if (running) shutdown("Not connected")
+        SkydiveForeground.onTaskEnded = null
+        SkydiveForeground.onTaskLabel = null
+        SkydiveForeground.onTaskAction = null
+        announcer.close()
+        listener.close()
         main.removeCallbacksAndMessages(null)
         link.close()
         scope.cancel()

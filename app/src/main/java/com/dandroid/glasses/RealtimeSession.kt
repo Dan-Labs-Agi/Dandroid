@@ -10,15 +10,31 @@ import java.util.Base64
 internal const val REALTIME_MODEL = "gpt-realtime-2.1"
 internal const val REALTIME_RATE = 24_000
 
+/** One provider's WebSocket protocol. Events arrive in order on the main thread. */
+internal interface VoiceProtocol {
+    val ready: Boolean
+    /** Microphone sample rate this protocol sends, 16 or 24 kHz. */
+    val inputRate: Int
+    /** Called once the socket is open. */
+    fun start() {}
+    fun append(pcm: ByteArray)
+    fun receive(text: String)
+    fun interrupt()
+    fun backlog(ms: Int)
+    /** Text for a server close, or null for the generic message. */
+    fun closeMessage(code: Int, reason: String): String? = null
+}
+
 /** Ordered WebSocket events. The glasses, not the server, own the playback queue. */
 internal class RealtimeSession(
     private val listener: VoiceSocket.Listener,
     private val send: (String) -> Unit,
     private val now: () -> Long
-) {
+) : VoiceProtocol {
     private enum class Phase { CREATED, UPDATED, LIVE, FAILED }
     private var phase = Phase.CREATED
-    val ready get() = phase == Phase.LIVE
+    override val ready get() = phase == Phase.LIVE
+    override val inputRate get() = REALTIME_RATE
     private val resampler = Resampler24to16()
     private var active: String? = null
     private var speaking = false
@@ -51,13 +67,13 @@ internal class RealtimeSession(
         send(JSONObject().put("type", "session.update").put("session", session).toString())
     }
 
-    fun append(pcm: ByteArray) {
+    override fun append(pcm: ByteArray) {
         if (!ready) return
         require(pcm.size == REALTIME_RATE / 50 * 2)
         send("{\"type\":\"input_audio_buffer.append\",\"audio\":\"${Base64.getEncoder().encodeToString(pcm)}\"}")
     }
 
-    fun receive(text: String) {
+    override fun receive(text: String) {
         if (phase == Phase.FAILED) return
         try {
             val event = JSONObject(text)
@@ -147,11 +163,11 @@ internal class RealtimeSession(
         backlog(queued)
     }
 
-    fun backlog(ms: Int) {
+    override fun backlog(ms: Int) {
         if (item != null) queuedUntil = now() + ms.coerceIn(0, 38_000)
     }
 
-    fun interrupt() {
+    override fun interrupt() {
         if (!ready) return
         waitForSpeech = true
         userTurn = false

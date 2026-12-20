@@ -13,7 +13,7 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
 /** One direct Realtime session. Only decoded glasses audio enters this socket. */
-internal class VoiceSocket(private val listener: Listener) : WebSocketListener(), AutoCloseable {
+internal class VoiceSocket(private val listener: Listener, val provider: VoiceProvider) : WebSocketListener(), AutoCloseable {
     interface Listener {
         fun onReady(model: String)
         fun onSpeech(active: Boolean)
@@ -27,7 +27,10 @@ internal class VoiceSocket(private val listener: Listener) : WebSocketListener()
     private val inbox = VoiceInbox { main.post(it) }
     private val mic = VoiceFrames()
     private var socket: WebSocket? = null
-    private val session = RealtimeSession(listener, ::send, SystemClock::elapsedRealtime)
+    private val session: VoiceProtocol = when (provider) {
+        VoiceProvider.OPENAI -> RealtimeSession(listener, ::send, SystemClock::elapsedRealtime)
+        VoiceProvider.GEMINI -> GeminiLiveSession(listener, ::send)
+    }
     private var nextFrame = 0L
     private var sending = false
     private val tick = Runnable { sending = false; pump() }
@@ -57,7 +60,7 @@ internal class VoiceSocket(private val listener: Listener) : WebSocketListener()
         if (ws.queueSize() > 16_384L) {
             nextFrame = now + 20
         } else if (now >= nextFrame) {
-            session.append(mic.take(REALTIME_RATE))
+            session.append(mic.take(session.inputRate))
             nextFrame = maxOf(now + 5, maxOf(nextFrame, now - 10) + if (mic.size >= 960) 17 else 20)
         }
         if (inbox.accepting && mic.hasFrame) {
@@ -66,8 +69,12 @@ internal class VoiceSocket(private val listener: Listener) : WebSocketListener()
         }
     }
 
+    override fun onOpen(webSocket: WebSocket, response: Response) {
+        inbox.post { session.start() }
+    }
+
     override fun onMessage(webSocket: WebSocket, text: String) {
-        if (text.length > 300_000) return inbox.post { fail("OpenAI voice message too large.") }
+        if (text.length > 300_000) return inbox.post { fail("${provider.label} voice message too large.") }
         inbox.post {
             val wasReady = session.ready
             session.receive(text)
@@ -79,20 +86,24 @@ internal class VoiceSocket(private val listener: Listener) : WebSocketListener()
     }
 
     override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-        inbox.post { fail("Unexpected binary response from OpenAI.") }
+        // Gemini Live sends its JSON events as binary frames.
+        if (provider == VoiceProvider.GEMINI && bytes.size <= 300_000) return onMessage(webSocket, bytes.utf8())
+        inbox.post { fail("Unexpected binary response from ${provider.label}.") }
     }
 
     override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-        inbox.finish { fail("Voice session ended.") }
+        val message = session.closeMessage(code, reason) ?: "Voice session ended."
+        inbox.finish { fail(message) }
         webSocket.close(1000, null)
     }
 
     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+        val name = provider.label
         val message = when (response?.code) {
-            401 -> "OpenAI rejected the API key. Check it in More options."
-            403, 404 -> "Check your OpenAI project’s Realtime access."
-            429 -> "OpenAI API limit reached. Check API billing and limits."
-            else -> "Couldn’t reach OpenAI voice. Check your connection and try again."
+            400, 401 -> "$name rejected the API key. Check it in More options."
+            403, 404 -> "Check your $name project’s voice (Live/Realtime) access."
+            429 -> "$name API limit reached. Check API billing and limits."
+            else -> "Couldn’t reach $name voice. Check your connection and try again."
         }
         inbox.finish { fail(message) }
     }

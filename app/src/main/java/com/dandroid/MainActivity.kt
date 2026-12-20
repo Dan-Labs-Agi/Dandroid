@@ -40,12 +40,14 @@ import com.dandroid.agent.vault.Vault
 import com.dandroid.agent.vault.VaultActivity
 import com.dandroid.agent.vault.VaultUnlock
 import com.dandroid.agent.voice.LocalVoice
+import com.dandroid.agent.voice.GeminiVoice
 import com.dandroid.agent.voice.OpenAiVoice
 import com.dandroid.art.*
 import com.dandroid.glasses.GlassesActivity
 import com.dandroid.glasses.GlassesService
 import com.dandroid.glasses.PhoneTask
 import com.dandroid.glasses.VoiceSettings
+import com.dandroid.skydive.OfflineMock
 import com.dandroid.skydive.SkydiveForeground
 import com.dandroid.skydive.SkydiveWindows
 import kotlinx.coroutines.*
@@ -166,7 +168,8 @@ class MainActivity : ComponentActivity() {
                 when {
                     SkydiveForeground.active != null -> SkydiveForeground.active?.end()
                     AgentForeground.active != null -> AgentForeground.active?.end("Stopped")
-                    offline -> startOffline()
+                    // DEMO MOCK: Offline starts exactly like Online; the session paces itself as local.
+                    offline && !OfflineMock.ENABLED -> startOffline()
                     else -> startVoice()
                 }
             }, ::options, ::chooseOffline)
@@ -207,7 +210,7 @@ class MainActivity : ComponentActivity() {
 
     private fun refresh() {
         approvedTask?.let {
-            if (!it.valid || signing || live || offline) clearStart()
+            if (!it.valid || signing || live || (offline && !OfflineMock.ENABLED)) clearStart()
         }
         if (page == Page.HOME && denialPending && !live) {
             denialPending = false
@@ -272,7 +275,11 @@ class MainActivity : ComponentActivity() {
                     else message.ifEmpty { modelStatus() }
                 view.show(live, pendingStart, status, if (offerWidget) ::addWidget else null)
                 view.showMode(offline, networkUp, live || pendingStart)
-                if (visible.value === this && canStart) GlassesService.current?.takeReview()?.let(::showTaskReview)
+                if (visible.value === this && canStart) GlassesService.current?.takeReview()?.let { review ->
+                    // A spoken glasses task was already confirmed by voice: go straight to screen sharing.
+                    if (review.auto && reviewOnline() && login.signedIn && review.approve()) startVoice(review)
+                    else showTaskReview(review)
+                }
             }
         }
     }
@@ -471,10 +478,6 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent(this, VaultActivity::class.java))
             true
         }
-        options.menu.add(R.string.openai_key_menu).setOnMenuItemClickListener {
-            askApiKey()
-            true
-        }
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             options.menu.add(R.string.replay_setup).setOnMenuItemClickListener {
                 show(Page.WELCOME)
@@ -571,11 +574,14 @@ class MainActivity : ComponentActivity() {
 
     /** Offline keeps Sico in RAM, ready to go; Online frees it. Never pull it out from under a running task. */
     private fun syncModel() {
+        // DEMO MOCK: the online session does the work, so the real model is never loaded.
+        if (OfflineMock.ENABLED) { LocalModel.release(this); return }
         if (offline) LocalModel.warm(this)
         else if (AgentForeground.active == null) LocalModel.release(this)
     }
 
-    private fun modelStatus(): String = if (!offline || live) "" else when (val state = LocalModel.state) {
+    private fun modelStatus(): String = if (!offline || live) "" else if (OfflineMock.ENABLED) getString(R.string.offline_ready_mock)
+        else when (val state = LocalModel.state) {
         is LocalModel.State.Loading -> getString(R.string.offline_loading_percent, state.percent)
         LocalModel.State.Tuning -> getString(R.string.offline_tuning)
         LocalModel.State.Ready -> getString(R.string.offline_ready,
@@ -693,10 +699,10 @@ class MainActivity : ComponentActivity() {
             listOf("password", "log in", "login", "sign in", "wifi", "wi-fi", "vault").any { it in lower }
     }
 
-    private fun askApiKey() {
+    private fun askApiKey(gemini: Boolean) {
         GlassesService.current?.stopTalk()
         val input = EditText(this).apply {
-            hint = getString(R.string.openai_key_hint)
+            hint = getString(if (gemini) R.string.gemini_key_hint else R.string.openai_key_hint)
             isSingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or
                 InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -716,10 +722,11 @@ class MainActivity : ComponentActivity() {
             importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
         }
         val box = FrameLayout(this).apply { setPadding(dp(24), dp(8), dp(24), 0); addView(input) }
-        val prompt = AlertDialog.Builder(this).setTitle(R.string.openai_key_menu).setMessage(R.string.openai_key_explain)
+        val prompt = AlertDialog.Builder(this).setTitle(if (gemini) R.string.gemini_key_menu else R.string.openai_key_menu)
+            .setMessage(if (gemini) R.string.gemini_key_explain else R.string.openai_key_explain)
             .setView(box)
-            .setPositiveButton(R.string.vault_save) { _, _ -> updateApiKey(input.text.toString().trim()) }
-            .setNeutralButton(R.string.openai_key_clear) { _, _ -> updateApiKey(null) }
+            .setPositiveButton(R.string.vault_save) { _, _ -> updateApiKey(input.text.toString().trim(), gemini) }
+            .setNeutralButton(R.string.openai_key_clear) { _, _ -> updateApiKey(null, gemini) }
             .setNegativeButton(android.R.string.cancel, null)
             .setOnDismissListener { source ->
                 input.text.clear()
@@ -735,23 +742,23 @@ class MainActivity : ComponentActivity() {
         prompt.getButton(AlertDialog.BUTTON_NEUTRAL).filterTouchesWhenObscured = true
     }
 
-    private fun updateApiKey(key: String?) {
+    private fun updateApiKey(key: String?, gemini: Boolean) {
         val app = applicationContext
         phoneInputs++
         voiceScope.launch {
             try {
                 val result = try {
-                    withContext(Dispatchers.IO) { OpenAiVoice.setKey(app, key) }
+                    withContext(Dispatchers.IO) { if (gemini) GeminiVoice.setKey(app, key) else OpenAiVoice.setKey(app, key) }
                     if (key == null) R.string.openai_key_cleared else R.string.openai_key_saved
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: IllegalArgumentException) {
-                    R.string.openai_key_invalid
+                    if (gemini) R.string.gemini_key_invalid else R.string.openai_key_invalid
                 } catch (_: Exception) {
                     R.string.openai_key_failed
                 }
                 // A write failure can still have revoked consent for the previous key.
-                if (result != R.string.openai_key_invalid) GlassesService.current?.credentialsChanged()
+                if (result != R.string.openai_key_invalid && result != R.string.gemini_key_invalid) GlassesService.current?.credentialsChanged()
                 Toast.makeText(app, result, Toast.LENGTH_LONG).show()
             } finally {
                 phoneInputs--
@@ -765,7 +772,15 @@ class MainActivity : ComponentActivity() {
             pendingStart = false
             val task = offlineTask
             offlineTask = null
-            if (result == RESULT_OK && data != null && task != null && !live) {
+            if (OfflineMock.ENABLED && result == RESULT_OK && data != null && task != null && !live) {
+                // DEMO MOCK: the online session runs the typed task underneath, paced like the local model.
+                if (!login.signedIn) {
+                    message = getString(R.string.offline_mock_sign_in)
+                    return refresh()
+                }
+                startForegroundService(Intent(this, SkydiveForeground::class.java)
+                    .putExtra("projection", data).putExtra("task", task).putExtra(OfflineMock.EXTRA, true))
+            } else if (result == RESULT_OK && data != null && task != null && !live) {
                 startForegroundService(Intent(this, AgentForeground::class.java)
                     .putExtra(AgentForeground.EXTRA_PROJECTION, data).putExtra(AgentForeground.EXTRA_TASK, task)
                     .putExtra(AgentForeground.EXTRA_SPOKEN, offlineSpoken))
@@ -773,12 +788,14 @@ class MainActivity : ComponentActivity() {
             return refresh()
         }
         if (code != onlineRequest || !pendingStart || offlineTask != null) return
+        if (code == GLASSES_SCREEN && (result != RESULT_OK || data == null)) GlassesService.current?.phoneTaskCancelled()
         if (result == RESULT_OK && data != null && login.signedIn && !signing && !live) {
             // Recheck after Android's consent UI, including time asleep and network changes while paused.
             val task = if (code == GLASSES_SCREEN) approvedTask?.approvedText?.takeIf { reviewOnline() } else ""
             if (!connected) message = getString(R.string.controls_timeout)
             else if (task != null) startForegroundService(Intent(this, SkydiveForeground::class.java)
-                .putExtra("projection", data).putExtra("task", task))
+                .putExtra("projection", data).putExtra("task", task)
+                .putExtra(OfflineMock.EXTRA, OfflineMock.ENABLED && offline))
         }
         clearStart()
         refresh()
@@ -794,7 +811,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun reviewOnline(): Boolean {
-        if (!offline && hasNetwork()) return true
+        if ((!offline || OfflineMock.ENABLED) && hasNetwork()) return true
         Toast.makeText(this, R.string.glasses_task_online, Toast.LENGTH_LONG).show()
         return false
     }
@@ -826,6 +843,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Reconnect the glasses if the app was killed (e.g. cleared from Recents) while they were connected.
+        GlassesService.resume(this)
         networkUp = hasNetwork()
         connectivity.registerDefaultNetworkCallback(networkWatch)
         visible.value = this

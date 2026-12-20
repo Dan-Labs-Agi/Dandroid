@@ -4,8 +4,12 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.dandroid.ChatLogin
 import com.dandroid.MainActivity
+import com.dandroid.agent.voice.GeminiVoice
 import com.dandroid.agent.voice.OpenAiVoice
 import okhttp3.Request
+
+/** Which cloud runs glasses voice. A saved Gemini key wins over an OpenAI key. */
+enum class VoiceProvider(val label: String) { GEMINI("Gemini"), OPENAI("OpenAI") }
 
 internal class VoiceSettings(private val context: Context) {
     companion object {
@@ -28,7 +32,8 @@ internal class VoiceSettings(private val context: Context) {
     private val account = context.getSharedPreferences("account", Context.MODE_PRIVATE)
     private val login = ChatLogin(context)
     val signedIn: Boolean get() = !MainActivity.signing && login.signedIn
-    val keyAvailable: Boolean get() = OpenAiVoice.hasKey(context)
+    val provider: VoiceProvider get() = if (GeminiVoice.hasKey(context)) VoiceProvider.GEMINI else VoiceProvider.OPENAI
+    val keyAvailable: Boolean get() = GeminiVoice.hasKey(context) || OpenAiVoice.hasKey(context)
 
     // Serialize consent, shared key replacement and request creation across all instances.
     val hasKey: Boolean get() = synchronized(OpenAiVoice) {
@@ -42,5 +47,8 @@ internal class VoiceSettings(private val context: Context) {
 
     fun clear() = synchronized(OpenAiVoice) { saveConsent(account, false) }
 
-    fun request(): Request = OpenAiVoice.realtimeRequest(context)
+    fun request(provider: VoiceProvider): Request = when (provider) {
+        VoiceProvider.GEMINI -> GeminiVoice.liveRequest(context)
+        VoiceProvider.OPENAI -> OpenAiVoice.realtimeRequest(context)
+    }
 }
