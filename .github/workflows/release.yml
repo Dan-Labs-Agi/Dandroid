@@ -87,7 +87,7 @@ jobs:
           ./gradlew --no-daemon :app:assembleRelease
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk "dist/Dandroid-$TAG.apk"
-          sha256sum "dist/Dandroid-$TAG.apk" > "dist/Dandroid-$TAG.apk.sha256"
+          (cd dist && sha256sum "Dandroid-$TAG.apk" > "Dandroid-$TAG.apk.sha256")
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
