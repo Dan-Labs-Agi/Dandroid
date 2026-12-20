@@ -98,8 +98,9 @@ android {
         applicationId = "com.dandroid"
         minSdk = 33
         targetSdk = 37
-        versionCode = 26
-        versionName = "0.1.25"
+        // CI release builds pass these (see .github/workflows/release.yml); local builds keep the defaults.
+        versionCode = providers.environmentVariable("DANDROID_VERSION_CODE").orNull?.toInt() ?: 26
+        versionName = providers.environmentVariable("DANDROID_VERSION_NAME").orNull ?: "0.1.25"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

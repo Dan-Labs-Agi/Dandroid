@@ -68,4 +68,20 @@
     <string name="offline_infeasible">I couldn\'t do that on this phone.</string>
     <string name="offline_no_model">The on-device model isn\'t installed yet.</string>
     <string name="offline_switched">No network. Using the on-device model.</string>
+    <string name="check_updates">Check for updates</string>
+    <string name="update_channel">App updates</string>
+    <string name="update_checking">Checking for updates…</string>
+    <string name="update_failed">Couldn’t check for updates. Check your connection.</string>
+    <string name="update_latest">You have the latest version (%1$s).</string>
+    <string name="update_available">Dandroid %1$s is available</string>
+    <string name="update_tap_download">Tap to download and install.</string>
+    <string name="update_message">You have %1$s. The download is about %2$d MB.</string>
+    <string name="update_download">Download</string>
+    <string name="update_later">Later</string>
+    <string name="update_allow_install">Allow Dandroid to install apps, then tap Check for updates again.</string>
+    <string name="update_downloading">Downloading the update…</string>
+    <string name="update_downloading_title">Downloading Dandroid %1$s</string>
+    <string name="update_download_failed">The update download failed. Try again later.</string>
+    <string name="update_ready">Dandroid %1$s is ready</string>
+    <string name="update_tap_install">Tap to install.</string>
 </resources>

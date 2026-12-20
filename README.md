@@ -84,8 +84,13 @@ The [device benchmark](docs/benchmark.md) runs locally without a ChatGPT account
 
 ## Release
 
-Bump `versionCode` and `versionName` in `app/build.gradle.kts`. Point `DANDROID_KEY_DIR` (default `~/.local/share/dandroid`) at the original `release.p12` (alias `dandroid`) and its one-line `password` file.
+GitHub Actions builds every release. Get the latest APK from [Releases](https://github.com/rajarshidattapy/Dandroid/releases/latest).
 
-Run `./scripts/release.sh` to test, sign, and verify. Attach `dandroid.apk` and `dandroid.apk.sha256` from `app/build/outputs/apk/release/` to a private GitHub Release.
+- **CI** (`.github/workflows/ci.yml`) runs on every push and pull request. It runs the runtime tests, builds the debug APK and runs the unit tests.
+- **Release** (`.github/workflows/release.yml`) runs on pushes to `master`. Every 3 pushes since the last `v*` tag (`RELEASE_EVERY`), it builds a signed release APK, tags it `v0.2.<versionCode>` and publishes it with release notes. To release right away, use **Actions → Release → Run workflow**.
+- The signing key comes from the `DANDROID_KEYSTORE_B64` (base64 PKCS12, alias `dandroid`) and `DANDROID_PASSWORD` repository secrets. Keep a backup of the key: Android only installs an update when it is signed with the same key.
+- In the app, **••• → Check for updates** downloads and installs the newest release. Dandroid also checks every 6 hours and when you open it, and shows a notification when a new version is out.
+
+Release APKs never contain API keys.
 
 ---

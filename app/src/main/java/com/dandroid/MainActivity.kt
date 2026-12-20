@@ -50,6 +50,7 @@ import com.dandroid.glasses.VoiceSettings
 import com.dandroid.skydive.OfflineMock
 import com.dandroid.skydive.SkydiveForeground
 import com.dandroid.skydive.SkydiveWindows
+import com.dandroid.update.Updates
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
@@ -474,6 +475,10 @@ class MainActivity : ComponentActivity() {
             addTile()
             true
         }
+        options.menu.add(R.string.check_updates).setOnMenuItemClickListener {
+            Updates.checkNow(this)
+            true
+        }
         options.menu.add(R.string.vault_menu).setOnMenuItemClickListener {
             startActivity(Intent(this, VaultActivity::class.java))
             true
@@ -808,6 +813,14 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         widgetStart = isWidgetStart(intent)
+        openUpdate(intent)
+    }
+
+    // Tapped the "new version available" notification.
+    private fun openUpdate(intent: Intent?) {
+        if (intent?.getBooleanExtra(Updates.EXTRA, false) != true) return
+        intent.removeExtra(Updates.EXTRA)
+        Updates.fromNotification(this)
     }
 
     private fun reviewOnline(): Boolean {
@@ -845,6 +858,9 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // Reconnect the glasses if the app was killed (e.g. cleared from Recents) while they were connected.
         GlassesService.resume(this)
+        Updates.schedule(this)
+        Updates.checkSoon(this)
+        openUpdate(intent)
         networkUp = hasNetwork()
         connectivity.registerDefaultNetworkCallback(networkWatch)
         visible.value = this
