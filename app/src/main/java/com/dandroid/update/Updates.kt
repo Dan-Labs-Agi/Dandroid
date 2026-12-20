@@ -135,8 +135,11 @@ internal object Updates {
         channel(context).notify(NOTIFY_ID, notification)
     }
 
-    /** "Check for updates" from the menu: ask GitHub, then offer the download. */
-    fun checkNow(activity: Activity) {
+    /**
+     * "Check for updates" from the menu: ask GitHub, then offer the download. [show] displays the
+     * prompt so the activity can track and dismiss it with its other dialogs.
+     */
+    fun checkNow(activity: Activity, show: (AlertDialog.Builder) -> Unit) {
         Toast.makeText(activity, R.string.update_checking, Toast.LENGTH_SHORT).show()
         worker.execute {
             val release = latest()
@@ -146,26 +149,22 @@ internal object Updates {
                     release == null -> Toast.makeText(activity, R.string.update_failed, Toast.LENGTH_LONG).show()
                     !isNewer(release) -> Toast.makeText(activity,
                         activity.getString(R.string.update_latest, BuildConfig.VERSION_NAME), Toast.LENGTH_LONG).show()
-                    else -> offer(activity, release)
+                    else -> show(offer(activity, release))
                 }
             }
         }
     }
 
-    private fun offer(activity: Activity, release: Release) {
+    private fun offer(activity: Activity, release: Release): AlertDialog.Builder {
         val mb = release.size / (1024 * 1024)
         val notes = release.notes.lines().filter { it.isNotBlank() }.take(8).joinToString("\n")
-        AlertDialog.Builder(activity)
+        return AlertDialog.Builder(activity)
             .setTitle(activity.getString(R.string.update_available, release.tag))
             .setMessage(activity.getString(R.string.update_message, BuildConfig.VERSION_NAME, mb) +
                 if (notes.isEmpty()) "" else "\n\n$notes")
             .setPositiveButton(R.string.update_download) { _, _ -> download(activity, release) }
             .setNegativeButton(R.string.update_later, null)
-            .show()
     }
-
-    /** Opened from the update notification. */
-    fun fromNotification(activity: Activity) = checkNow(activity)
 
     private fun download(activity: Activity, release: Release) {
         val app = activity.applicationContext

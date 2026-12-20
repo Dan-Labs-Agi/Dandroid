@@ -476,7 +476,7 @@ class MainActivity : ComponentActivity() {
             true
         }
         options.menu.add(R.string.check_updates).setOnMenuItemClickListener {
-            Updates.checkNow(this)
+            checkUpdates()
             true
         }
         options.menu.add(R.string.vault_menu).setOnMenuItemClickListener {
@@ -820,7 +820,15 @@ class MainActivity : ComponentActivity() {
     private fun openUpdate(intent: Intent?) {
         if (intent?.getBooleanExtra(Updates.EXTRA, false) != true) return
         intent.removeExtra(Updates.EXTRA)
-        Updates.fromNotification(this)
+        checkUpdates()
+    }
+
+    // Keep the update prompt in `dialog`, so onDestroy and the glasses task review dismiss it too.
+    private fun checkUpdates() = Updates.checkNow(this) { builder ->
+        dialog?.dismiss()
+        val prompt = builder.setOnDismissListener { source -> if (dialog === source) dialog = null }.create()
+        dialog = prompt
+        prompt.show()
     }
 
     private fun reviewOnline(): Boolean {
