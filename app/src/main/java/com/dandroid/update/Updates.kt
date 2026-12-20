@@ -77,11 +77,18 @@ internal object Updates {
         return null
     }
 
-    fun isNewer(release: Release) = release.versionCode > BuildConfig.VERSION_CODE
+    /**
+     * Releases are signed `com.dandroid` builds. A debug build (`com.dandroid.debug`) would install
+     * them as a second app instead of updating itself, so debug builds never offer them.
+     */
+    val supported get() = !BuildConfig.DEBUG
+
+    fun isNewer(release: Release) = supported && release.versionCode > BuildConfig.VERSION_CODE
 
     /** Check every few hours in the background, even when the app isn't open. */
     fun schedule(context: Context) {
         val jobs = context.getSystemService(JobScheduler::class.java) ?: return
+        if (!supported) return jobs.cancel(JOB_ID)
         if (jobs.getPendingJob(JOB_ID) != null) return
         jobs.schedule(JobInfo.Builder(JOB_ID, ComponentName(context, UpdateJob::class.java))
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
@@ -92,16 +99,19 @@ internal object Updates {
 
     /** Background check: post a notification once per new release. Returns when finished. */
     fun checkAndNotify(context: Context) {
+        if (!supported) return
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         prefs.edit().putLong(KEY_CHECKED, System.currentTimeMillis()).apply()
         val release = latest() ?: return
         if (!isNewer(release) || prefs.getString(KEY_NOTIFIED, null) == release.tag) return
-        notifyAvailable(context, release)
-        prefs.edit().putString(KEY_NOTIFIED, release.tag).apply()
+        // Only remember the release once the notification was shown; if notifications are off,
+        // announce it again after they are allowed.
+        if (notifyAvailable(context, release)) prefs.edit().putString(KEY_NOTIFIED, release.tag).apply()
     }
 
     /** Check when the app opens, at most once an hour. */
     fun checkSoon(context: Context) {
+        if (!supported) return
         val app = context.applicationContext
         val last = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_CHECKED, 0)
         if (System.currentTimeMillis() - last < TimeUnit.HOURS.toMillis(1)) return
@@ -115,12 +125,12 @@ internal object Updates {
         return manager
     }
 
-    private fun notifyAvailable(context: Context, release: Release) {
+    private fun notifyAvailable(context: Context, release: Release): Boolean {
         val open = Intent(context, MainActivity::class.java).putExtra(EXTRA, true)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val tap = PendingIntent.getActivity(context, NOTIFY_ID, open,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        post(context, Notification.Builder(context, CHANNEL)
+        return post(context, Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.notification_cursor)
             .setContentTitle(context.getString(R.string.update_available, release.tag))
             .setContentText(context.getString(R.string.update_tap_download))
@@ -129,10 +139,14 @@ internal object Updates {
             .build())
     }
 
-    private fun post(context: Context, notification: Notification) {
-        if (context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED) return
+    fun canNotify(context: Context) = context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+        PackageManager.PERMISSION_GRANTED && context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+
+    /** Returns false when Android won't show notifications for Dandroid. */
+    private fun post(context: Context, notification: Notification): Boolean {
+        if (!canNotify(context)) return false
         channel(context).notify(NOTIFY_ID, notification)
+        return true
     }
 
     /**
@@ -140,6 +154,10 @@ internal object Updates {
      * prompt so the activity can track and dismiss it with its other dialogs.
      */
     fun checkNow(activity: Activity, show: (AlertDialog.Builder) -> Unit) {
+        if (!supported) {
+            Toast.makeText(activity, R.string.update_debug_build, Toast.LENGTH_LONG).show()
+            return
+        }
         Toast.makeText(activity, R.string.update_checking, Toast.LENGTH_SHORT).show()
         worker.execute {
             val release = latest()

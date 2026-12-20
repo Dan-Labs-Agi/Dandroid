@@ -84,4 +84,6 @@
     <string name="update_download_failed">The update download failed. Try again later.</string>
     <string name="update_ready">Dandroid %1$s is ready</string>
     <string name="update_tap_install">Tap to install.</string>
+    <string name="update_debug_build">This is a developer build. Get release versions from the GitHub Releases page.</string>
+    <string name="update_notifications_off">Notifications are off, so Dandroid can’t tell you about new versions. Turn them on in Settings → Apps → Dandroid → Notifications.</string>
 </resources>

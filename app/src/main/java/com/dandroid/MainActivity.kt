@@ -542,6 +542,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onRequestPermissionsResult(code: Int, names: Array<String>, grants: IntArray) {
         super.onRequestPermissionsResult(code, names, grants)
+        if (code == UPDATE_NOTIFICATIONS) {
+            if (grants.firstOrNull() != PackageManager.PERMISSION_GRANTED)
+                Toast.makeText(this, R.string.update_notifications_off, Toast.LENGTH_LONG).show()
+            return
+        }
         if (code != MICROPHONE || !pendingStart || approvedTask != null) return
         if (grants.firstOrNull() == PackageManager.PERMISSION_GRANTED) share()
         else {
@@ -824,7 +829,18 @@ class MainActivity : ComponentActivity() {
     }
 
     // Keep the update prompt in `dialog`, so onDestroy and the glasses task review dismiss it too.
-    private fun checkUpdates() = Updates.checkNow(this) { builder ->
+    private fun checkUpdates() {
+        // Update notifications need this permission; ask while the user is looking at updates.
+        if (Updates.supported && !Updates.canNotify(this)) {
+            // After repeated denials Android answers "denied" at once, which shows the Settings hint.
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), UPDATE_NOTIFICATIONS)
+            else Toast.makeText(this, R.string.update_notifications_off, Toast.LENGTH_LONG).show()
+        }
+        showUpdate()
+    }
+
+    private fun showUpdate() = Updates.checkNow(this) { builder ->
         dialog?.dismiss()
         val prompt = builder.setOnDismissListener { source -> if (dialog === source) dialog = null }.create()
         dialog = prompt
@@ -909,6 +925,7 @@ class MainActivity : ComponentActivity() {
         private const val NOTIFICATIONS = 4
         private const val TASK_MICROPHONE = 5
         private const val GLASSES_SCREEN = 6
+        private const val UPDATE_NOTIFICATIONS = 7
         private val voiceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main + CoroutineName("Voice"))
         private val visible = MutableStateFlow<MainActivity?>(null)
         private val loginScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("ChatGPT sign-in"))
