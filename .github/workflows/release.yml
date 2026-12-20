@@ -37,7 +37,7 @@ jobs:
 
   release:
     needs: decide
-    if: needs.decide.outputs.release == 'true'
+    if: needs.decide.outputs.release == 'true' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
