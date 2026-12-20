@@ -24,7 +24,7 @@ jobs:
       - name: Android SDK licenses
         run: |
           sdk=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin | sort -V | tail -1)
-          yes 2>/dev/null | "$sdk/sdkmanager" --licenses > /dev/null || true
+          yes 2>/dev/null | "$sdk/sdkmanager" --licenses > /dev/null
       - uses: gradle/actions/setup-gradle@v4
       - name: Cache QVAC SDK and wake model downloads
         uses: actions/cache@v4
