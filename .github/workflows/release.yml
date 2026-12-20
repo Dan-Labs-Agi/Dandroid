@@ -78,6 +78,7 @@ jobs:
       - name: Signing key
         env:
           KEYSTORE: ${{ secrets.DANDROID_KEYSTORE_B64 }}
+          DANDROID_PASSWORD: ${{ secrets.DANDROID_PASSWORD }}
         run: |
           test -n "$KEYSTORE" && test -n "$DANDROID_PASSWORD" || { echo "::error::Add the DANDROID_KEYSTORE_B64 and DANDROID_PASSWORD secrets"; exit 1; }
           echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.jks"
