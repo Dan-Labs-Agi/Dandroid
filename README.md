@@ -40,6 +40,23 @@ The Android app sends audio directly to OpenAI Realtime. It doesn’t need a com
 3. Connect your glasses. Tap **Talk** or say **“Hey Dani”** in standby. Wait for **Listening and speaking**, then ask a question. Only the glasses microphone is used.
 4. Speak over a reply or briefly press the glasses button to interrupt. Tap **End** or hold the button for 1.5 seconds to stop talking without dropping Bluetooth. After 30 seconds of conversational silence, voice ends automatically.
 5. Phone actions require **Review on phone** and your approval. The voice session cannot execute an action on its own.
+## Vault and sensitive data
+
+The Vault lets Dandroid use a saved secret without sending its value to the AI. Vault entries are encrypted on the phone with AES-256-GCM; their encryption key is held by Android Keystore and requires a biometric or device-lock unlock.
+
+```text
+AI receives:     type {{vault:home_wifi}}
+                         |
+                         v
+Phone validates the allowed app and field, then asks for an unlock
+                         |
+                         v
+Vault decrypts and fills the secret directly on the phone
+```
+
+The model sees only a placeholder and the entry label—not the secret value. It cannot query, browse, download, or decrypt the vault. The real value is resolved only at the moment Dandroid fills an allowed field in an allowed app. Payment PINs, CVVs, and OTPs cannot be stored in the Vault and must always be entered by you.
+
+This is a deliberately narrow boundary: a local vault does **not** make any data sent to an online AI private. During online sessions, screen and microphone sharing still leave the device as described above. Keep sensitive information out of anything you choose to share; the Vault protects stored secrets by keeping their values out of the model prompt and cloud calls.
 
 ## Develop
 
