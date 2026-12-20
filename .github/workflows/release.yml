@@ -79,7 +79,7 @@ jobs:
         env:
           KEYSTORE: ${{ secrets.DANDROID_KEYSTORE_B64 }}
         run: |
-          test -n "$KEYSTORE" || { echo "::error::Add the DANDROID_KEYSTORE_B64 and DANDROID_PASSWORD secrets"; exit 1; }
+          test -n "$KEYSTORE" && test -n "$DANDROID_PASSWORD" || { echo "::error::Add the DANDROID_KEYSTORE_B64 and DANDROID_PASSWORD secrets"; exit 1; }
           echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.jks"
           echo "DANDROID_STORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
