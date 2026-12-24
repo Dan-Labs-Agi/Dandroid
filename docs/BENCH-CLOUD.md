@@ -59,6 +59,30 @@ before spending time on the other twelve.
   step on 24 Dec, so a 40-step task is roughly 100k prompt tokens. On a rolling 7-day free allowance
   that is the binding constraint, not latency.
 
+## 4a. Planned second run: the wrong-target guard (do NOT add before the baseline)
+
+Verified in `agent/safety/SafetyPolicy.kt` on this branch: `check(action, screen, label, summary)` tests
+locked screen, coordinate range, unreadable screen, payments, vault placeholders, secret-looking text,
+password fields, and a risk class over the label and the summary. It never compares the element actually
+being tapped with the element the step said it would tap. A tap on the wrong but harmless row therefore
+passes silently. That is the specification-violation class, 14.8% of genuine failures in the audit the
+research lane is working from, and it is exactly where the planner's sentence and the model's pixel can
+disagree.
+
+The fix is cheap: `ScreenReader.labelAt` already returns the tapped element's label for the risk check, so
+comparing it with the target named in the step costs one string match. Deny with a wrong-target verdict and
+let the loop re-plan, rather than undoing a bad tap after it lands.
+
+Design constraints, both real:
+- It only applies when the instruction names a target. Scroll, wait, back and home have none and must stay
+  exempt, or the guard fires on every navigation step.
+- Matching has to be fuzzy: labels are localized, truncated and sometimes icon-only. Expect false denials
+  and tune the threshold against the baseline run, which is why the baseline comes first.
+
+Sequence, and it is not negotiable: run the thirteen tasks on the branch as it stands, keep that file, then
+add the guard, then run the same thirteen again on the same device. Report both numbers and the delta. A
+before-and-after on a fixed set is the proof; a single number is not.
+
 ## 5. The comparison
 
 Same script, same task file, one variable: the base URL and model saved in Cloud brain. Candidates that
