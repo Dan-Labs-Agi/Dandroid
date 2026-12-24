@@ -29,6 +29,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.dash.agent.voice.OpenAiVoice
 import com.dash.art.HomeView
 import com.dash.art.SetupView
+import com.dash.control.LiveProvider
 import com.dash.art.WelcomeView
 import com.dash.art.dp
 import com.dash.glasses.GlassesActivity
@@ -51,12 +52,17 @@ class SetupTest {
         assumeFalse(account.contains("session"))
         assumeFalse(GlassesService.current != null)
         val saved = setup.all
+        val live = context.getSharedPreferences("live", Context.MODE_PRIVATE)
+        val provider = live.getString("provider", null)
         try {
+            // A key in .env would otherwise count as signed in.
+            LiveProvider.choose(context, LiveProvider.OPENAI)
             setup.edit().putBoolean("welcomed", welcomed).putBoolean("finished", finished).commit()
             if (signedIn) account.edit().putString("session", "test-only").commit()
             body()
         } finally {
             if (account.getString("session", null) == "test-only") account.edit().remove("session").commit()
+            live.edit().putString("provider", provider).commit()
             val editor = setup.edit()
             for (key in listOf("welcomed", "finished", "widget_offer")) {
                 editor.remove(key)
@@ -166,7 +172,7 @@ class SetupTest {
             scenario.onActivity { a ->
                 assertFalse(a.button("Enable OpenAI Realtime").isEnabled)
                 assertTrue(a.controls().filterIsInstance<TextView>().any {
-                    "Sign in to Dash with ChatGPT" in it.text && "local “Hey Dani”" in it.text
+                    "Sign in to Dash" in it.text && "local “Hey Dani”" in it.text
                 })
                 assertTrue(a.controls().none { it is EditText })
             }

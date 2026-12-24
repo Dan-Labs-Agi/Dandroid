@@ -2,10 +2,10 @@ package com.dash.glasses
 
 import android.content.Context
 import android.content.SharedPreferences
-import com.dash.ChatLogin
 import com.dash.MainActivity
 import com.dash.agent.voice.GeminiVoice
 import com.dash.agent.voice.OpenAiVoice
+import com.dash.control.LiveProvider
 import okhttp3.Request
 
 /** Which cloud runs glasses voice. A saved Gemini key wins over an OpenAI key. */
@@ -30,8 +30,7 @@ internal class VoiceSettings(private val context: Context) {
 
     // ChatLogin clears this store on sign-out. MainActivity revokes consent before switching.
     private val account = context.getSharedPreferences("account", Context.MODE_PRIVATE)
-    private val login = ChatLogin(context)
-    val signedIn: Boolean get() = !MainActivity.signing && login.signedIn
+    val signedIn: Boolean get() = !MainActivity.signing && LiveProvider.ready(context)
     val provider: VoiceProvider get() = if (GeminiVoice.hasKey(context)) VoiceProvider.GEMINI else VoiceProvider.OPENAI
     val keyAvailable: Boolean get() = GeminiVoice.hasKey(context) || OpenAiVoice.hasKey(context)
 

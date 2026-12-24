@@ -45,9 +45,13 @@
     <string name="cloud_brain_saved">Cloud brain saved</string>
     <string name="cloud_brain_cleared">Cloud brain cleared. Nothing will be assumed until you set it.</string>
     <string name="cloud_brain_not_set">Cloud brain: not set</string>
+    <string name="model_menu">Model: %1$s</string>
+    <string name="gemini_use">Use Gemini Live</string>
+    <string name="gemini_continue">Continue</string>
+    <string name="gemini_session_explain">During a session, Dash sends your voice and pictures of your screen to Google with a Gemini API key, and lets Gemini use your phone. On Google’s free tier, Google may use what you share to improve its products.\n\nScreens that look like they show a payment, password or code are not sent.</string>
     <string name="gemini_key_menu">Gemini API key</string>
     <string name="gemini_key_hint">AIza…</string>
-    <string name="gemini_key_explain">For Dan glasses voice. Get a key at aistudio.google.com. Google bills API use on your AI Studio account. Glasses voice uses Gemini whenever this key is saved. Never say a PIN, OTP or password. After saving, open Connect Dan glasses to enable voice.</string>
+    <string name="gemini_key_explain">For phone sessions and Dan glasses voice. Get a key at aistudio.google.com. Usage beyond the free tier is billed to your Google account. Never say a PIN, OTP or password. To use it with glasses, open Connect Dan glasses after saving.</string>
     <string name="gemini_key_invalid">That doesn’t look like a Gemini API key.</string>
     <string name="openai_key_hint">sk-…</string>
     <string name="openai_key_explain">OpenAI bills API use separately from ChatGPT. Spoken tasks and replies go to OpenAI. Never say a PIN, OTP or password. After saving, open Connect Dan glasses to enable voice.</string>

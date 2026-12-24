@@ -13,8 +13,18 @@ import android.widget.Toast
 import com.dash.MainActivity
 import com.dash.R
 import com.dash.StartWidget
+import com.dash.agent.Action
+import com.dash.agent.ActionExecutor
+import com.dash.agent.ConfirmActivity
+import com.dash.agent.ScreenReader
+import com.dash.agent.safety.CloudGate
+import com.dash.agent.safety.SafetyPolicy
+import com.dash.agent.vault.VaultFill
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 class DashForeground : android.app.Service() {
@@ -28,6 +38,8 @@ class DashForeground : android.app.Service() {
         var onTaskLabel: ((String) -> Unit)? = null
         /** Called on the main thread after each successful tap, typing, key press or swipe of a typed task. */
         var onTaskAction: ((String) -> Unit)? = null
+        private const val CHANGED = "The screen changed. Check the newest picture and try again."
+        private const val CONFIRM_SETTLE_MS = 600L
     }
     private var taskText = ""
     private var lastLabel: String? = null
@@ -91,7 +103,8 @@ class DashForeground : android.app.Service() {
         ax = access
         taskText = task
         mock = OfflineMock.ENABLED && intent.getBooleanExtra(OfflineMock.EXTRA, false)
-        Log.i("Dash", "Session start: mock offline=$mock voice=${task.isEmpty()}")
+        val provider = LiveProvider.current(this)
+        Log.i("Dash", "Session start: ${provider.name} mock offline=$mock voice=${task.isEmpty()}")
         ax.dismissEndAlert()
         val manager = getSystemService(NotificationManager::class.java)!!
         manager.createNotificationChannel(NotificationChannel("session", getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW))
@@ -110,7 +123,7 @@ class DashForeground : android.app.Service() {
             MainActivity.update(getString(if (mock) R.string.offline_loading else R.string.connecting))
             StartWidget.refresh(this)
             check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
-            peer = DashPeer(this, task, projection, captureSize()).also { it.start() }
+            peer = DashPeer(this, provider, task, projection, captureSize()).also { it.start() }
             main.postDelayed(deadline, handshake.toLong())
             // Held steps make a mocked task several times slower, so it gets a longer session cap.
             main.postDelayed({ end(getString(R.string.pill_timeout), timedOut = true) },
@@ -297,6 +310,62 @@ class DashForeground : android.app.Service() {
                 else -> gesture!!.apply(method, p, w, h, done)
             }
         } catch (_: Exception) { done(false) }
+    }
+
+    /** Whether the current screen may be sent to a model that asks for pictures. Unsure means no. */
+    internal suspend fun mayShare(): Boolean = withContext(Dispatchers.Default) {
+        CloudGate.route(SystemClock.elapsedRealtime(), VaultFill.lastFillAt) { ScreenReader.read(ax) } == CloudGate.Route.CLOUD_OK
+    }
+
+    /**
+     * Runs one action for a model that calls functions. [window] is the [generation] it last saw.
+     * Every rule here comes from the phone's own reading of the screen, never from the model.
+     */
+    internal suspend fun act(action: Action, note: String, window: Long): ActResult = withContext(Dispatchers.Main) {
+        fun refuse(why: String) = ActResult(why)
+        if (active !== this@DashForeground) return@withContext refuse("The session ended")
+        if (paused) return@withContext refuse("The phone is locked. Wait for the owner to unlock it.")
+        observe()
+        val leaving = action == Action.Home || action == Action.Back || action == Action.Wait
+        if (!leaving && window != generation) return@withContext refuse(CHANGED)
+        if (note.isNotEmpty()) {
+            lastLabel = note
+            if (taskText.isNotEmpty()) runCatching { onTaskLabel?.invoke(note) }
+            controls?.announce(note)
+        }
+        val before = label(action)
+        when (val verdict = SafetyPolicy.check(action, ScreenReader.read(ax), before, note)) {
+            is SafetyPolicy.Verdict.Deny -> return@withContext refuse(verdict.reason)
+            is SafetyPolicy.Verdict.Confirm -> {
+                val app = target?.app
+                if (!ConfirmActivity.ask(ax, verdict.reason)) return@withContext refuse("The owner said no")
+                delay(CONFIRM_SETTLE_MS)
+                if (active !== this@DashForeground) return@withContext refuse("The session ended")
+                observe()
+                // The owner approved this button, so it must still be the one under the tap.
+                if (target == null || target?.app != app || label(action) != before) return@withContext refuse(CHANGED)
+            }
+            SafetyPolicy.Verdict.Allow -> Unit
+        }
+        val touch = gesture ?: return@withContext refuse("The session ended")
+        if (!ActionExecutor(ax, touch, screen).execute(action)) return@withContext refuse("The phone refused that action here")
+        if (taskText.isNotEmpty()) runCatching { onTaskAction?.invoke(when (action) {
+            is Action.InputText -> "type_text"
+            is Action.Drag, is Action.Scroll -> "drag"
+            is Action.Click, is Action.DoubleTap, is Action.LongPress -> "click"
+            else -> "press_key"
+        }) }
+        ActResult(null)
+    }
+
+    private fun label(action: Action): String? {
+        val (x, y) = when (action) {
+            is Action.Click -> action.x to action.y
+            is Action.DoubleTap -> action.x to action.y
+            is Action.LongPress -> action.x to action.y
+            else -> return null
+        }
+        return ScreenReader.labelAt(ax, screen, x, y)
     }
 
     fun end(reason: String? = null, timedOut: Boolean = false, accessDenied: Boolean = false,

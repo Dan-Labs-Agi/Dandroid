@@ -15,6 +15,16 @@ To add a home screen widget, open the **•••** menu and choose **Add Widget
 
 During a session, Dash shares your screen and microphone audio with OpenAI. Return to Dash and tap **Stop** to end sharing. Sessions end automatically after 10 minutes.
 
+### Choose a model
+
+Dash can run sessions with **ChatGPT** (sign in with your account) or **Gemini Live** (your own [Google AI Studio](https://aistudio.google.com) API key). Tap **Use Gemini Live** when signing in, or switch at any time under **••• → Model**. Release builds never contain a key.
+
+Debug builds skip sign-in when the gitignored `.env` has a key. `GEMINI_API_KEY` connects straight to Google over WebRTC and is used first. `OPENROUTER_API_KEY` runs the same model, `google/gemini-live-1`, through [OpenRouter](https://openrouter.ai/docs/guides/overview/multimodal/realtime), which is WebSocket only and bills your credit. Rebuild after changing `.env`, and don’t share an APK built with a key.
+
+With Gemini, your voice and pictures of your screen go to Google. On the free tier, Google may use them to improve its products. Dash doesn’t send screens that look like they show a payment, password or code, and asks you before Gemini taps things like Send or Delete.
+
+To add another real-time model, implement `LiveModel` (or extend `FunctionCallingModel` for one that calls functions) and add one entry to `LiveProvider`, both in `kernel/service/src/com/dash/control/LiveModel.kt`. `DashPeer` handles screen capture, WebRTC and the microphone.
+
 ## Dan glasses
 
 Install **`dash.apk`** on your phone. Bluetooth, speaker and microphone tests and “Hey Dani” standby work locally. You don’t need a computer, sign-in, phone microphone, Accessibility or screen sharing for these checks.

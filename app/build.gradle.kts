@@ -96,15 +96,17 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (releaseStore != null) signingConfig = signingConfigs.getByName("prototype")
         }
-        // Debug builds carry the Gemini key from the gitignored .env, so glasses voice needs no
-        // pasting. Release builds never embed it.
+        // Debug builds carry these keys from the gitignored .env, so sessions and glasses voice
+        // need no sign-in or pasting. Release builds never embed them.
         debug {
             applicationIdSuffix = ".debug"
             buildConfigField("String", "GEMINI_API_KEY", "\"${envKey("GEMINI_API_KEY")}\"")
+            buildConfigField("String", "OPENROUTER_API_KEY", "\"${envKey("OPENROUTER_API_KEY")}\"")
             buildConfigField("String", "FISHAUDIO_API_KEY", "\"${envKey("FISHAUDIO_API_KEY")}\"")
         }
         release {
             buildConfigField("String", "GEMINI_API_KEY", "\"\"")
+            buildConfigField("String", "OPENROUTER_API_KEY", "\"\"")
             buildConfigField("String", "FISHAUDIO_API_KEY", "\"\"")
         }
     }
@@ -113,8 +115,8 @@ android {
 
 fun envKey(name: String): String {
     val env = rootProject.file(".env")
-    val fromFile = if (env.isFile) env.readLines().firstOrNull { it.startsWith("$name=") }
-        ?.substringAfter('=')?.trim()?.trim('"') else null
+    val fromFile = if (env.isFile) env.readText().removePrefix("\uFEFF").lines().firstOrNull { it.startsWith("$name=") }
+        ?.substringAfter('=')?.trim()?.trim('"')?.ifEmpty { null } else null
     val key = fromFile ?: providers.environmentVariable(name).orNull ?: ""
     check(key.all { it.isLetterOrDigit() || it in "._-" }) { "Unexpected characters in $name" }
     return key

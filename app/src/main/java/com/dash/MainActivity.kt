@@ -42,6 +42,7 @@ import com.dash.glasses.PhoneTask
 import com.dash.glasses.VoiceSettings
 import com.dash.control.DashForeground
 import com.dash.control.DashWindows
+import com.dash.control.LiveProvider
 import com.dash.update.Updates
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,6 +57,8 @@ class MainActivity : ComponentActivity() {
     }
     private enum class Page { WELCOME, SIGN_IN, ACCESS, HOME }
     private val login by lazy { ChatLogin(applicationContext) }
+    /** Signed in to whichever model runs sessions. [login] is only the ChatGPT account. */
+    private val signedIn get() = LiveProvider.ready(this)
     private val setup by lazy { getSharedPreferences("setup", MODE_PRIVATE) }
     private val live get() = DashForeground.active != null
     // Offline mode: the user's choice, forced on whenever there is no usable network.
@@ -124,7 +127,7 @@ class MainActivity : ComponentActivity() {
             live -> Page.HOME
             saved != null -> saved
             !setup.getBoolean("welcomed", false) -> Page.WELCOME
-            !login.signedIn -> Page.SIGN_IN
+            !signedIn -> Page.SIGN_IN
             !setup.getBoolean("finished", false) -> Page.ACCESS
             else -> Page.HOME
         })
@@ -151,7 +154,8 @@ class MainActivity : ComponentActivity() {
                 setup.edit().putBoolean("welcomed", true).apply()
                 show(Page.SIGN_IN)
             }
-            Page.SIGN_IN -> SetupView(this, false, ::goBack, ::signIn, ::openGlasses)
+            Page.SIGN_IN -> SetupView(this, false, ::goBack, ::signIn, ::openGlasses,
+                getString(R.string.gemini_use) to { chooseModel(LiveProvider.GEMINI) })
             Page.ACCESS -> SetupView(this, true, ::goBack, ::enableAccess, ::skip)
             Page.HOME -> HomeView(this, {
                 when {
@@ -206,11 +210,11 @@ class MainActivity : ComponentActivity() {
             signInError = null
             offerWidget = false
         }
-        if (page == Page.SIGN_IN && awaitingLogin && login.signedIn) {
+        if (page == Page.SIGN_IN && awaitingLogin && signedIn) {
             awaitingLogin = false
             return show(Page.ACCESS)
         }
-        if ((page == Page.ACCESS || page == Page.HOME) && !login.signedIn && !live) {
+        if ((page == Page.ACCESS || page == Page.HOME) && !signedIn && !live) {
             clearStart()
             return show(Page.SIGN_IN)
         }
@@ -260,7 +264,7 @@ class MainActivity : ComponentActivity() {
                 view.show(live, pendingStart, status, if (offerWidget) ::addWidget else null)
                 if (visible.value === this && canStart) GlassesService.current?.takeReview()?.let { review ->
                     // A spoken glasses task was already confirmed by voice: go straight to screen sharing.
-                    if (review.auto && reviewOnline() && login.signedIn && review.approve()) startVoice(review)
+                    if (review.auto && reviewOnline() && signedIn && review.approve()) startVoice(review)
                     else showTaskReview(review)
                 }
             }
@@ -288,6 +292,7 @@ class MainActivity : ComponentActivity() {
     private fun signIn() {
         val switching = page == Page.HOME
         if (switching) GlassesService.current?.stopEverything()
+        if (!switching) LiveProvider.choose(this, LiveProvider.OPENAI)
         if (!switching && login.signedIn) return show(Page.ACCESS)
         awaitingLogin = true
         if (signing) {
@@ -475,7 +480,17 @@ class MainActivity : ComponentActivity() {
                 true
             }
         }
-        if (!accessDenied) options.menu.add(R.string.switch_account).setOnMenuItemClickListener {
+        val models = options.menu.addSubMenu(getString(R.string.model_menu, LiveProvider.current(this).label))
+        for (provider in LiveProvider.entries) if (provider != LiveProvider.OPENROUTER || provider.inEnv) models.add(1, Menu.NONE, Menu.NONE, provider.label).apply {
+            isChecked = provider == LiveProvider.current(this@MainActivity)
+            setOnMenuItemClickListener { chooseModel(provider); true }
+        }
+        models.setGroupCheckable(1, true, true)
+        if (LiveProvider.current(this) == LiveProvider.GEMINI) options.menu.add(R.string.gemini_key_menu).setOnMenuItemClickListener {
+            askApiKey(gemini = true)
+            true
+        }
+        else if (LiveProvider.current(this) == LiveProvider.OPENAI && !accessDenied) options.menu.add(R.string.switch_account).setOnMenuItemClickListener {
             signIn()
             true
         }
@@ -486,7 +501,11 @@ class MainActivity : ComponentActivity() {
             runCatching { VoiceSettings(this).clear() }.onFailure {
                 Toast.makeText(this, "Couldn’t save glasses voice settings. Check phone storage.", Toast.LENGTH_LONG).show()
             }
-            login.signOut()
+            val signedOut = runCatching { LiveProvider.current(this).signOut(this) }.isSuccess
+            // Not back to a key in .env, which would sign straight in again.
+            LiveProvider.choose(this, LiveProvider.OPENAI)
+            setup.edit().remove(GEMINI_AGREED).apply()
+            if (!signedOut) Toast.makeText(this, R.string.openai_key_failed, Toast.LENGTH_LONG).show()
             setup.edit().remove("finished").apply()
             message = ""
             show(Page.SIGN_IN)
@@ -497,11 +516,41 @@ class MainActivity : ComponentActivity() {
         options.show()
     }
 
+    /** Swaps the model that runs phone sessions, setting it up first if it needs a key or an account. */
+    private fun chooseModel(provider: LiveProvider) {
+        if (live || pendingStart || signing) return
+        // Only a key from .env, or one the user already agreed to use here, skips the explanation.
+        if (provider == LiveProvider.GEMINI && !provider.inEnv && !(GeminiVoice.hasKey(this) && setup.getBoolean(GEMINI_AGREED, false)))
+            return askGemini()
+        GlassesService.current?.stopTalk()
+        LiveProvider.choose(this, provider)
+        GlassesService.current?.credentialsChanged()
+        accessDenied = false
+        awaitingLogin = false
+        signInError = null
+        message = ""
+        if (!provider.signedIn(this)) show(Page.SIGN_IN)
+        else if (page == Page.SIGN_IN) show(Page.ACCESS)
+        else refresh()
+    }
+
+    /** What Gemini gets, before anything is sent. Asks for a key when there isn't one. */
+    private fun askGemini() {
+        dialog?.dismiss()
+        dialog = AlertDialog.Builder(this).setTitle(R.string.gemini_use).setMessage(R.string.gemini_session_explain)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.gemini_continue) { _, _ ->
+                setup.edit().putBoolean(GEMINI_AGREED, true).apply()
+                if (GeminiVoice.hasKey(this)) chooseModel(LiveProvider.GEMINI) else askApiKey(gemini = true)
+            }
+            .show()
+    }
+
     private fun startVoice(task: PhoneTask? = null) {
         if (!canStart || task?.valid == false) return
         offerWidget = false
         message = ""
-        if (!login.signedIn) return show(Page.SIGN_IN)
+        if (!signedIn) return show(Page.SIGN_IN)
         GlassesService.current?.stopTalk()
         approvedTask = task
         pendingStart = true
@@ -616,6 +665,8 @@ class MainActivity : ComponentActivity() {
                 // A write failure can still have revoked consent for the previous key.
                 if (result != R.string.openai_key_invalid && result != R.string.gemini_key_invalid) GlassesService.current?.credentialsChanged()
                 Toast.makeText(app, result, Toast.LENGTH_LONG).show()
+                if (gemini && result == R.string.openai_key_saved) visible.value?.chooseModel(LiveProvider.GEMINI)
+                else visible.value?.refresh()
             } finally {
                 phoneInputs--
             }
@@ -626,7 +677,7 @@ class MainActivity : ComponentActivity() {
         super.onActivityResult(code, result, data)
         if (code != onlineRequest || !pendingStart) return
         if (code == GLASSES_SCREEN && (result != RESULT_OK || data == null)) GlassesService.current?.phoneTaskCancelled()
-        if (result == RESULT_OK && data != null && login.signedIn && !signing && !live) {
+        if (result == RESULT_OK && data != null && signedIn && !signing && !live) {
             // Recheck after Android's consent UI, including time asleep and network changes while paused.
             val task = if (code == GLASSES_SCREEN) approvedTask?.approvedText?.takeIf { reviewOnline() } else ""
             if (!connected) message = getString(R.string.controls_timeout)
@@ -685,11 +736,11 @@ class MainActivity : ComponentActivity() {
         dialog?.dismiss()
         val prompt = AlertDialog.Builder(this)
             .setTitle("Let Dash use your phone?")
-            .setMessage("Review this request before sharing your screen and allowing ChatGPT to control your phone:\n\n${review.text}")
+            .setMessage("Review this request before sharing your screen and allowing ${LiveProvider.current(this).label} to control your phone:\n\n${review.text}")
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton("Continue") { source, _ ->
                 if (dialog === source && dialog?.isShowing == true && visible.value === this &&
-                    canStart && login.signedIn && reviewOnline() && review.approve()) startVoice(review)
+                    canStart && signedIn && reviewOnline() && review.approve()) startVoice(review)
             }
             .setOnDismissListener { source ->
                 phoneInputs--
@@ -745,6 +796,7 @@ class MainActivity : ComponentActivity() {
             return enabled?.split(':')?.any { ComponentName.unflattenFromString(it) == service } == true
         }
 
+        private const val GEMINI_AGREED = "geminiAgreed"
         private const val MICROPHONE = 1
         private const val SCREEN = 2
         private const val NOTIFICATIONS = 4

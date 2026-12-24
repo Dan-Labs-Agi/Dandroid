@@ -15,8 +15,8 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Gemini API key for the glasses voice (Gemini Live). Stored encrypted with the Android
- * Keystore, like the OpenAI key. When it is saved, glasses voice uses Gemini instead of OpenAI.
+ * Gemini API key for phone sessions and the glasses voice (Gemini Live). Stored encrypted with
+ * the Android Keystore, like the OpenAI key. When it is saved, glasses voice uses Gemini instead of OpenAI.
  */
 object GeminiVoice {
     private const val LIVE_URL =
@@ -27,6 +27,7 @@ object GeminiVoice {
     /** Key built into debug APKs from .env; a key saved in More options overrides it. */
     private val bundled get() = BuildConfig.GEMINI_API_KEY.takeIf { apiKey.matches(it) }
 
+    val isBundled get() = bundled != null
     fun hasKey(context: Context) = prefs(context).contains("key") || bundled != null
 
     fun setKey(context: Context, key: String?) = synchronized(OpenAiVoice) {
@@ -53,6 +54,11 @@ object GeminiVoice {
         // OkHttp wants http(s) when building; it upgrades to wss for the WebSocket.
         val url = LIVE_URL.toHttpUrl().newBuilder().addQueryParameter("key", key).build()
         Request.Builder().url(url).build()
+    }
+
+    /** Called on IO, for phone sessions. The key travels only to Google. */
+    internal fun apiKey(context: Context): String = synchronized(OpenAiVoice) {
+        checkNotNull(key(context)).also { check(apiKey.matches(it)) }
     }
 
     private fun key(context: Context): String? {

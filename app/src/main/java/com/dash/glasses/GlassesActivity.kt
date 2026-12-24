@@ -341,7 +341,7 @@ class GlassesActivity : ComponentActivity(), GlassesService.Ui {
             // Fish Audio voice is always on while the glasses are connected: nothing to enable.
             realtimeAction.visibility = android.view.View.GONE
             realtimeStatus.show(if (settings.signedIn) "Always on. Speak to the glasses; Fish Audio hears you and speaks short updates while the phone works."
-                else "Sign in to Dash with ChatGPT so spoken requests can run on the phone.")
+                else "Sign in to Dash so spoken requests can run on the phone.")
             return
         }
         val signedIn = settings.signedIn
@@ -352,7 +352,7 @@ class GlassesActivity : ComponentActivity(), GlassesService.Ui {
         realtimeAction.isEnabled = available
         realtimeAction.alpha = if (available) 1f else .5f
         realtimeStatus.show(when {
-            !signedIn -> "Sign in to Dash with ChatGPT to use Talk. Bluetooth and local “Hey Dani” detection work without signing in."
+            !signedIn -> "Sign in to Dash to use Talk. Bluetooth and local “Hey Dani” detection work without signing in."
             !available -> "On the Dash home screen, open More options → Gemini API key (or OpenAI API key) to add your key."
             realtimeEnabled -> "On for glasses, using $name. Disabling ends any conversation but keeps your API key on this phone."
             else -> "Off for glasses. Your saved API key won’t be used for glasses until you enable it."

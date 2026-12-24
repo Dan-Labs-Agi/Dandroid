@@ -107,12 +107,14 @@ private fun Context.illustration(scene: Scene) = FrameLayout(this).apply {
 
 /** The two account and access steps share a title, illustration and footer. */
 internal class SetupView(
-    context: Context, access: Boolean, back: () -> Unit, private val primary: () -> Unit, skip: () -> Unit
+    context: Context, access: Boolean, back: () -> Unit, private val primary: () -> Unit, skip: () -> Unit,
+    alternative: Pair<String, () -> Unit>? = null
 ) : LinearLayout(context) {
     private val heading = context.title("")
     private val detail = context.label("").apply { accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE }
     private val action = context.pill("", tap = primary)
     private val later = context.pill(if (access) "Skip for now" else context.getString(R.string.connect_glasses), false, skip)
+    private val other = alternative?.let { (label, tap) -> context.pill(label, false, tap) }
     private val center: FrameLayout
 
     init {
@@ -138,6 +140,7 @@ internal class SetupView(
         addView(center, LayoutParams(MATCH_PARENT, context.dp(180), 1f))
         addView(detail, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = context.dp(20) })
         addView(action, MATCH_PARENT, WRAP_CONTENT)
+        other?.let { addView(it, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(12) }) }
         addView(later, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(12) })
     }
 
@@ -182,6 +185,7 @@ internal class SetupView(
         action.isEnabled = !busy
         action.alpha = if (busy) .6f else 1f
         later.visibility = if (canSkip) VISIBLE else GONE
+        other?.visibility = later.visibility
     }
 }
 
