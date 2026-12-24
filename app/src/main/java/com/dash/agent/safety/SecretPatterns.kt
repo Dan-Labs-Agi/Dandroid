@@ -13,6 +13,16 @@ object SecretPatterns {
         RegexOption.IGNORE_CASE,
     )
 
+    // On a screen "Password" is often just a title, so the value must have a digit or follow ":" or "=".
+    private val shown = Regex(
+        "\\b(pin|mpin|otp|cvv|cvc|passcode|password|pass code|verification code)\\b" +
+            "(?:\\s*[:=]\\s*|\\s*(?:is|was|hai|h|number)?\\s*[\"']?(?=[A-Za-z@#\$%^&*!_.-]*\\d))[\"']?[A-Za-z0-9@#\$%^&*!_.-]{3,}",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** True when screen text shows a secret, not just the word for one. */
+    fun shownOnScreen(text: String): Boolean = hasCardNumber(text) || shown.containsMatchIn(text)
+
     fun hasCardNumber(text: String): Boolean =
         cardCandidate.findAll(text).any { luhn(it.value.filter(Char::isDigit)) }
 

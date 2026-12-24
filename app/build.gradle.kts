@@ -68,6 +68,7 @@ android {
         versionCode = providers.environmentVariable("DASH_VERSION_CODE").orNull?.takeIf { it.isNotBlank() }?.toInt() ?: 27
         versionName = providers.environmentVariable("DASH_VERSION_NAME").orNull ?: "0.1.26"
         ndk { abiFilters += "arm64-v8a" }
+        buildConfigField("String", "IOS_WAITLIST_URL", "\"${envKey("IOS_WAITLIST_URL", "._-=:/?&%#+~")}\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     sourceSets.named("main") {
@@ -96,15 +97,19 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (releaseStore != null) signingConfig = signingConfigs.getByName("prototype")
         }
-        // Debug builds carry these keys from the gitignored .env, so sessions and glasses voice
-        // need no sign-in or pasting. Release builds never embed them.
+        // Debug builds carry these keys from the gitignored .env, so nobody has to paste one.
+        // Release builds never embed them.
         debug {
             applicationIdSuffix = ".debug"
+            buildConfigField("String", "CLERK_PUBLISHABLE_KEY", "\"${envKey("CLERK_PUBLISHABLE_KEY", "._-=$")}\"")
             buildConfigField("String", "GEMINI_API_KEY", "\"${envKey("GEMINI_API_KEY")}\"")
             buildConfigField("String", "OPENROUTER_API_KEY", "\"${envKey("OPENROUTER_API_KEY")}\"")
             buildConfigField("String", "FISHAUDIO_API_KEY", "\"${envKey("FISHAUDIO_API_KEY")}\"")
         }
         release {
+            // The production Clerk instance, clerk.danlab.dev. Publishable keys are public: they only
+            // name that host.
+            buildConfigField("String", "CLERK_PUBLISHABLE_KEY", "\"pk_live_Y2xlcmsuZGFubGFiLmRldiQ\"")
             buildConfigField("String", "GEMINI_API_KEY", "\"\"")
             buildConfigField("String", "OPENROUTER_API_KEY", "\"\"")
             buildConfigField("String", "FISHAUDIO_API_KEY", "\"\"")
@@ -113,12 +118,12 @@ android {
     buildFeatures { buildConfig = true }
 }
 
-fun envKey(name: String): String {
+fun envKey(name: String, symbols: String = "._-"): String {
     val env = rootProject.file(".env")
     val fromFile = if (env.isFile) env.readText().removePrefix("\uFEFF").lines().firstOrNull { it.startsWith("$name=") }
         ?.substringAfter('=')?.trim()?.trim('"')?.ifEmpty { null } else null
     val key = fromFile ?: providers.environmentVariable(name).orNull ?: ""
-    check(key.all { it.isLetterOrDigit() || it in "._-" }) { "Unexpected characters in $name" }
+    check(key.all { it.isLetterOrDigit() || it in symbols }) { "Unexpected characters in $name" }
     return key
 }
 
@@ -129,6 +134,8 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("io.github.webrtc-sdk:android:150.7871.10")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // 1.5.1 and later need a newer Kotlin compiler than this project uses.
+    implementation("com.clerk:clerk-android-api:1.5.0")
     implementation("com.alphacephei:vosk-android:0.3.75")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
     androidTestImplementation("androidx.test:runner:1.7.0")

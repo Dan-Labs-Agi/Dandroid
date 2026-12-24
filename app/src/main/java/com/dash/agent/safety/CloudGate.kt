@@ -11,7 +11,8 @@ object CloudGate {
     enum class Route { CLOUD_OK, LOCAL_ONLY }
     enum class Sensitivity { SENSITIVE, NOT_SENSITIVE, UNSURE }
 
-    const val CHECK_TIMEOUT_MS = 200L
+    /** A busy app takes a few hundred milliseconds to read. */
+    const val CHECK_TIMEOUT_MS = 800L
     const val SENSITIVE_STEP = "[sensitive step, local only]"
     /** After a vault fill, no frame may leave the phone for this long (plan2 §3). */
     const val VAULT_HOLD_MS = 2000L
@@ -22,7 +23,7 @@ object CloudGate {
         if (screen.locked || screen.secretVisible) return Sensitivity.SENSITIVE
         if (PaymentGuard.reason(screen) != null) return Sensitivity.SENSITIVE
         if (Words.firstMatch(screen.joined, SafetyLists.secretScreenPhrases) != null) return Sensitivity.SENSITIVE
-        if (SecretPatterns.containsSecret(screen.joined)) return Sensitivity.SENSITIVE
+        if (SecretPatterns.shownOnScreen(screen.joined)) return Sensitivity.SENSITIVE
         return Sensitivity.NOT_SENSITIVE
     }
 
@@ -30,12 +31,15 @@ object CloudGate {
      * Decides where one step may run. Fails closed: a slow, throwing or unsure check, or a recent
      * vault fill, means [Route.LOCAL_ONLY].
      */
-    suspend fun route(now: Long, lastVaultFill: Long?, read: suspend () -> ScreenInfo): Route {
-        if (lastVaultFill != null && now - lastVaultFill < VAULT_HOLD_MS) return Route.LOCAL_ONLY
-        val verdict = try {
+    suspend fun route(now: Long, lastVaultFill: Long?, read: suspend () -> ScreenInfo): Route =
+        if (judge(now, lastVaultFill, read) == Sensitivity.NOT_SENSITIVE) Route.CLOUD_OK else Route.LOCAL_ONLY
+
+    /** Tells a private screen from one that just couldn't be checked, which is worth another try. */
+    suspend fun judge(now: Long, lastVaultFill: Long?, read: suspend () -> ScreenInfo): Sensitivity {
+        if (lastVaultFill != null && now - lastVaultFill < VAULT_HOLD_MS) return Sensitivity.SENSITIVE
+        return try {
             withTimeoutOrNull(CHECK_TIMEOUT_MS) { sensitivity(read()) }
-        } catch (e: Exception) { null }
-        return if (verdict == Sensitivity.NOT_SENSITIVE) Route.CLOUD_OK else Route.LOCAL_ONLY
+        } catch (e: Exception) { null } ?: Sensitivity.UNSURE
     }
 
     /** History as it may be sent to the cloud: sensitive steps replaced by a fixed marker. */

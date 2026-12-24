@@ -4,6 +4,7 @@ import android.os.SystemClock
 import android.util.Log
 import com.dash.agent.Action
 import com.dash.agent.ActionParser
+import com.dash.agent.Elements
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
@@ -18,15 +19,24 @@ internal abstract class FunctionCallingModel(protected val host: LiveHost, priva
     private companion object {
         /** Gemini samples one frame a second and silently drops faster ones. */
         const val PICTURE_MS = 1_050L
-        const val SETTLE_MS = 500L
-        /** Time for a new picture to be sampled before the model answers from the old one. */
-        const val SEEN_MS = 1_000L
+        /**
+         * Time for a new picture to be sampled before the model answers from the old one. Short, because
+         * the result already lists the buttons on the new screen.
+         */
+        const val SEEN_MS = 400L
+        const val TRIES = 4
+        const val RETRY_MS = 250L
+        /** This many actions in a row without a picture means it isn't a passing problem. */
+        const val MAX_MISSES = 3
         const val STALLED_MS = 6_000L
         const val MAX_NUDGES = 3
         const val NUDGE = "This is the screen now. Continue the task, or call finish if it is done."
         const val REPEATED = "Not repeated: your last tap here already worked. Check the newest picture. If the task is done, " +
             "go on or call finish. If it really needs another tap, call tap again."
-        const val PRIVATE = "The screen is private or can't be read, so you can't see or use it. Ask the owner to continue by hand."
+        const val PRIVATE = "The screen is private, so you can't see or use it. Ask the owner to continue by hand."
+        const val LATE = "The new picture isn't ready yet. Call wait to get it. The screen is not private."
+        const val UNREADABLE = "The phone can't read this screen. Go back, or ask the owner to continue by hand."
+        const val UNSEEN = "You had not seen this screen yet. Check the newest picture and try again."
     }
 
     override val streamsScreen = false
@@ -44,18 +54,23 @@ internal abstract class FunctionCallingModel(protected val host: LiveHost, priva
     /** When the model was last given a turn, or null while its call is running. */
     @Volatile private var waitingSince: Long? = null
     @Volatile private var nudges = 0
-    /** The window in the last picture the model got, or null when the current screen was withheld. */
-    @Volatile private var window: Long? = null
+    /** The last picture the model got, or null when the current screen was withheld. */
+    @Volatile private var seen: Picture? = null
+    @Volatile private var private = false
+    /** True while a call runs. It takes its own pictures, and spare ones would delay them. */
+    @Volatile private var acting = false
+    private var misses = 0
+    private val steps = StepLog(host.context)
     @Volatile protected var closed = false
         private set
 
     protected abstract fun sendPicture(jpeg: ByteArray)
-    /** [jpeg] is the current screen, or null while it is private. */
-    protected abstract fun sendTask(text: String, jpeg: ByteArray?)
-    /** [jpeg] is the screen after the action, or null if there is none to show. */
-    protected abstract fun sendResult(call: GeminiProtocol.Event.Call, problem: String?, jpeg: ByteArray?)
+    protected abstract fun sendTask(text: String, screen: GeminiProtocol.Shown)
+    /** [screen] is what the action led to. */
+    protected abstract fun sendResult(call: GeminiProtocol.Event.Call, problem: String?, screen: GeminiProtocol.Shown)
 
     override fun started() {
+        steps.add("--- $name started, ${if (host.task.isEmpty()) "voice" else "typed"}")
         scope.launch {
             look()
             // A task sent with the first picture runs before the model has seen it, and it acts blind.
@@ -65,27 +80,30 @@ internal abstract class FunctionCallingModel(protected val host: LiveHost, priva
             }
             while (true) {
                 delay(PICTURE_MS)
-                val jpeg = look()
-                if (host.task.isNotEmpty()) nudge(jpeg)
+                if (acting) continue
+                val screen = look(tries = 1)
+                if (host.task.isNotEmpty()) nudge(screen)
             }
         }
         scope.launch {
             for (call in calls) {
                 waitingSince = null
                 nudges = 0
-                perform(call)
+                acting = true
+                try { perform(call) } finally { acting = false }
                 waitingSince = SystemClock.elapsedRealtime()
             }
         }
     }
 
     /** Sometimes the model ends its turn without finishing. Nobody is talking to it in a typed task, so ask. */
-    private fun nudge(jpeg: ByteArray?) {
+    private fun nudge(screen: GeminiProtocol.Shown) {
         val since = waitingSince ?: return
         if (SystemClock.elapsedRealtime() - since < STALLED_MS) return
         if (nudges++ == MAX_NUDGES) return host.finish("$name stopped responding")
         waitingSince = SystemClock.elapsedRealtime()
-        sendTask(NUDGE, jpeg)
+        steps.add("nudged")
+        sendTask(NUDGE, screen)
     }
 
     protected fun called(call: GeminiProtocol.Event.Call) { calls.trySend(call) }
@@ -94,51 +112,76 @@ internal abstract class FunctionCallingModel(protected val host: LiveHost, priva
     protected fun interrupted() {
         while (true) {
             val queued = calls.tryReceive().getOrNull() ?: break
-            sendResult(queued, "The owner interrupted. Listen before you act.", null)
+            sendResult(queued, "The owner interrupted. Listen before you act.", GeminiProtocol.Shown())
         }
     }
 
-    private suspend fun look(): ByteArray? = looking.withLock {
-        delay(lookedAt + PICTURE_MS - SystemClock.elapsedRealtime())
-        val picture = host.picture()
-        window = picture?.window
-        if (picture != null) {
-            sendPicture(picture.jpeg)
-            lookedAt = SystemClock.elapsedRealtime()
+    /** Sends the current screen. A picture that fails is tried again, since most causes pass in a moment. */
+    private suspend fun look(tries: Int = TRIES): GeminiProtocol.Shown = looking.withLock {
+        repeat(tries) { turn ->
+            delay(lookedAt + PICTURE_MS - SystemClock.elapsedRealtime())
+            when (val look = host.picture()) {
+                is Look.Shown -> {
+                    val picture = look.picture
+                    sendPicture(picture.jpeg)
+                    lookedAt = SystemClock.elapsedRealtime()
+                    seen = picture
+                    private = false
+                    misses = 0
+                    return GeminiProtocol.Shown(picture.jpeg, Elements.describe(picture.elements))
+                }
+                Look.Private -> {
+                    if (!private) steps.add("screen is private")
+                    seen = null
+                    private = true
+                    return GeminiProtocol.Shown(problem = PRIVATE)
+                }
+                is Look.Missed -> {
+                    steps.add("no picture: ${look.why}")
+                    if (turn < tries - 1) delay(RETRY_MS)
+                }
+            }
         }
-        picture?.jpeg
+        private = false
+        GeminiProtocol.Shown(problem = if (misses >= MAX_MISSES) UNREADABLE else LATE)
     }
 
     private suspend fun perform(call: GeminiProtocol.Event.Call) {
         val request = try { GeminiProtocol.request(call.name, call.args) }
-            catch (e: ActionParser.Invalid) { return sendResult(call, e.message ?: "Invalid call", null) }
+            catch (e: ActionParser.Invalid) { return sendResult(call, e.message ?: "Invalid call", GeminiProtocol.Shown()) }
         when (request) {
             is GeminiProtocol.Request.Finish -> {
-                sendResult(call, null, null)
+                steps.add("finish success=${request.success}")
+                sendResult(call, null, GeminiProtocol.Shown())
                 host.finish(if (request.success || host.task.isEmpty()) null
                     else request.summary.ifBlank { "$name couldn’t finish the task" })
             }
             is GeminiProtocol.Request.Act -> {
-                val seen = window
+                val began = SystemClock.elapsedRealtime()
                 // Leaving a private screen is fine; touching what the model can't see is not.
                 val leaving = request.action == Action.Home || request.action == Action.Back || request.action == Action.Wait
                 val problem = when {
-                    seen == null && !leaving -> PRIVATE
+                    seen == null && !leaving -> if (private) PRIVATE else UNSEEN
                     taps.holdBack(call) -> REPEATED
-                    else -> host.act(request.action, request.note, seen ?: -1).problem.also { if (it != null) taps.forget() }
+                    else -> host.act(request.action, request.note, request.button, seen).problem
+                        .also { if (it != null) taps.forget() }
                 }
-                Log.i("Dash", "$name ${call.name}: ${if (problem == null) "done" else "refused"}")
+                val acted = SystemClock.elapsedRealtime()
                 // Answer only once the picture shows what the action did.
-                delay(SETTLE_MS)
-                val jpeg = look()
-                if (jpeg != null) delay(SEEN_MS)
-                sendResult(call, problem, jpeg)
+                host.settle()
+                val screen = look()
+                if (screen.jpeg == null) misses++ else delay(SEEN_MS)
+                steps.add("${call.name}${request.button.ifEmpty { null }?.let { " \"$it\"" } ?: ""}: ${problem ?: "done"} " +
+                    "(${acted - began} ms, then ${SystemClock.elapsedRealtime() - acted} ms; " +
+                    "${screen.buttons.size} buttons, picture ${(screen.jpeg?.size ?: 0) / 1000} KB)")
+                sendResult(call, problem, screen)
             }
         }
     }
 
     override fun close() {
         closed = true
+        steps.add("--- ended")
         scope.cancel()
     }
 }
@@ -150,6 +193,7 @@ internal abstract class FunctionCallingModel(protected val host: LiveHost, priva
 internal class RepeatTaps {
     private companion object { const val NEAR = 30 }
     private var last: Pair<Int, Int>? = null
+    private var button = ""
     private var insisted = false
 
     fun holdBack(call: GeminiProtocol.Event.Call): Boolean {
@@ -160,13 +204,15 @@ internal class RepeatTaps {
         }
         val x = call.args.getInt("x")
         val y = call.args.getInt("y")
-        val same = last?.let { (oldX, oldY) -> kotlin.math.abs(x - oldX) <= NEAR && kotlin.math.abs(y - oldY) <= NEAR } == true
+        val name = call.args.optString("button").trim()
+        val same = name == button && last?.let { (oldX, oldY) -> kotlin.math.abs(x - oldX) <= NEAR && kotlin.math.abs(y - oldY) <= NEAR } == true
         if (same && !insisted) {
             insisted = true
             return true
         }
         if (!same) {
             last = x to y
+            button = name
             insisted = false
         }
         return false

@@ -51,9 +51,9 @@ internal object OpenRouterProtocol {
     fun respond(): String = JSONObject().put("type", "response.create").toString()
 
     /** Gemini continues by itself after a result, so no response.create follows. */
-    fun result(call: GeminiProtocol.Event.Call, problem: String?): String = item(JSONObject()
+    fun result(call: GeminiProtocol.Event.Call, problem: String?, screen: GeminiProtocol.Shown = GeminiProtocol.Shown()): String = item(JSONObject()
         .put("type", "function_call_output").put("call_id", call.id)
-        .put("output", (if (problem == null) JSONObject().put("ok", true) else JSONObject().put("error", problem)).toString()))
+        .put("output", GeminiProtocol.outcome(problem, screen).toString()))
 
     private fun item(body: JSONObject) = JSONObject().put("type", "conversation.item.create").put("item", body).toString()
 

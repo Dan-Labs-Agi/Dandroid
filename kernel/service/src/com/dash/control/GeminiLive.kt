@@ -28,6 +28,7 @@ internal class GeminiLive(host: LiveHost, private val key: () -> String) : Funct
     }
 
     override val channelLabel = "events"
+    override val opensChannel = true
     override fun channelInit() = DataChannel.Init()
 
     private val http = OkHttpClient.Builder().followRedirects(false).retryOnConnectionFailure(false)
@@ -57,9 +58,10 @@ internal class GeminiLive(host: LiveHost, private val key: () -> String) : Funct
 
     override fun opened() = host.activate()
     override fun sendPicture(jpeg: ByteArray) = host.send(GeminiProtocol.picture(jpeg))
-    override fun sendTask(text: String, jpeg: ByteArray?) = host.send(GeminiProtocol.text(text))
-    override fun sendResult(call: GeminiProtocol.Event.Call, problem: String?, jpeg: ByteArray?) =
-        host.send(GeminiProtocol.result(call, problem))
+    override fun sendTask(text: String, screen: GeminiProtocol.Shown) =
+        host.send(GeminiProtocol.text(GeminiProtocol.withButtons(text, screen)))
+    override fun sendResult(call: GeminiProtocol.Event.Call, problem: String?, screen: GeminiProtocol.Shown) =
+        host.send(GeminiProtocol.result(call, problem, screen))
 
     override fun receive(message: String) {
         val events = try { GeminiProtocol.parse(message) } catch (_: JSONException) { return host.finish("Invalid message") }

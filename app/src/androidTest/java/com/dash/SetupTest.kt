@@ -55,7 +55,7 @@ class SetupTest {
         val live = context.getSharedPreferences("live", Context.MODE_PRIVATE)
         val provider = live.getString("provider", null)
         try {
-            // A key in .env would otherwise count as signed in.
+            // With a key in .env the default is Gemini, which needs a Google account.
             LiveProvider.choose(context, LiveProvider.OPENAI)
             setup.edit().putBoolean("welcomed", welcomed).putBoolean("finished", finished).commit()
             if (signedIn) account.edit().putString("session", "test-only").commit()
@@ -110,7 +110,7 @@ class SetupTest {
             val access = SetupView(context, true, {}, {}, {}).apply { show("Apps", "", "Enable app access", true) }
             val next = welcome.footer("Next")
             assertEquals(height - context.dp(24), next.bottom)
-            assertEquals(next, signIn.footer(context.getString(R.string.connect_glasses)))
+            assertEquals(next, signIn.footer(context.getString(R.string.glasses_testing)))
             assertEquals(signIn.footer("Sign in"), access.footer("Enable app access"))
             assertEquals(next, access.footer("Skip for now"))
         }
@@ -154,11 +154,15 @@ class SetupTest {
             scenario.recreate()
             scenario.awaitText("Hi, I'm Dash.")
             scenario.awaitText(context.getString(R.string.welcome_detail))
-            scenario.onActivity { a -> a.button("Next").performClick() }
-            scenario.awaitText("Sign in")
             scenario.onActivity { a ->
+                assertTrue(a.button("Join the iOS waitlist").isEnabled)
+                a.button("Next").performClick()
+            }
+            scenario.awaitText("Sign in with OpenAI")
+            scenario.onActivity { a ->
+                assertTrue(a.button("Sign in with OpenAI").isEnabled)
                 assertTrue(a.button("Sign in").isEnabled)
-                assertTrue(a.button("Connect Dan glasses").isEnabled)
+                assertFalse(a.button("Connect Dan glasses (in testing)").isEnabled)
                 assertTrue(a.controls().none { it is Button && it.text == "Skip for now" })
                 a.controls().single { it.contentDescription == "Back" }.performClick()
                 assertTrue(a.button("Next").isShown)

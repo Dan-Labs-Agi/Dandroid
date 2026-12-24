@@ -3,7 +3,9 @@ package com.dash.control
 import android.content.Context
 import com.dash.BuildConfig
 import com.dash.ChatLogin
+import com.dash.GoogleAccount
 import com.dash.agent.Action
+import com.dash.agent.Element
 import com.dash.agent.voice.GeminiVoice
 import org.json.JSONObject
 import org.webrtc.DataChannel
@@ -21,6 +23,8 @@ internal interface LiveModel : AutoCloseable {
     val streamsScreen: Boolean
     /** True plays the model's audio track in voice sessions. */
     val speaks: Boolean
+    /** True when the model answers on a data channel it opens itself, with the same label as ours. */
+    val opensChannel: Boolean get() = false
     /** True ends the session on a binary data channel message. */
     val textOnly: Boolean
     val channelLabel: String
@@ -52,13 +56,28 @@ internal interface LiveHost {
     fun finish(reason: String?, denied: Boolean = false, server: String? = null)
     /** Skydive's own commands, in picture pixels. */
     fun dispatch(method: String, params: JSONObject, done: (Boolean) -> Unit)
-    /** The current screen, or null while it must not leave the phone. */
-    suspend fun picture(): Picture?
-    /** Runs one action after the safety checks, if the screen still matches [Picture.window]. */
-    suspend fun act(action: Action, note: String, window: Long): ActResult
+    /** The current screen, if it may leave the phone. */
+    suspend fun picture(): Look
+    /** Waits until the last action has stopped opening and closing windows. */
+    suspend fun settle()
+    /**
+     * Runs one action after the safety checks, if the screen still matches [seen], the last picture the
+     * model got. [button] is the name of what it wants to touch, or empty.
+     */
+    suspend fun act(action: Action, note: String, button: String, seen: Picture?): ActResult
 }
 
-internal class Picture(val jpeg: ByteArray, val window: Long)
+/** One try at a picture of the screen. */
+internal sealed interface Look {
+    data class Shown(val picture: Picture) : Look
+    /** The screen holds something that must not leave the phone. */
+    data object Private : Look
+    /** No picture this time, for a reason that usually passes. [why] is for the step log. */
+    data class Missed(val why: String) : Look
+}
+
+/** [elements] are the buttons on it. [window] is the state of the phone it shows. */
+internal class Picture(val jpeg: ByteArray, val window: Long, val elements: List<Element> = emptyList())
 
 /** [problem] is null when the action ran. Otherwise it tells the model why not. */
 internal data class ActResult(val problem: String?)
@@ -74,22 +93,25 @@ enum class LiveProvider(val label: String, val company: String) {
         internal override fun open(host: LiveHost): LiveModel = SkydiveModel(host)
     },
     GEMINI("Gemini Live", "Google") {
-        override fun signedIn(context: Context) = GeminiVoice.hasKey(context)
-        override fun signOut(context: Context) = GeminiVoice.setKey(context, null)
+        override fun hasKey(context: Context) = GeminiVoice.hasKey(context)
+        override fun signedIn(context: Context) = hasKey(context) && GoogleAccount.signedIn(context)
+        override fun signOut(context: Context) {
+            GoogleAccount.signOut(context)
+            GeminiVoice.setKey(context, null)
+        }
         internal override fun open(host: LiveHost): LiveModel =
             GeminiLive(host) { GeminiVoice.apiKey(host.context) }
-        override val inEnv get() = GeminiVoice.isBundled
     },
     /** The same Gemini model through OpenRouter. Its key only comes from a debug build's .env. */
     OPENROUTER("Gemini Live (OpenRouter)", "OpenRouter and Google") {
-        override fun signedIn(context: Context) = inEnv
-        override fun signOut(context: Context) = Unit
+        override fun hasKey(context: Context) = BuildConfig.OPENROUTER_API_KEY.isNotEmpty()
+        override fun signedIn(context: Context) = hasKey(context) && GoogleAccount.signedIn(context)
+        override fun signOut(context: Context) = GoogleAccount.signOut(context)
         internal override fun open(host: LiveHost): LiveModel = OpenRouterLive(host, BuildConfig.OPENROUTER_API_KEY)
-        override val inEnv get() = BuildConfig.OPENROUTER_API_KEY.isNotEmpty()
     };
 
-    /** A debug build carries this model's key from .env, so there is nothing to sign in to. */
-    open val inEnv get() = false
+    /** Whether there is an API key to run it with. ChatGPT uses the account instead. */
+    open fun hasKey(context: Context) = true
 
     abstract fun signedIn(context: Context): Boolean
     abstract fun signOut(context: Context)
@@ -99,17 +121,19 @@ enum class LiveProvider(val label: String, val company: String) {
         private const val CHOICE = "provider"
         private fun prefs(context: Context) = context.getSharedPreferences("live", Context.MODE_PRIVATE)
 
-        fun current(context: Context): LiveProvider = pick(prefs(context).getString(CHOICE, null)) { it.inEnv }
+        fun current(context: Context): LiveProvider = pick(prefs(context).getString(CHOICE, null)) { it.hasKey(context) }
         fun choose(context: Context, provider: LiveProvider) =
             prefs(context).edit().putString(CHOICE, provider.name).apply()
         fun ready(context: Context) = current(context).signedIn(context)
 
         /**
-         * The user's choice, else whichever key is in .env, else ChatGPT. Google comes before
+         * The user's choice, else Gemini with whichever key there is, else ChatGPT. Google comes before
          * OpenRouter: it is one hop shorter, uses WebRTC and has a free tier.
          */
-        internal fun pick(saved: String?, inEnv: (LiveProvider) -> Boolean): LiveProvider =
-            entries.firstOrNull { it.name == saved && (it != OPENROUTER || inEnv(it)) }
-                ?: listOf(GEMINI, OPENROUTER).firstOrNull(inEnv) ?: OPENAI
+        internal fun pick(saved: String?, hasKey: (LiveProvider) -> Boolean): LiveProvider {
+            val chosen = entries.firstOrNull { it.name == saved }
+            if (chosen == OPENAI || chosen != null && hasKey(chosen)) return chosen
+            return listOf(GEMINI, OPENROUTER).firstOrNull(hasKey) ?: OPENAI
+        }
     }
 }

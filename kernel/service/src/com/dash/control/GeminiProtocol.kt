@@ -13,7 +13,10 @@ internal const val GEMINI_LIVE_SESSION_MODEL = "gemini-live-1"
 /** Gemini Live Interactions messages. No Android, network or session state, so it can be unit tested. */
 internal object GeminiProtocol {
     /** The data channel takes 64 KiB messages, and base64 adds a third. */
-    const val MAX_JPEG = 45_000
+    const val MAX_JPEG = 48_000
+
+    /** The screen after an action: its picture and buttons, or the [problem] that kept it back. */
+    class Shown(val jpeg: ByteArray? = null, val buttons: List<String> = emptyList(), val problem: String? = null)
 
     sealed interface Event {
         data class Call(val id: String, val name: String, val args: JSONObject) : Event
@@ -26,7 +29,8 @@ internal object GeminiProtocol {
 
     /** What a function call asks for. */
     sealed interface Request {
-        data class Act(val action: Action, val note: String) : Request
+        /** [button] names what to touch, or is empty. */
+        data class Act(val action: Action, val note: String, val button: String) : Request
         data class Finish(val success: Boolean, val summary: String) : Request
     }
 
@@ -42,7 +46,9 @@ internal object GeminiProtocol {
         "You operate an Android phone for its owner with the functions provided. You get a new picture of the " +
         "screen about once a second and after each action. " +
         "Coordinates run from 0 to 1000 across the picture: x from left to right, y from top to bottom. " +
-        "Always aim for the center of what you want to touch. Call one function at a time, wait for its result, then " +
+        "Always aim for the center of what you want to touch, and give the button's name exactly as shown: the phone " +
+        "then finds that button itself. Results list the buttons on the screen now, with their positions and whether " +
+        "a switch is on. Use only the part in quotes as the name. An icon without a name in the list has none: leave the name empty. Call one function at a time, wait for its result, then " +
         "check the newest picture before the next one. Tap a text field before typing in it. If an action fails " +
         "twice, try another way. Never pay, transfer money, or enter a PIN, password or one-time code: ask the owner " +
         "to do that part. If a result says the screen is private, stop and ask the owner to continue by hand. " +
@@ -53,12 +59,13 @@ internal object GeminiProtocol {
 
     fun tools(voice: Boolean): JSONArray {
         val note = "note" to string("What this does, in a few words, naming the button or field")
+        val button = "button" to string("The exact name of the button, icon or field, from the newest list or picture. Empty if it has none")
         val x = "x" to number("0 (left) to 1000 (right)")
         val y = "y" to number("0 (top) to 1000 (bottom)")
         return JSONArray()
-            .put(function("tap", "Tap a point.", x, y, note))
-            .put(function("double_tap", "Double-tap a point.", x, y, note))
-            .put(function("long_press", "Touch and hold a point.", x, y, note))
+            .put(function("tap", "Tap a button, or a point.", button, x, y, note))
+            .put(function("double_tap", "Double-tap a button, or a point.", button, x, y, note))
+            .put(function("long_press", "Touch and hold a button, or a point.", button, x, y, note))
             .put(function("swipe", "Drag from one point to another.",
                 "from_x" to number("Start x"), "from_y" to number("Start y"),
                 "to_x" to number("End x"), "to_y" to number("End y"), note))
@@ -88,9 +95,20 @@ internal object GeminiProtocol {
     fun picture(jpeg: ByteArray): String = JSONObject().put("event_type", "input.video.append")
         .put("mime_type", "image/jpeg").put("data", Base64.getEncoder().encodeToString(jpeg)).toString()
 
-    fun result(call: Event.Call, problem: String?): String = JSONObject().put("event_type", "function_result")
+    /** What a function call returns. The buttons matter most: the picture can arrive after the model moves on. */
+    fun outcome(problem: String?, screen: Shown): JSONObject =
+        (if (problem == null) JSONObject().put("ok", true) else JSONObject().put("error", problem)).apply {
+            screen.problem?.let { put("screen", it) }
+            if (screen.buttons.isNotEmpty()) put("buttons", JSONArray(screen.buttons))
+        }
+
+    /** A typed message has no other place for the buttons. */
+    fun withButtons(text: String, screen: Shown) =
+        if (screen.buttons.isEmpty()) text else "$text\n\nButtons on the screen now:\n" + screen.buttons.joinToString("\n")
+
+    fun result(call: Event.Call, problem: String?, screen: Shown = Shown()): String = JSONObject().put("event_type", "function_result")
         .put("call_id", call.id).put("name", call.name).put("is_error", problem != null)
-        .put("result", if (problem == null) JSONObject().put("ok", true) else JSONObject().put("error", problem)).toString()
+        .put("result", outcome(problem, screen)).toString()
 
     fun complete(): String = JSONObject().put("event_type", "interaction.complete").toString()
 
@@ -152,7 +170,8 @@ internal object GeminiProtocol {
             "wait" -> action.put("action_type", "wait")
             else -> throw ActionParser.Invalid("Unknown function")
         }
-        return Request.Act(ActionParser.action(action), args.optString("note").trim().take(120))
+        return Request.Act(ActionParser.action(action), args.optString("note").trim().take(120),
+            args.optString("button").trim().take(200))
     }
 
     /** A user-facing reason for a failed HTTP call. The body is only searched, never shown. */

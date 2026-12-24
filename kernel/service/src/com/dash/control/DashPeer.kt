@@ -9,6 +9,7 @@ import android.media.projection.MediaProjection
 import android.os.*
 import android.util.Log
 import com.dash.agent.Action
+import com.dash.agent.safety.CloudGate.Sensitivity
 import kotlinx.coroutines.*
 import org.webrtc.audio.JavaAudioDeviceModule
 import org.json.JSONObject
@@ -47,7 +48,7 @@ internal class Description : SdpObserver {
 
 /** Screen capture for every [LiveModel], plus the WebRTC connection and microphone for those that use it. */
 internal class DashPeer(private val owner: DashForeground, provider: LiveProvider, override val task: String,
-    private val permission: Intent, private var size: Pair<Int, Int>) : LiveHost, AutoCloseable {
+    private val permission: Intent, screen: Pair<Int, Int>) : LiveHost, AutoCloseable {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "Skydive-WebRTC") }.asCoroutineDispatcher()
     private val scope = CoroutineScope(worker + SupervisorJob())
@@ -64,10 +65,17 @@ internal class DashPeer(private val owner: DashForeground, provider: LiveProvide
     private var texture: SurfaceTextureHelper? = null
     private var capture: ScreenCapturerAndroid? = null
     @Volatile private var channel: DataChannel? = null
+    /** Our own channel, once the model has replaced it with one it opened. */
+    private var replaced: DataChannel? = null
+    private var opened = false
     @Volatile private var closed = false
     @Volatile private var live = false
     private val shot = AtomicReference<CompletableDeferred<ByteArray?>?>()
     private val model: LiveModel = provider.open(this)
+    private var size = sizeFor(screen)
+    private fun sizeFor(screen: Pair<Int, Int>) =
+        if (model.streamsScreen) DashVideo.captureSize(screen.first, screen.second)
+        else DashVideo.pictureSize(screen.first, screen.second)
     override fun finish(reason: String?, denied: Boolean, server: String?) {
         main.post { if (!closed) owner.end(reason, accessDenied = denied, serverReason = server) }
     }
@@ -80,21 +88,32 @@ internal class DashPeer(private val owner: DashForeground, provider: LiveProvide
     }
 
     override fun dispatch(method: String, params: JSONObject, done: (Boolean) -> Unit) = owner.dispatch(method, params, done)
-    override suspend fun act(action: Action, note: String, window: Long) = owner.act(action, note, window)
+    override suspend fun act(action: Action, note: String, button: String, seen: Picture?) = owner.act(action, note, button, seen)
+    override suspend fun settle() = owner.settle()
     fun interrupt() = model.interrupt()
 
     /** Checks the screen on both sides of the capture, in case it changed in between. */
-    override suspend fun picture(): Picture? {
+    override suspend fun picture(): Look {
+        if (!live || closed) return Look.Missed("not sharing")
+        val before = owner.look()
+        if (before.sensitivity == Sensitivity.SENSITIVE) return Look.Private
         val window = owner.generation
-        if (!live || closed || window < 0 || !owner.mayShare()) return null
+        if (window < 0) return Look.Missed("no window")
+        if (before.sensitivity != Sensitivity.NOT_SENSITIVE) return Look.Missed("unreadable")
         val next = CompletableDeferred<ByteArray?>()
         shot.getAndSet(next)?.complete(null)
         // A still screen produces no frames, so ask for the current one.
-        texture?.forceFrame() ?: return null
-        val jpeg = withTimeoutOrNull(PICTURE_TIMEOUT_MS) { next.await() } ?: return null
+        texture?.forceFrame() ?: return Look.Missed("no capture")
+        val jpeg = withTimeoutOrNull(PICTURE_TIMEOUT_MS) { next.await() } ?: return Look.Missed("no frame")
         val (w, h) = size
-        val fresh = withContext(Dispatchers.Main) { owner.frame(window, System.currentTimeMillis(), w, h) }
-        return if (fresh && owner.mayShare() && owner.generation == window) Picture(jpeg, window) else null
+        if (!withContext(Dispatchers.Main) { owner.frame(window, System.currentTimeMillis(), w, h) }) return Look.Missed("changed")
+        val after = owner.look()
+        return when {
+            after.sensitivity == Sensitivity.SENSITIVE -> Look.Private
+            after.sensitivity != Sensitivity.NOT_SENSITIVE -> Look.Missed("unreadable")
+            owner.generation != window -> Look.Missed("changed")
+            else -> Look.Shown(Picture(jpeg, window, after.elements))
+        }
     }
 
     private val events = object : PeerEvents() {
@@ -106,14 +125,34 @@ internal class DashPeer(private val owner: DashForeground, provider: LiveProvide
         override fun onAddTrack(receiver: RtpReceiver, streams: Array<out MediaStream>) {
             if (owner.mock) (receiver.track() as? AudioTrack)?.setEnabled(false)
         }
+        override fun onDataChannel(channel: DataChannel) {
+            if (!model.opensChannel || channel.label() != model.channelLabel) return
+            scope.launch {
+                if (closed || replaced != null) return@launch channel.dispose()
+                replaced = this@DashPeer.channel
+                this@DashPeer.channel = channel
+                channel.registerObserver(Listener(channel))
+                // It usually arrives already open, and then never reports a change.
+                if (channel.state() == DataChannel.State.OPEN) ready()
+            }
+        }
     }
-    private val listener = object : DataChannel.Observer {
+    private fun ready() {
+        if (opened) return
+        opened = true
+        model.opened()
+    }
+    private inner class Listener(private val source: DataChannel) : DataChannel.Observer {
         override fun onBufferedAmountChange(previous: Long) {}
         override fun onStateChange() {
             scope.launch {
-                if (closed) return@launch
-                when (channel?.state()) {
-                    DataChannel.State.OPEN -> model.opened()
+                if (closed || channel !== source) return@launch
+                when (source.state()) {
+                    DataChannel.State.OPEN -> {
+                        // Give the model a moment to open its own, or the first messages go unanswered.
+                        if (model.opensChannel && replaced == null) delay(CHANNEL_MS)
+                        if (!closed) ready()
+                    }
                     DataChannel.State.CLOSED -> finish("Channel closed")
                     else -> Unit
                 }
@@ -184,7 +223,7 @@ internal class DashPeer(private val owner: DashForeground, provider: LiveProvide
                 } else peer.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
                     RtpTransceiver.RtpTransceiverInit(RECV_ONLY))
                 channel = peer.createDataChannel(model.channelLabel, model.channelInit())
-                channel!!.registerObserver(listener)
+                channel!!.let { it.registerObserver(Listener(it)) }
                 stage = "Offer"
                 val offer = Description().also { peer.createOffer(it, MediaConstraints()) }.await()!!
                 Description().also { peer.setLocalDescription(it, offer) }.await()
@@ -209,7 +248,8 @@ internal class DashPeer(private val owner: DashForeground, provider: LiveProvide
 
     // Serialize with activation and shutdown. Resize the existing projection
     // rather than consuming the single-use screen sharing grant again.
-    fun resize(next: Pair<Int, Int>) {
+    fun resize(screen: Pair<Int, Int>) {
+        val next = sizeFor(screen)
         scope.launch {
             if (closed || next == size) return@launch
             size = next
@@ -279,6 +319,8 @@ internal class DashPeer(private val owner: DashForeground, provider: LiveProvide
             channel?.unregisterObserver()
             channel?.dispose()
             channel = null
+            replaced?.unregisterObserver()
+            replaced?.dispose()
             pc?.dispose()
             track?.dispose()
             mic?.dispose()
@@ -299,7 +341,8 @@ internal class DashPeer(private val owner: DashForeground, provider: LiveProvide
             val h = image.height
             if (w to h != size) return null
             val yuv = YuvImage(nv21(image), ImageFormat.NV21, w, h, null)
-            for (quality in intArrayOf(80, 65, 50, 35, 20)) {
+            // Small steps, so a busy screen loses no more detail than it must.
+            for (quality in 85 downTo 15 step 7) {
                 val out = ByteArrayOutputStream()
                 if (yuv.compressToJpeg(Rect(0, 0, w, h), quality, out) && out.size() <= GeminiProtocol.MAX_JPEG)
                     return out.toByteArray()
@@ -311,6 +354,7 @@ internal class DashPeer(private val owner: DashForeground, provider: LiveProvide
     companion object {
         private const val PICTURE_TIMEOUT_MS = 1_500L
         private const val GOODBYE_MS = 150L
+        private const val CHANNEL_MS = 2_000L
 
         /** Android's JPEG encoder wants the planes packed, with V and U interleaved. */
         internal fun nv21(image: VideoFrame.I420Buffer): ByteArray {

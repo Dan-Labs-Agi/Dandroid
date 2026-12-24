@@ -20,7 +20,7 @@ class GeminiProtocolTest {
 
     @Test fun everyDeclaredFunctionIsUnderstood() {
         val sample = mapOf("x" to 500, "y" to 250, "from_x" to 1, "from_y" to 2, "to_x" to 3, "to_y" to 4,
-            "direction" to "down", "text" to "hi", "note" to "Open", "success" to true, "summary" to "Done")
+            "direction" to "down", "text" to "hi", "button" to "Post", "note" to "Open", "success" to true, "summary" to "Done")
         for (voice in listOf(true, false)) {
             val tools = GeminiProtocol.create(voice).getJSONArray("tools")
             assertEquals(11, tools.length())
@@ -110,6 +110,21 @@ class GeminiProtocolTest {
         assertEquals("No", refused.getJSONObject("result").getString("error"))
     }
 
+    @Test fun resultsListTheButtonsAndWhyAPictureIsMissing() {
+        val call = Event.Call("c9", "tap", JSONObject())
+        val shown = JSONObject(GeminiProtocol.result(call, null, GeminiProtocol.Shown(buttons = listOf("Post at 900,60"))))
+        assertEquals("Post at 900,60", shown.getJSONObject("result").getJSONArray("buttons").getString(0))
+        val late = JSONObject(GeminiProtocol.result(call, null, GeminiProtocol.Shown(problem = "Late")))
+        assertFalse("A missing picture is not a failed action", late.getBoolean("is_error"))
+        assertEquals("Late", late.getJSONObject("result").getString("screen"))
+        assertEquals("Open Maps", GeminiProtocol.withButtons("Open Maps", GeminiProtocol.Shown()))
+    }
+
+    @Test fun aTapKeepsTheNameOfItsButton() {
+        assertEquals("Post", (GeminiProtocol.request("tap", JSONObject("""{"x":1,"y":2,"button":" Post "}""")) as Request.Act).button)
+        assertEquals("", (GeminiProtocol.request("tap", JSONObject("""{"x":1,"y":2}""")) as Request.Act).button)
+    }
+
     @Test fun theLargestPictureFitsOneChannelMessage() {
         assertTrue(GeminiProtocol.picture(ByteArray(GeminiProtocol.MAX_JPEG)).toByteArray().size < 65_536)
     }
@@ -133,7 +148,7 @@ class GeminiProtocolTest {
         assertArrayEquals(byteArrayOf(1, 2, 3, 4, 6, 5), DashPeer.nv21(image))
     }
 
-    @Test fun theModelComesFromTheChoiceThenEnv() {
+    @Test fun theModelComesFromTheChoiceThenTheKeys() {
         fun pick(saved: String?, vararg env: LiveProvider) = LiveProvider.pick(saved) { it in env }
         assertEquals(LiveProvider.OPENAI, pick(null))
         assertEquals(LiveProvider.GEMINI, pick(null, LiveProvider.OPENROUTER, LiveProvider.GEMINI))
@@ -141,6 +156,7 @@ class GeminiProtocolTest {
         assertEquals(LiveProvider.OPENROUTER, pick("OPENROUTER", LiveProvider.OPENROUTER, LiveProvider.GEMINI))
         assertEquals(LiveProvider.OPENAI, pick("OPENAI", LiveProvider.GEMINI))
         assertEquals("A saved OpenRouter choice needs its key", LiveProvider.OPENAI, pick("OPENROUTER"))
+        assertEquals("Either key can run Gemini", LiveProvider.OPENROUTER, pick("GEMINI", LiveProvider.OPENROUTER))
         assertEquals(LiveProvider.GEMINI, pick("REMOVED", LiveProvider.GEMINI))
     }
 }

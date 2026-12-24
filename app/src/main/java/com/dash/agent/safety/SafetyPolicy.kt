@@ -19,9 +19,11 @@ object SafetyPolicy {
 
     /**
      * @param label text of the element under a tap (null for no label or non-tap actions).
+     * @param place what that element is, read on the phone.
      * @param summary Sico's one-line summary for this step.
      */
-    fun check(action: Action, screen: ScreenInfo, label: String?, summary: String): Verdict {
+    fun check(action: Action, screen: ScreenInfo, label: String?, summary: String,
+              place: Place = Place.BUTTON): Verdict {
         if (action.terminal) return Verdict.Allow
         if (screen.locked) return Verdict.Deny("The phone is locked")
         if (!inRange(action)) return Verdict.Deny("Coordinates outside the screen")
@@ -46,7 +48,7 @@ object SafetyPolicy {
 
         val tap = action is Action.Click || action is Action.DoubleTap || action is Action.LongPress || action == Action.Enter
         if (!tap) return Verdict.Allow // drag, scroll
-        val risk = RiskClassifier.classify(label, summary)
+        val risk = RiskClassifier.classify(label, summary, place)
         return when (risk.level) {
             RiskClassifier.Level.PAYMENT -> Verdict.Deny("Payments are yours to finish (\"${risk.word}\")", handOff = true)
             RiskClassifier.Level.CONFIRM -> Verdict.Confirm(describe(action, label, risk.word))

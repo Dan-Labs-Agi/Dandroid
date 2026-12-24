@@ -75,13 +75,13 @@ internal class OpenRouterLive(host: LiveHost, private val key: String) : Functio
     }
 
     override fun sendPicture(jpeg: ByteArray) = send(OpenRouterProtocol.picture(jpeg))
-    override fun sendTask(text: String, jpeg: ByteArray?) {
-        send(OpenRouterProtocol.message(text, jpeg))
+    override fun sendTask(text: String, screen: GeminiProtocol.Shown) {
+        send(OpenRouterProtocol.message(GeminiProtocol.withButtons(text, screen), screen.jpeg))
         send(OpenRouterProtocol.respond())
     }
-    override fun sendResult(call: GeminiProtocol.Event.Call, problem: String?, jpeg: ByteArray?) {
-        if (jpeg != null) send(OpenRouterProtocol.message(null, jpeg))
-        send(OpenRouterProtocol.result(call, problem))
+    override fun sendResult(call: GeminiProtocol.Event.Call, problem: String?, screen: GeminiProtocol.Shown) {
+        if (screen.jpeg != null) send(OpenRouterProtocol.message(null, screen.jpeg))
+        send(OpenRouterProtocol.result(call, problem, screen))
     }
 
     override fun receive(message: String) {

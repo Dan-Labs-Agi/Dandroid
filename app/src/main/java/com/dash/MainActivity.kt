@@ -131,6 +131,13 @@ class MainActivity : ComponentActivity() {
             !setup.getBoolean("finished", false) -> Page.ACCESS
             else -> Page.HOME
         })
+        if (state == null) {
+            val app = applicationContext
+            loginScope.launch {
+                if (runCatching { GoogleAccount.expired(app) }.getOrDefault(false))
+                    withContext(Dispatchers.Main) { visible.value?.refresh() }
+            }
+        }
     }
 
     override fun onSaveInstanceState(out: Bundle) {
@@ -150,12 +157,12 @@ class MainActivity : ComponentActivity() {
         page = next
         pages.removeAllViews()
         val screen = when (next) {
-            Page.WELCOME -> WelcomeView(this) {
+            Page.WELCOME -> WelcomeView(this, ::joinIosWaitlist) {
                 setup.edit().putBoolean("welcomed", true).apply()
                 show(Page.SIGN_IN)
             }
             Page.SIGN_IN -> SetupView(this, false, ::goBack, ::signIn, ::openGlasses,
-                getString(R.string.gemini_use) to { chooseModel(LiveProvider.GEMINI) })
+                getString(R.string.google_sign_in) to ::googleSignIn)
             Page.ACCESS -> SetupView(this, true, ::goBack, ::enableAccess, ::skip)
             Page.HOME -> HomeView(this, {
                 when {
@@ -224,7 +231,8 @@ class MainActivity : ComponentActivity() {
                 if (finishingLogin) view.show("", "", "Finishing sign-in…", busy = true)
                 else if (signing) view.show("", "Finish sign-in in your browser, then return here.",
                     if (browserUrl == null) "Opening sign-in…" else "Continue sign-in", busy = browserUrl == null)
-                else view.show("", signInError.orEmpty(), if (login.signedIn) "Continue" else "Sign in", canSkip = true)
+                else view.show("", signInError.orEmpty(),
+                    getString(if (login.signedIn) R.string.openai_continue else R.string.openai_sign_in), canSkip = true)
             } else {
                 val title = "I can use any app you ask me to"
                 val controls = getString(R.string.controls_name)
@@ -450,7 +458,8 @@ class MainActivity : ComponentActivity() {
     private fun options(anchor: View) {
         if (live || pendingStart || signing || popup != null) return
         val options = PopupMenu(this, anchor, Gravity.END, 0, R.style.InstantPopupMenu)
-        options.menu.add(R.string.connect_glasses).setOnMenuItemClickListener {
+        // Still being tested, so nobody can open them from here yet.
+        options.menu.add(R.string.glasses_testing).setEnabled(false).setOnMenuItemClickListener {
             openGlasses()
             true
         }
@@ -481,12 +490,12 @@ class MainActivity : ComponentActivity() {
             }
         }
         val models = options.menu.addSubMenu(getString(R.string.model_menu, LiveProvider.current(this).label))
-        for (provider in LiveProvider.entries) if (provider != LiveProvider.OPENROUTER || provider.inEnv) models.add(1, Menu.NONE, Menu.NONE, provider.label).apply {
+        for (provider in LiveProvider.entries) if (provider.hasKey(this)) models.add(1, Menu.NONE, Menu.NONE, provider.label).apply {
             isChecked = provider == LiveProvider.current(this@MainActivity)
             setOnMenuItemClickListener { chooseModel(provider); true }
         }
         models.setGroupCheckable(1, true, true)
-        if (LiveProvider.current(this) == LiveProvider.GEMINI) options.menu.add(R.string.gemini_key_menu).setOnMenuItemClickListener {
+        if (LiveProvider.current(this) == LiveProvider.GEMINI && !GeminiVoice.isBundled) options.menu.add(R.string.gemini_key_menu).setOnMenuItemClickListener {
             askApiKey(gemini = true)
             true
         }
@@ -502,9 +511,8 @@ class MainActivity : ComponentActivity() {
                 Toast.makeText(this, "Couldn’t save glasses voice settings. Check phone storage.", Toast.LENGTH_LONG).show()
             }
             val signedOut = runCatching { LiveProvider.current(this).signOut(this) }.isSuccess
-            // Not back to a key in .env, which would sign straight in again.
-            LiveProvider.choose(this, LiveProvider.OPENAI)
-            setup.edit().remove(GEMINI_AGREED).apply()
+            val app = applicationContext
+            loginScope.launch { runCatching { GoogleAccount.endSession(app) } }
             if (!signedOut) Toast.makeText(this, R.string.openai_key_failed, Toast.LENGTH_LONG).show()
             setup.edit().remove("finished").apply()
             message = ""
@@ -516,12 +524,9 @@ class MainActivity : ComponentActivity() {
         options.show()
     }
 
-    /** Swaps the model that runs phone sessions, setting it up first if it needs a key or an account. */
+    /** Swaps the model that runs phone sessions, or goes to sign-in if it needs an account. */
     private fun chooseModel(provider: LiveProvider) {
         if (live || pendingStart || signing) return
-        // Only a key from .env, or one the user already agreed to use here, skips the explanation.
-        if (provider == LiveProvider.GEMINI && !provider.inEnv && !(GeminiVoice.hasKey(this) && setup.getBoolean(GEMINI_AGREED, false)))
-            return askGemini()
         GlassesService.current?.stopTalk()
         LiveProvider.choose(this, provider)
         GlassesService.current?.credentialsChanged()
@@ -534,16 +539,47 @@ class MainActivity : ComponentActivity() {
         else refresh()
     }
 
-    /** What Gemini gets, before anything is sent. Asks for a key when there isn't one. */
-    private fun askGemini() {
-        dialog?.dismiss()
-        dialog = AlertDialog.Builder(this).setTitle(R.string.gemini_use).setMessage(R.string.gemini_session_explain)
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.gemini_continue) { _, _ ->
-                setup.edit().putBoolean(GEMINI_AGREED, true).apply()
-                if (GeminiVoice.hasKey(this)) chooseModel(LiveProvider.GEMINI) else askApiKey(gemini = true)
+    /** Google sign-in through Clerk, which unlocks Gemini with the key this build carries. */
+    private fun googleSignIn() {
+        if (live || pendingStart || signing) return
+        val provider = listOf(LiveProvider.GEMINI, LiveProvider.OPENROUTER).firstOrNull { it.hasKey(this) }
+        if (provider == null) {
+            signInError = getString(R.string.gemini_unavailable)
+            return refresh()
+        }
+        GlassesService.current?.stopTalk()
+        LiveProvider.choose(this, provider)
+        GlassesService.current?.credentialsChanged()
+        signInError = null
+        awaitingLogin = true
+        if (signedIn) return refresh()
+        signing = true
+        refresh()
+        val app = applicationContext
+        loginScope.launch {
+            val failure = runCatching { GoogleAccount.signIn(app) }.exceptionOrNull()
+            withContext(Dispatchers.Main) {
+                signing = false
+                signInError = when (failure) {
+                    null -> null
+                    is GoogleAccount.Failed -> failure.message
+                    else -> "Google sign-in didn’t complete. Try again."
+                }
+                if (failure == null) GlassesService.current?.credentialsChanged()
+                else if (failure !is GoogleAccount.Failed) android.util.Log.w("Dash", "Google sign-in failed: " + failure.javaClass.simpleName)
+                visible.value?.refresh()
             }
-            .show()
+        }
+    }
+
+    private fun joinIosWaitlist() {
+        val url = BuildConfig.IOS_WAITLIST_URL
+        if (url.isEmpty()) return Toast.makeText(this, R.string.ios_waitlist_soon, Toast.LENGTH_SHORT).show()
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "A web browser is required.", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun startVoice(task: PhoneTask? = null) {
@@ -796,7 +832,6 @@ class MainActivity : ComponentActivity() {
             return enabled?.split(':')?.any { ComponentName.unflattenFromString(it) == service } == true
         }
 
-        private const val GEMINI_AGREED = "geminiAgreed"
         private const val MICROPHONE = 1
         private const val SCREEN = 2
         private const val NOTIFICATIONS = 4
@@ -805,7 +840,7 @@ class MainActivity : ComponentActivity() {
         private const val UPDATE_NOTIFICATIONS = 7
         private val voiceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main + CoroutineName("Voice"))
         private val visible = MutableStateFlow<MainActivity?>(null)
-        private val loginScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("ChatGPT sign-in"))
+        private val loginScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("Sign-in"))
         private const val RETURN_TIMEOUT_MS = 180_000L
         private suspend fun awaitActivity() = withTimeout(RETURN_TIMEOUT_MS) { visible.filterNotNull().first() }
 

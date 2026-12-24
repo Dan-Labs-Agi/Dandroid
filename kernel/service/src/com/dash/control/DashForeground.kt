@@ -16,8 +16,11 @@ import com.dash.StartWidget
 import com.dash.agent.Action
 import com.dash.agent.ActionExecutor
 import com.dash.agent.ConfirmActivity
+import com.dash.agent.Element
+import com.dash.agent.Elements
 import com.dash.agent.ScreenReader
 import com.dash.agent.safety.CloudGate
+import com.dash.agent.safety.Place
 import com.dash.agent.safety.SafetyPolicy
 import com.dash.agent.vault.VaultFill
 import kotlinx.coroutines.Dispatchers
@@ -39,7 +42,10 @@ class DashForeground : android.app.Service() {
         /** Called on the main thread after each successful tap, typing, key press or swipe of a typed task. */
         var onTaskAction: ((String) -> Unit)? = null
         private const val CHANGED = "The screen changed. Check the newest picture and try again."
+        private const val GONE = "That button is no longer on the screen. Check the newest list and picture."
         private const val CONFIRM_SETTLE_MS = 600L
+        private const val SETTLE_MS = 300L
+        private const val SETTLE_MAX_MS = 1_500L
     }
     private var taskText = ""
     private var lastLabel: String? = null
@@ -123,7 +129,7 @@ class DashForeground : android.app.Service() {
             MainActivity.update(getString(if (mock) R.string.offline_loading else R.string.connecting))
             StartWidget.refresh(this)
             check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
-            peer = DashPeer(this, provider, task, projection, captureSize()).also { it.start() }
+            peer = DashPeer(this, provider, task, projection, screen.width() to screen.height()).also { it.start() }
             main.postDelayed(deadline, handshake.toLong())
             // Held steps make a mocked task several times slower, so it gets a longer session cap.
             main.postDelayed({ end(getString(R.string.pill_timeout), timedOut = true) },
@@ -167,8 +173,6 @@ class DashForeground : android.app.Service() {
         Log.i("Dash", "Connected in ${SystemClock.elapsedRealtime()-start} ms")
     }
 
-    private fun captureSize() = DashVideo.captureSize(screen.width(), screen.height())
-
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (::screen.isInitialized) observe()
@@ -186,7 +190,7 @@ class DashForeground : android.app.Service() {
             screen.set(bounds)
             w = 0
             h = 0
-            peer?.resize(captureSize())
+            peer?.resize(bounds.width() to bounds.height())
         }
         controls?.targetChanged(next != null)
         target = next
@@ -312,29 +316,54 @@ class DashForeground : android.app.Service() {
         } catch (_: Exception) { done(false) }
     }
 
-    /** Whether the current screen may be sent to a model that asks for pictures. Unsure means no. */
-    internal suspend fun mayShare(): Boolean = withContext(Dispatchers.Default) {
-        CloudGate.route(SystemClock.elapsedRealtime(), VaultFill.lastFillAt) { ScreenReader.read(ax) } == CloudGate.Route.CLOUD_OK
+    internal class Checked(val sensitivity: CloudGate.Sensitivity, val elements: List<Element>)
+
+    /** Whether the current screen may be sent to a model that asks for pictures, and its buttons. Unsure means no. */
+    internal suspend fun look(): Checked = withContext(Dispatchers.Default) {
+        var seen: ScreenReader.Seen? = null
+        val sensitivity = CloudGate.judge(SystemClock.elapsedRealtime(), VaultFill.lastFillAt) {
+            ScreenReader.look(ax, Rect(screen)).also { seen = it }.info
+        }
+        Checked(sensitivity, seen?.elements.orEmpty())
+    }
+
+    /** Waits until windows, keyboard and focus have been still for a moment. */
+    internal suspend fun settle() {
+        val start = SystemClock.elapsedRealtime()
+        var last = generation
+        var since = start
+        while (true) {
+            delay(50)
+            val now = SystemClock.elapsedRealtime()
+            if (generation != last) { last = generation; since = now }
+            if (now - start >= SETTLE_MAX_MS || now - since >= SETTLE_MS) return
+        }
     }
 
     /**
-     * Runs one action for a model that calls functions. [window] is the [generation] it last saw.
+     * Runs one action for a model that calls functions. [seen] is the last picture it got, and
+     * [button] the name of what it wants to touch, which beats its guess of where that is.
      * Every rule here comes from the phone's own reading of the screen, never from the model.
      */
-    internal suspend fun act(action: Action, note: String, window: Long): ActResult = withContext(Dispatchers.Main) {
+    internal suspend fun act(wanted: Action, note: String, button: String, seen: Picture?): ActResult = withContext(Dispatchers.Main) {
         fun refuse(why: String) = ActResult(why)
         if (active !== this@DashForeground) return@withContext refuse("The session ended")
         if (paused) return@withContext refuse("The phone is locked. Wait for the owner to unlock it.")
         observe()
-        val leaving = action == Action.Home || action == Action.Back || action == Action.Wait
-        if (!leaving && window != generation) return@withContext refuse(CHANGED)
+        val leaving = wanted == Action.Home || wanted == Action.Back || wanted == Action.Wait
+        if (!leaving && seen?.window != generation) return@withContext refuse(CHANGED)
         if (note.isNotEmpty()) {
             lastLabel = note
             if (taskText.isNotEmpty()) runCatching { onTaskLabel?.invoke(note) }
             controls?.announce(note)
         }
-        val before = label(action)
-        when (val verdict = SafetyPolicy.check(action, ScreenReader.read(ax), before, note)) {
+        val now = read()
+        // Reading takes a moment, and the screen may have moved on.
+        if (active !== this@DashForeground) return@withContext refuse("The session ended")
+        if (!leaving && seen?.window != generation) return@withContext refuse(CHANGED)
+        var action = aim(wanted, button, seen, now) ?: return@withContext refuse(GONE)
+        val before = touched(action)
+        when (val verdict = SafetyPolicy.check(action, now.info, before?.label, note, before?.place ?: Place.BUTTON)) {
             is SafetyPolicy.Verdict.Deny -> return@withContext refuse(verdict.reason)
             is SafetyPolicy.Verdict.Confirm -> {
                 val app = target?.app
@@ -343,7 +372,8 @@ class DashForeground : android.app.Service() {
                 if (active !== this@DashForeground) return@withContext refuse("The session ended")
                 observe()
                 // The owner approved this button, so it must still be the one under the tap.
-                if (target == null || target?.app != app || label(action) != before) return@withContext refuse(CHANGED)
+                action = aim(wanted, button, seen, read()) ?: return@withContext refuse(CHANGED)
+                if (target == null || target?.app != app || touched(action) != before) return@withContext refuse(CHANGED)
             }
             SafetyPolicy.Verdict.Allow -> Unit
         }
@@ -358,14 +388,32 @@ class DashForeground : android.app.Service() {
         ActResult(null)
     }
 
-    private fun label(action: Action): String? {
-        val (x, y) = when (action) {
-            is Action.Click -> action.x to action.y
-            is Action.DoubleTap -> action.x to action.y
-            is Action.LongPress -> action.x to action.y
-            else -> return null
+    private suspend fun read() = withContext(Dispatchers.Default) { ScreenReader.look(ax, Rect(screen)) }
+
+    private fun point(action: Action): Pair<Int, Int>? = when (action) {
+        is Action.Click -> action.x to action.y
+        is Action.DoubleTap -> action.x to action.y
+        is Action.LongPress -> action.x to action.y
+        else -> null
+    }
+
+    /** Moves a tap onto the button it names. Null when the model saw that button and it is gone now. */
+    private fun aim(action: Action, button: String, seen: Picture?, now: ScreenReader.Seen): Action? {
+        val (x, y) = point(action) ?: return action
+        val found = Elements.find(now.elements, button, x, y)
+            ?: return if (seen != null && Elements.named(seen.elements, button)) null else action
+        val (toX, toY) = Elements.aim(now.elements, found, x, y)
+        return when (action) {
+            is Action.Click -> action.copy(x = toX, y = toY)
+            is Action.DoubleTap -> action.copy(x = toX, y = toY)
+            is Action.LongPress -> action.copy(x = toX, y = toY)
+            else -> action
         }
-        return ScreenReader.labelAt(ax, screen, x, y)
+    }
+
+    private suspend fun touched(action: Action): ScreenReader.Touched? {
+        val (x, y) = point(action) ?: return null
+        return withContext(Dispatchers.Default) { ScreenReader.touchedAt(ax, Rect(screen), x, y) }
     }
 
     fun end(reason: String? = null, timedOut: Boolean = false, accessDenied: Boolean = false,
