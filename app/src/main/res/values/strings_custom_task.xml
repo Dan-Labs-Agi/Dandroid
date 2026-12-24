@@ -1,0 +1,26 @@
+<resources>
+    <string name="custom_task_model">Custom model</string>
+    <string name="custom_task_title">Custom model task</string>
+    <string name="custom_task_stop">Tap to stop the task</string>
+    <string name="custom_task_type">Type instead</string>
+    <string name="custom_task_listening">Listening…</string>
+    <string name="custom_task_heard">Listening… %1$s</string>
+    <string name="custom_task_no_speech">This phone has no on-device speech recognition. Tap here to type instead.</string>
+    <string name="custom_task_no_microphone">Dash needs the microphone to hear you. You can type instead.</string>
+    <string name="custom_task_speech_failed_reason">%1$s. You can type instead.</string>
+    <string name="custom_task_invalid">Use a short request without passwords, codes, payment details or vault entries.</string>
+    <string name="custom_task_configure">Open Custom model to configure your endpoint.</string>
+    <string name="custom_task_start_failed">Could not start the custom task. Check the endpoint and Dash Controls.</string>
+    <string name="custom_task_timeout">The custom task timed out.</string>
+    <string name="custom_task_locked">Dash stopped because the phone locked.</string>
+    <string name="custom_task_private">Dash stopped at a private screen. Nothing from that screen was sent.</string>
+    <string name="custom_task_cant_read">Dash could not read this screen safely. Continue by hand.</string>
+    <string name="custom_task_glasses_review">Review this request before letting your configured endpoint use readable screen text and control your phone:\n\n%1$s</string>
+    <string name="custom_session_paused">Paused while music plays. Tap to talk.</string>
+    <string name="custom_session_paused_title">Paused while music plays</string>
+    <string name="custom_session_talk">Talk now</string>
+    <string name="custom_session_stop">Tap to stop Dash</string>
+    <string name="custom_session_silence">Dash stopped after 2 minutes without a request.</string>
+    <string name="custom_session_recognizer">Dash stopped because speech recognition kept failing.</string>
+    <string name="custom_session_no_controls">Dash stopped because Dash Controls turned off.</string>
+</resources>

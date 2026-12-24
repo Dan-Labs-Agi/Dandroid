@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation"/>
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
@@ -21,6 +22,8 @@
         <intent><action android:name="android.support.customtabs.action.CustomTabsService"/></intent>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.HOME"/></intent>
         <intent><action android:name="android.intent.action.ALL_APPS"/></intent>
+        <!-- Opening an installed app by name -->
+        <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
         <!-- Built-in speech recognition and text-to-speech engines -->
         <intent><action android:name="android.speech.RecognitionService"/></intent>
         <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
@@ -57,7 +60,10 @@
         <service android:name=".SignInService" android:exported="false"
             android:foregroundServiceType="shortService"/>
         <service android:name=".control.DashForeground" android:exported="false"
-            android:foregroundServiceType="mediaProjection|microphone"/>
+            android:foregroundServiceType="mediaProjection|microphone|specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-started phone control session using accessibility text and, for spoken requests, the microphone; notification stops it."/>
+        </service>
         <activity android:name=".agent.ConfirmActivity" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true"
             android:taskAffinity="" android:launchMode="singleInstance"/>

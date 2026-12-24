@@ -128,6 +128,7 @@ class Orchestrator(
         is Action.Scroll -> "Scroll ${action.direction.name.lowercase()}"
         Action.Back -> "Go back"
         Action.Home -> "Go home"
+        is Action.OpenApp -> "Open ${action.name}"
         Action.Enter -> "Press Enter"
         Action.Wait -> "Wait"
         is Action.Answer, is Action.Status -> "Finish"

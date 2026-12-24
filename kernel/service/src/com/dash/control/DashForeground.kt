@@ -1,33 +1,52 @@
 package com.dash.control
 
+import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.app.*
 import android.content.*
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Rect
+import android.graphics.drawable.Icon
+import android.media.AudioManager
 import android.os.*
 import android.util.Log
 import android.view.WindowManager
 import android.widget.Toast
+import com.dash.CustomEndpointSettings
 import com.dash.MainActivity
 import com.dash.R
 import com.dash.StartWidget
+import com.dash.TalkRequest
 import com.dash.agent.Action
 import com.dash.agent.ActionExecutor
+import com.dash.agent.AppLauncher
 import com.dash.agent.ConfirmActivity
 import com.dash.agent.Element
 import com.dash.agent.Elements
 import com.dash.agent.ScreenReader
 import com.dash.agent.safety.CloudGate
 import com.dash.agent.safety.Place
+import com.dash.agent.safety.ScreenInfo
+import com.dash.agent.safety.SafetyLists
 import com.dash.agent.safety.SafetyPolicy
 import com.dash.agent.vault.VaultFill
+import com.dash.agent.voice.LocalVoice
+import com.dash.agent.voice.SpeechFailure
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 
 class DashForeground : android.app.Service() {
@@ -46,6 +65,23 @@ class DashForeground : android.app.Service() {
         private const val CONFIRM_SETTLE_MS = 600L
         private const val SETTLE_MS = 300L
         private const val SETTLE_MAX_MS = 1_500L
+        internal const val CUSTOM_TASK = "com.dash.control.CUSTOM_TASK"
+        /** A session that listens, runs what it heard and listens again until it is stopped. */
+        internal const val CUSTOM_VOICE = "com.dash.control.CUSTOM_VOICE"
+        private const val TALK = "talk"
+        private const val CUSTOM_TICK_MS = 250L
+        /** One request. A voice session goes on after it. */
+        private const val CUSTOM_TIMEOUT_MS = 180_000L
+        /**
+         * How long the window and its readable tree must both hold still once an action has visibly changed
+         * them. Android batches view changes into accessibility updates up to 100 ms apart, so this spans a
+         * whole batch. Settling early cannot misplace a tap: act() reads the screen again and refuses if
+         * anything differs from this observation.
+         */
+        private const val CUSTOM_QUIET_MS = 150L
+        private const val CUSTOM_POLL_MS = 30L
+        /** Longest wait for a screen that can't be read yet, such as an app still starting. */
+        private const val CUSTOM_READ_MAX_MS = 3 * SETTLE_MAX_MS
     }
     private var taskText = ""
     private var lastLabel: String? = null
@@ -61,6 +97,16 @@ class DashForeground : android.app.Service() {
     private var controls: DashOverlays? = null
     private var gesture: DashGesture? = null
     private var peer: DashPeer? = null
+    /** Set only for a custom model, along with [customScope], which holds all of its work. */
+    private var custom: CustomSession? = null
+    private var customScope: CoroutineScope? = null
+    private var customShown: CustomSession.State? = null
+    private var customEndpoint: CustomEndpoint? = null
+    private var talk: TalkRequest? = null
+    private var speechFailure: String? = null
+    /** Whether the microphone is open or about to be, so nothing should be read out loud. */
+    internal val listening get() = custom?.state == CustomSession.State.LISTENING
+    private val steps by lazy { StepLog(this) }
     private var target: DashWindows.Target? = null
     private var serial = 0L
     private var w = 0
@@ -101,24 +147,47 @@ class DashForeground : android.app.Service() {
     override fun onBind(intent: Intent?) = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "stop") { end(); stopSelf(); return START_NOT_STICKY }
+        if (intent?.action == TALK) {
+            if (active !== this) stopSelf()
+            else {
+                // The owner tapped inside the notification shade; the request is about the app behind it.
+                ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+                tapCustom()
+            }
+            return START_NOT_STICKY
+        }
         if (active != null) return START_NOT_STICKY
         val projection = intent?.getParcelableExtra("projection", Intent::class.java)
-        val task = intent?.getStringExtra("task")
+        val voice = intent?.action == CUSTOM_VOICE
+        val task = if (voice) "" else intent?.getStringExtra("task")
         val access = DashWindows.instance
-        if (access == null || task == null || projection == null) { stopSelf(); return START_NOT_STICKY }
+        val custom = voice || intent?.action == CUSTOM_TASK
+        if (intent == null || access == null || task == null || (custom && !voice && task.isBlank()) || (!custom && projection == null)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val provider = if (custom) LiveProvider.CUSTOM else LiveProvider.current(this)
+        if (!custom && provider == LiveProvider.CUSTOM) { stopSelf(); return START_NOT_STICKY }
         ax = access
         taskText = task
-        mock = OfflineMock.ENABLED && intent.getBooleanExtra(OfflineMock.EXTRA, false)
-        val provider = LiveProvider.current(this)
+        mock = !custom && OfflineMock.ENABLED && intent.getBooleanExtra(OfflineMock.EXTRA, false)
         Log.i("Dash", "Session start: ${provider.name} mock offline=$mock voice=${task.isEmpty()}")
         ax.dismissEndAlert()
         val manager = getSystemService(NotificationManager::class.java)!!
         manager.createNotificationChannel(NotificationChannel("session", getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW))
-        val audio = if (task.isEmpty()) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
-        startForeground(1, if (mock) note(getString(R.string.offline_active), task)
-            else note(getString(R.string.session_active), "Tap to stop sharing and control"),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or audio)
+        val microphone = voice && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val type = if (custom) {
+            (if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0) or
+                if (microphone) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+        } else ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
+            if (task.isEmpty()) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+        startForeground(1, when {
+            mock -> note(getString(R.string.offline_active), task)
+            custom -> note(getString(R.string.custom_task_title), getString(R.string.custom_task_stop))
+            else -> note(getString(R.string.session_active), "Tap to stop sharing and control")
+        }, type)
         current.value = this
+        CoroutineScope(Dispatchers.IO).launch { runCatching { AppLauncher.load(applicationContext) } }
         registerReceiver(locked, IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_USER_PRESENT)
         }, RECEIVER_NOT_EXPORTED)
@@ -128,24 +197,280 @@ class DashForeground : android.app.Service() {
             gesture = DashGesture(ax, screen, controls!!, timing.getJSONObject("input").getLong("skydiveHoldMs"))
             MainActivity.update(getString(if (mock) R.string.offline_loading else R.string.connecting))
             StartWidget.refresh(this)
-            check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
-            peer = DashPeer(this, provider, task, projection, screen.width() to screen.height()).also { it.start() }
-            main.postDelayed(deadline, handshake.toLong())
-            // Held steps make a mocked task several times slower, so it gets a longer session cap.
-            main.postDelayed({ end(getString(R.string.pill_timeout), timedOut = true) },
-                transport.getLong("skydiveCallMs") * if (mock) 3 else 1)
-        } catch (_: Exception) { end("Could not start screen sharing. Check app control and try again.") }
+            // A voice session listens first, over whatever is open.
+            if (!voice) check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
+            if (voice && !microphone) {
+                end(getString(R.string.custom_task_no_microphone).also(MainActivity::offerTyping))
+            } else if (custom) {
+                startCustom(task, voice)
+            } else {
+                peer = DashPeer(this, provider, task, checkNotNull(projection), screen.width() to screen.height())
+                    .also { it.start() }
+                main.postDelayed(deadline, handshake.toLong())
+                // Held steps make a mocked task several times slower, so it gets a longer session cap.
+                main.postDelayed({ end(getString(R.string.pill_timeout), timedOut = true) },
+                    transport.getLong("skydiveCallMs") * if (mock) 3 else 1)
+            }
+        } catch (_: Exception) {
+            end(if (custom) getString(R.string.custom_task_start_failed)
+                else "Could not start screen sharing. Check app control and try again.")
+        }
         return START_NOT_STICKY
     }
 
-    private fun note(title: String, text: String): Notification {
+    private fun startCustom(task: String, voice: Boolean) {
+        val session = CustomSession(voice).also { custom = it }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main).also { customScope = it }
+        scope.launch {
+            customEndpoint = withContext(Dispatchers.IO) { CustomEndpointSettings.load(this@DashForeground) }
+                ?: return@launch end(getString(R.string.custom_task_configure))
+            connected(voice = false)
+            steps.add("custom session: ready, voice=$voice")
+            follow(if (voice) session.startVoice(SystemClock.elapsedRealtime()) else session.startTask(task))
+            if (!voice) return@launch
+            val audio = getSystemService(AudioManager::class.java)!!
+            while (true) {
+                delay(CUSTOM_TICK_MS)
+                follow(session.tick(SystemClock.elapsedRealtime(), audio.isMusicActive))
+            }
+        }
+    }
+
+    private fun tapCustom() { custom?.let { follow(it.tap(SystemClock.elapsedRealtime())) } }
+
+    /** Carries out what [CustomSession] decided. */
+    private fun follow(step: CustomSession.Step) {
+        if (active !== this) return
+        when (step) {
+            CustomSession.Step.None -> return
+            is CustomSession.Step.Listen -> listenCustom(step.turn)
+            CustomSession.Step.Pause -> { talk?.cancel(); talk = null }
+            is CustomSession.Step.Run -> {
+                talk = null
+                val heardAt = SystemClock.elapsedRealtime()
+                customScope?.launch { runCustom(step.text, heardAt) }
+            }
+            is CustomSession.Step.Stop -> {
+                steps.add("custom session: stopped, ${step.why}")
+                val reason = when (step.why) {
+                    CustomSession.Why.DONE -> null
+                    CustomSession.Why.SILENCE -> getString(R.string.custom_session_silence)
+                    CustomSession.Why.RECOGNIZER -> getString(R.string.custom_session_recognizer)
+                    CustomSession.Why.NO_RECOGNIZER -> getString(R.string.custom_task_speech_failed_reason, speechFailure.orEmpty())
+                        .also(MainActivity::offerTyping)
+                }
+                return end(reason, timedOut = true)
+            }
+        }
+        showCustom()
+    }
+
+    private fun listenCustom(turn: Int) {
+        val session = custom ?: return
+        val request = TalkRequest(
+            show = { words ->
+                session.partial(turn, SystemClock.elapsedRealtime())
+                showCustom(words)
+            },
+            run = { text -> follow(session.heard(turn, text)) },
+            failed = { failure ->
+                val kind = failure?.kind ?: SpeechFailure.Kind.RETRY
+                if (kind != SpeechFailure.Kind.NO_SPEECH) steps.add("custom session: recognizer failed, $kind")
+                speechFailure = failure?.message
+                follow(session.missed(turn, kind, SystemClock.elapsedRealtime()))
+            },
+            warm = { customScope?.launch(Dispatchers.IO) { customEndpoint?.warm() } },
+            later = { delay, block -> main.postDelayed(block, delay) },
+        )
+        talk = request
+        request.begin { partial, done -> LocalVoice.listenOnDevice(this, partial, done)?.let { it::cancel } }
+    }
+
+    /** Shows a voice session's state in the pill, on Dash's home screen and in the notification. */
+    private fun showCustom(words: String = "") {
+        val session = custom?.takeIf { it.loop } ?: return
+        val state = session.state
+        val paused = state == CustomSession.State.PAUSED
+        val label = when {
+            paused -> getString(R.string.custom_session_paused)
+            state == CustomSession.State.WORKING -> getString(R.string.working)
+            state != CustomSession.State.LISTENING -> return
+            words.isEmpty() -> getString(R.string.custom_task_listening)
+            else -> getString(R.string.custom_task_heard, words)
+        }
+        controls?.status(label, if (paused) ::tapCustom else null)
+        MainActivity.update(label)
+        if (state == customShown) return
+        customShown = state
+        getSystemService(NotificationManager::class.java)!!.notify(1, note(
+            getString(if (paused) R.string.custom_session_paused_title else if (state == CustomSession.State.WORKING)
+                R.string.working else R.string.custom_task_listening),
+            getString(R.string.custom_session_stop), talk = paused))
+    }
+
+    /** Dash never acts on itself, so only its own screen has to be left before a request can run. */
+    private fun dashInFront() = MainActivity.inFront ||
+        runCatching { ax.windows.firstOrNull { it.isFocused }?.root?.packageName?.toString() == packageName }.getOrDefault(false)
+
+    /** Runs one request. A voice session shows how it went and goes on; any other session ends. */
+    private suspend fun runCustom(task: String, heardAt: Long) {
+        val session = custom ?: return
+        val endpoint = customEndpoint ?: return
+        fun sinceSpeech(event: String) {
+            if (session.loop) steps.add("custom task: speech-final to $event ${SystemClock.elapsedRealtime() - heardAt} ms")
+        }
+        var requested = false
+        var delivered = false
+        var succeeded = false
+        var timedOut = false
+        var fatal = false
+        val message = try {
+            if (endpoint.containsCredential(task))
+                throw LiveError("Remove the endpoint key from the task before sending it.")
+            if (session.loop && dashInFront()) check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
+            val conversation = CustomConversation.active
+            val remember = conversation.taskMemory(endpoint)
+            val history = conversation.transcript(endpoint)
+            // The last delivered action and the screen it ran on; null when nothing is known to have run.
+            var acted: Pair<CustomScreen, Action>? = null
+            val result = withTimeout(CUSTOM_TIMEOUT_MS) {
+                CustomTask({ system, input ->
+                    if (!requested) sinceSpeech("first model request")
+                    requested = true
+                    val began = SystemClock.elapsedRealtime()
+                    endpoint.complete(system, input).also {
+                        steps.add("custom task: model ${SystemClock.elapsedRealtime() - began} ms")
+                    }
+                }, { observeCustom(acted) }) { snapshot, move ->
+                    val began = SystemClock.elapsedRealtime()
+                    val input = move.action as? Action.InputText
+                    val result = if (input != null && endpoint.containsCredential(input.text))
+                        ActResult("Dash will not type the endpoint key", Refusal.SAFETY)
+                    else act(move.action, "", "", null, snapshot, move.target)
+                    acted = if (result.problem == null) snapshot to move.action else null
+                    steps.add("custom task: action ${result.refusal?.let { "refused (${it.name.lowercase()})" } ?: "delivered"}, " +
+                        "act ${SystemClock.elapsedRealtime() - began} ms")
+                    if (result.problem == null && !delivered) {
+                        delivered = true
+                        sinceSpeech("first action delivered")
+                    }
+                    result
+                }.run(task, history)
+            }
+            succeeded = result.success
+            if (succeeded) remember(task, result.message)
+            steps.add("custom task: model ${if (succeeded) "reported completion" else "did not complete"}")
+            result.message
+        } catch (_: TimeoutCancellationException) {
+            timedOut = true
+            steps.add("custom task: timed out")
+            getString(R.string.custom_task_timeout)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: LiveError) {
+            fatal = e.denied
+            steps.add("custom task: stopped safely")
+            e.message ?: getString(R.string.custom_task_start_failed)
+        } catch (e: Exception) {
+            steps.add("custom task: ${e.javaClass.simpleName}")
+            getString(R.string.custom_task_start_failed)
+        }
+        val next = session.finished(SystemClock.elapsedRealtime(), fatal)
+        if (next is CustomSession.Step.Stop) {
+            return if (succeeded) end(summary = message) else end(message, timedOut = timedOut)
+        }
+        follow(next)
+        controls?.announce(message.take(160))
+    }
+
+    /**
+     * Waits for the effect of [acted] to finish drawing and returns that screen. Until something visibly
+     * changes it waits [SETTLE_MS], as other models do, and after a launch it waits for the new app.
+     */
+    private suspend fun observeCustom(acted: Pair<CustomScreen, Action>?): CustomScreen {
+        val began = SystemClock.elapsedRealtime()
+        var window = generation
+        var windowSince = began
+        var last: CustomScreen? = null
+        var lastSince = began
+        while (true) {
+            observe()
+            val now = SystemClock.elapsedRealtime()
+            if (generation != window) { window = generation; windowSince = now }
+            val current = read()
+            if (generation == window) {
+                val seen = customScreen(window, current)
+                if (seen != last) { last = seen; lastSince = now }
+                val before = acted?.first
+                val changed = before != null && !before.matches(seen)
+                val launching = acted?.second is Action.OpenApp && seen.app == before?.app
+                val blank = seen.texts.isEmpty() && seen.elements.isEmpty()
+                // A field was focused but its keyboard, which counts as a window change, is not up yet.
+                val keyboardDue = target?.editor != null && target?.keyboard == null
+                val still = now - windowSince
+                val settled = window >= 0 && !launching && !blank && (still >= SETTLE_MS ||
+                    changed && !keyboardDue && still >= CUSTOM_QUIET_MS && now - lastSince >= CUSTOM_QUIET_MS)
+                if (settled || now - began >= SETTLE_MAX_MS) {
+                    val safety = customSensitivity(current.info)
+                    if (safety == CloudGate.Sensitivity.SENSITIVE)
+                        throw LiveError(getString(R.string.custom_task_private))
+                    if (window >= 0 && safety == CloudGate.Sensitivity.NOT_SENSITIVE) {
+                        steps.add("custom task: settle ${SystemClock.elapsedRealtime() - began} ms")
+                        return seen
+                    }
+                }
+            }
+            if (now - began >= CUSTOM_READ_MAX_MS) throw LiveError(getString(R.string.custom_task_cant_read))
+            delay(CUSTOM_POLL_MS)
+        }
+    }
+
+    private fun customEnterAllowed(): Boolean {
+        val editor = ax.inputMethod?.currentInputEditorInfo ?: return false
+        return CustomTask.enterAllowed(editor.imeOptions, editor.actionLabel?.toString())
+    }
+
+    private fun customSensitivity(info: ScreenInfo): CloudGate.Sensitivity {
+        val lastFill = VaultFill.lastFillAt
+        return if (lastFill != null && SystemClock.elapsedRealtime() - lastFill < CloudGate.VAULT_HOLD_MS)
+            CloudGate.Sensitivity.SENSITIVE else CloudGate.sensitivity(info)
+    }
+
+    private fun customScreen(window: Long, current: ScreenReader.Seen) = CustomScreen(window,
+        current.info.pkg.orEmpty(), current.info.texts.asSequence().filter { CustomTask.allowed(it) }
+            .distinct().take(40).map { it.take(120) }.toList(),
+        current.elements.asSequence().filter { CustomTask.allowed(it.label) }.distinct()
+            .take(CustomScreen.MAX_CONTROLS).toList())
+
+    private fun note(title: String, text: String, talk: Boolean = false): Notification {
         val stop = PendingIntent.getService(this, 0, Intent(this, javaClass).setAction("stop"), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, "session").setSmallIcon(R.drawable.notification_cursor)
-            .setContentTitle(title).setContentText(text).setContentIntent(stop).setOngoing(true).build()
+            .setContentTitle(title).setContentText(text).setContentIntent(stop).setOngoing(true)
+            .apply {
+                if (talk) addAction(Notification.Action.Builder(
+                    Icon.createWithResource(this@DashForeground, R.drawable.notification_cursor),
+                    getString(R.string.custom_session_talk), PendingIntent.getService(this@DashForeground, 1,
+                        Intent(this@DashForeground, DashForeground::class.java).setAction(TALK), PendingIntent.FLAG_IMMUTABLE)).build())
+            }.build()
+    }
+
+    /** Payment apps refuse to work while the screen is shared, so the whole session stops. */
+    internal fun endForPayment(app: String?): Boolean {
+        if (active !== this || app !in SafetyLists.paymentPackages) return false
+        end(getString(R.string.session_payment))
+        return true
+    }
+
+    /** Swiping Dash away closes it. A foreground service would otherwise keep sharing the screen. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // The confirmation prompt has its own short-lived task; losing it does not close Dash.
+        if (rootIntent?.component?.className != ConfirmActivity::class.java.name) end()
+        super.onTaskRemoved(rootIntent)
     }
 
     private fun pause() {
         if (active !== this || paused) return
+        if (custom != null) { end(getString(R.string.custom_task_locked)); return }
         paused = true
         observe() // locked: target() is null, so input is interrupted and every command refused
         getSystemService(NotificationManager::class.java)!!
@@ -183,6 +508,7 @@ class DashForeground : android.app.Service() {
         val bounds = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
         val resized = bounds != screen
         val next = runCatching { ax.target() }.getOrNull()
+        if (next != null && endForPayment(next.app)) return
         if (!resized && target == next) return
         if (resized) {
             // The gesture mapper shares this Rect. Invalidate old coordinates even
@@ -345,38 +671,82 @@ class DashForeground : android.app.Service() {
      * [button] the name of what it wants to touch, which beats its guess of where that is.
      * Every rule here comes from the phone's own reading of the screen, never from the model.
      */
-    internal suspend fun act(wanted: Action, note: String, button: String, seen: Picture?): ActResult = withContext(Dispatchers.Main) {
-        fun refuse(why: String) = ActResult(why)
+    internal suspend fun act(wanted: Action, note: String, button: String, seen: Picture?,
+                             custom: CustomScreen? = null, selected: Element? = null): ActResult = withContext(Dispatchers.Main) {
+        fun refuse(why: String, kind: Refusal = when (why) {
+            CHANGED -> Refusal.CHANGED
+            GONE -> Refusal.GONE
+            else -> Refusal.OTHER
+        }) = ActResult(why, kind)
         if (active !== this@DashForeground) return@withContext refuse("The session ended")
         if (paused) return@withContext refuse("The phone is locked. Wait for the owner to unlock it.")
         observe()
         val leaving = wanted == Action.Home || wanted == Action.Back || wanted == Action.Wait
-        if (!leaving && seen?.window != generation) return@withContext refuse(CHANGED)
+        val window = custom?.window ?: seen?.window
+        if ((!leaving || custom != null) && window != generation) return@withContext refuse(CHANGED)
         if (note.isNotEmpty()) {
             lastLabel = note
             if (taskText.isNotEmpty()) runCatching { onTaskLabel?.invoke(note) }
             controls?.announce(note)
         }
+        // Like going home, this only leaves the current screen, so it needs no reading of it first.
+        if (wanted is Action.OpenApp) {
+            AppLauncher.open(ax, wanted.name)?.let { return@withContext refuse(it, Refusal.NO_APP) }
+            if (taskText.isNotEmpty()) runCatching { onTaskAction?.invoke("press_key") }
+            return@withContext ActResult(null)
+        }
         val now = read()
         // Reading takes a moment, and the screen may have moved on.
         if (active !== this@DashForeground) return@withContext refuse("The session ended")
-        if (!leaving && seen?.window != generation) return@withContext refuse(CHANGED)
-        var action = aim(wanted, button, seen, now) ?: return@withContext refuse(GONE)
-        val before = touched(action)
+        if ((!leaving || custom != null) && window != generation) return@withContext refuse(CHANGED)
+        fun matchesCustom(reading: ScreenReader.Seen, afterApproval: Boolean = false): Boolean {
+            if (custom == null) return true
+            return generation >= 0 && (afterApproval || generation == custom.window) &&
+                customSensitivity(reading.info) == CloudGate.Sensitivity.NOT_SENSITIVE &&
+                custom.matches(customScreen(custom.window, reading))
+        }
+        fun mismatch(reading: ScreenReader.Seen) = refuse(CHANGED,
+            if (customSensitivity(reading.info) == CloudGate.Sensitivity.SENSITIVE) Refusal.PRIVATE else Refusal.CHANGED)
+        if (!matchesCustom(now)) return@withContext mismatch(now)
+        fun resolve(reading: ScreenReader.Seen): Action? {
+            if (selected == null) return aim(wanted, button, seen, reading)
+            val element = reading.elements.firstOrNull { it == selected } ?: return null
+            val (x, y) = Elements.aim(reading.elements, element, element.x, element.y)
+            if (reading.elements.any { it !== element && it.area < element.area && it.contains(x, y) }) return null
+            return Action.Click(x, y)
+        }
+        var action = resolve(now) ?: return@withContext refuse(GONE)
+        val before = touched(action, custom != null)
+        val name = before?.name
+        if (selected != null && (name == null || name != selected.label && !Elements.named(listOf(selected), name)))
+            return@withContext refuse(GONE)
+        if (custom != null && listOfNotNull(before?.label, selected?.label).any(CustomTask::sends))
+            return@withContext refuse("Sending is only available to the owner", Refusal.SEND)
+        if (custom != null && action == Action.Enter && !customEnterAllowed())
+            return@withContext refuse("Enter could send or submit something here", Refusal.SEND)
+        if (custom != null && generation != custom.window) return@withContext refuse(CHANGED)
         when (val verdict = SafetyPolicy.check(action, now.info, before?.label, note, before?.place ?: Place.BUTTON)) {
-            is SafetyPolicy.Verdict.Deny -> return@withContext refuse(verdict.reason)
+            is SafetyPolicy.Verdict.Deny -> return@withContext refuse(verdict.reason, Refusal.SAFETY)
             is SafetyPolicy.Verdict.Confirm -> {
                 val app = target?.app
-                if (!ConfirmActivity.ask(ax, verdict.reason)) return@withContext refuse("The owner said no")
+                if (!ConfirmActivity.ask(ax, verdict.reason)) return@withContext refuse("The owner said no", Refusal.OWNER_NO)
                 delay(CONFIRM_SETTLE_MS)
                 if (active !== this@DashForeground) return@withContext refuse("The session ended")
                 observe()
                 // The owner approved this button, so it must still be the one under the tap.
-                action = aim(wanted, button, seen, read()) ?: return@withContext refuse(CHANGED)
-                if (target == null || target?.app != app || touched(action) != before) return@withContext refuse(CHANGED)
+                val fresh = read()
+                if (!matchesCustom(fresh, afterApproval = true)) return@withContext mismatch(fresh)
+                action = resolve(fresh) ?: return@withContext refuse(CHANGED)
+                val confirmedWindow = generation
+                if (target == null || target?.app != app || touched(action, custom != null) != before ||
+                    (custom != null && generation != confirmedWindow)) return@withContext refuse(CHANGED)
             }
             SafetyPolicy.Verdict.Allow -> Unit
         }
+        coroutineContext.ensureActive()
+        if (active !== this@DashForeground) return@withContext refuse("The session ended")
+        // Focus may have moved while the checks above ran.
+        if (custom != null && action == Action.Enter && !customEnterAllowed()) return@withContext refuse(CHANGED)
         val touch = gesture ?: return@withContext refuse("The session ended")
         if (!ActionExecutor(ax, touch, screen).execute(action)) return@withContext refuse("The phone refused that action here")
         if (taskText.isNotEmpty()) runCatching { onTaskAction?.invoke(when (action) {
@@ -411,23 +781,37 @@ class DashForeground : android.app.Service() {
         }
     }
 
-    private suspend fun touched(action: Action): ScreenReader.Touched? {
+    /** [exact] finds the control as Android would deliver the tap, for actions that name a listed control. */
+    private suspend fun touched(action: Action, exact: Boolean): ScreenReader.Touched? {
         val (x, y) = point(action) ?: return null
-        return withContext(Dispatchers.Default) { ScreenReader.touchedAt(ax, Rect(screen), x, y) }
+        return withContext(Dispatchers.Default) {
+            if (exact) ScreenReader.controlAt(ax, Rect(screen), x, y) else ScreenReader.touchedAt(ax, Rect(screen), x, y)
+        }
     }
 
     fun end(reason: String? = null, timedOut: Boolean = false, accessDenied: Boolean = false,
-            serverReason: String? = null) {
+            serverReason: String? = null, summary: String? = null) {
         if (active !== this) return
         current.value = null
+        // Android can drop Dash Controls at any time, and only the user can bring it back.
+        val why = reason ?: if (custom != null && summary == null && DashWindows.instance == null)
+            getString(R.string.custom_session_no_controls) else null
         ax.clearBinding()
         generation = -1
         main.removeCallbacksAndMessages(null)
         gesture?.cancel()
         unregisterReceiver(locked)
         peer?.close()
+        // Android can reuse this object for the next session.
+        custom?.end()
+        custom = null
+        customShown = null
+        talk?.cancel()
+        talk = null
+        customScope?.cancel()
+        customScope = null
         val pillShown = try {
-            timedOut && reason != null && controls?.showEndPill(reason) == true
+            timedOut && why != null && controls?.showEndPill(why) == true
         } catch (e: RuntimeException) {
             Log.w("Dash", "Could not show timeout message", e)
             false
@@ -447,11 +831,11 @@ class DashForeground : android.app.Service() {
                     ax.startActivity(Intent(ax, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
             }.onFailure { Log.w("Dash", "Could not return to Dash") }
-        } else MainActivity.update(reason.orEmpty())
-        val message = reason ?: "Session ended"
-        if (reason != null && !pillShown && !accessDenied) Toast.makeText(this, reason, Toast.LENGTH_SHORT).show()
-        Log.i("Dash", "$message · $count usable frames · peak $peak in one second")
-        if (taskText.isNotEmpty()) runCatching { onTaskEnded?.invoke(taskText, reason, lastLabel) }
+        } else MainActivity.update(why ?: summary.orEmpty())
+        if (!pillShown && !accessDenied) (why ?: summary)?.let { Toast.makeText(this, it, Toast.LENGTH_SHORT).show() }
+        // Custom responses and reasons can include content, not just transport status.
+        Log.i("Dash", "Session ended · $count usable frames · peak $peak in one second")
+        if (taskText.isNotEmpty()) runCatching { onTaskEnded?.invoke(taskText, reason, summary ?: lastLabel) }
             .onFailure { Log.w("Dash", "Task-end listener failed", it) }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()

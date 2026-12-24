@@ -6,7 +6,7 @@
     <string name="switch_account">Switch account or workspace</string>
     <string name="controls_name">Dash Controls</string>
     <string name="controls_wait">Connecting to Dash Controls…</string>
-    <string name="controls_timeout">Dash Controls didn’t connect. Tap Start to try again.</string>
+    <string name="controls_timeout">Android stopped Dash Controls. Turn it off, then on, and return here.</string>
     <string name="controls_hint">Tap %1$s.\nBlocked? Return to Dash.</string>
     <string name="more_options">More options</string>
     <string name="connect_glasses">Connect Dan glasses</string>
@@ -43,6 +43,7 @@
     <string name="start_voice">Start Dash with voice</string>
     <string name="stop_session">Stop Dash</string>
     <string name="session_active">Dash is active</string>
+    <string name="session_payment">Dash stopped so you can pay. Your screen is no longer shared.</string>
     <string name="sign_in_channel">Sign-in</string>
     <string name="signing_in">Signing in to ChatGPT…</string>
     <string name="return_to_finish">Return to Dash to finish signing in. You can close this tab.</string>

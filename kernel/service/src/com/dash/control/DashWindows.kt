@@ -20,11 +20,16 @@ class DashWindows : AccessibilityService() {
     }
     override fun onServiceConnected() {
         instance = this
-        // Restore the widget if Android killed the previous process before the session could end.
-        StartWidget.refresh(this)
-        MainActivity.update()
-        // Android restarts this service after the app is killed: bring the glasses back too.
-        com.dash.glasses.GlassesService.resume(this)
+        try {
+            // Restore the widget if Android killed the previous process before the session could end.
+            StartWidget.refresh(this)
+            MainActivity.update()
+            // Android restarts this service after the app is killed: bring the glasses back too.
+            com.dash.glasses.GlassesService.resume(this)
+        } catch (e: RuntimeException) {
+            // A startup side effect must not crash this service. Android will not rebind it until toggled.
+            android.util.Log.w("Dash", "Dash Controls connected, but startup refresh failed", e)
+        }
     }
     override fun onUnbind(intent: Intent): Boolean {
         dismissEndAlert()
@@ -37,6 +42,9 @@ class DashWindows : AccessibilityService() {
     override fun onInterrupt() { DashForeground.active?.end() }
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         val active = DashForeground.active ?: return
+        // Checked from the event too: a payment screen can hide its window contents from target().
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            active.endForPayment(event.packageName?.toString())) return
         if (event.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START) active.interruptInput()
         active.observe()
     }

@@ -23,8 +23,8 @@ internal object ScreenReader {
 
     /** One reading of the screen: what the safety checks need, and what can be touched. */
     class Seen(val info: ScreenInfo, val elements: List<Element>)
-    /** The element under a tap. */
-    data class Touched(val label: String?, val place: Place)
+    /** The element under a tap. [name] is what the list of elements calls it, when that is known. */
+    data class Touched(val label: String?, val place: Place, val name: String? = null)
 
     fun locked(ax: DashWindows) =
         ax.getSystemService(KeyguardManager::class.java)!!.isKeyguardLocked ||
@@ -88,14 +88,16 @@ internal object ScreenReader {
     }
 
     private fun element(node: AccessibilityNodeInfo, screen: Rect, home: String?): Element? {
-        val label = own(node) ?: node.hintText?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_TEXT)
-            ?: descendants(node) ?: return null
+        val label = label(node) ?: return null
         val at = Rect().also(node::getBoundsInScreen)
         if (!at.intersect(screen)) return null
         fun across(px: Int) = (px - screen.left) * 1000 / screen.width()
         fun down(py: Int) = (py - screen.top) * 1000 / screen.height()
         return Element(label, across(at.left), down(at.top), across(at.right), down(at.bottom), place(node, home), state(node))
     }
+
+    private fun label(node: AccessibilityNodeInfo) =
+        own(node) ?: node.hintText?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_TEXT) ?: descendants(node)
 
     /** A settings row often holds the switch rather than being one. */
     private fun state(node: AccessibilityNodeInfo): Boolean? {
@@ -135,6 +137,38 @@ internal object ScreenReader {
             Touched(own(target) ?: descendants(target), place(target, home(ax)))
         }
     } catch (e: Exception) { null }
+
+    /**
+     * The control that a tap at ([x], [y]) in 0..1000 coordinates reaches, found as Android delivers
+     * touches: the topmost child first, looking past views there that take no touch, such as an empty
+     * layer over the whole screen. [Touched.name] follows the same rule as [Element.label]. Its
+     * [Touched.label] also has the clickable parent's text when the control itself is not clickable.
+     */
+    fun controlAt(ax: DashWindows, screen: Rect, x: Int, y: Int): Touched? = try {
+        val px = screen.left + x * screen.width() / 1000
+        val py = screen.top + y * screen.height() / 1000
+        root(ax)?.let { hit(it, px, py, 0) }?.let { path ->
+            val control = path.last()
+            val target = path.lastOrNull { it.isClickable || it.isLongClickable } ?: control
+            val name = label(control)
+            val label = listOfNotNull(name, if (target === control) null else label(target)).distinct().joinToString(" ")
+            Touched(label.ifEmpty { null }, place(target, home(ax)), name)
+        }
+    } catch (e: Exception) { null }
+
+    private fun hit(node: AccessibilityNodeInfo, px: Int, py: Int, depth: Int): List<AccessibilityNodeInfo>? {
+        if (depth < 64) {
+            val bounds = Rect()
+            val under = (node.childCount - 1 downTo 0).mapNotNull(node::getChild).filter {
+                it.getBoundsInScreen(bounds)
+                it.isVisibleToUser && bounds.contains(px, py)
+            }
+            // Children are listed in reading order, which is not always the order they are drawn in.
+            for (child in under.sortedByDescending { it.drawingOrder })
+                hit(child, px, py, depth + 1)?.let { return listOf(node) + it }
+        }
+        return if (touchable(node)) listOf(node) else null
+    }
 
     private fun secret(node: AccessibilityNodeInfo) = node.isPassword || DashEditor.sensitive(node.inputType)
 

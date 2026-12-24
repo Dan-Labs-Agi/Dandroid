@@ -52,7 +52,8 @@ internal object GeminiProtocol {
         "check the newest picture before the next one. Tap a text field before typing in it. If an action fails " +
         "twice, try another way. Never pay, transfer money, or enter a PIN, password or one-time code: ask the owner " +
         "to do that part. If a result says the screen is private, stop and ask the owner to continue by hand. " +
-        "To open an app, go home, then swipe up from y 800 to y 200 to show the app list. " +
+        "To open any app, call open_app with its name right away, from any screen. Never look for its icon first. Only if " +
+        "that fails, go home and swipe up from y 800 to y 200 to show the app list. " +
         if (voice) "The owner's speech is the task. Wait for a request before you act. Speak briefly: say what you are " +
             "about to do in a few words, and say when it is done. Call finish only when the owner says to stop."
         else "The typed message is the task. Do not ask questions. Call finish as soon as it is done or cannot be done."
@@ -63,6 +64,8 @@ internal object GeminiProtocol {
         val x = "x" to number("0 (left) to 1000 (right)")
         val y = "y" to number("0 (top) to 1000 (bottom)")
         return JSONArray()
+            .put(function("open_app", "Open an installed app directly. The fastest way to reach any app.",
+                "name" to string("The app's name, such as Spotify"), note))
             .put(function("tap", "Tap a button, or a point.", button, x, y, note))
             .put(function("double_tap", "Double-tap a button, or a point.", button, x, y, note))
             .put(function("long_press", "Touch and hold a button, or a point.", button, x, y, note))
@@ -147,6 +150,11 @@ internal object GeminiProtocol {
     /** Throws [ActionParser.Invalid] for anything off-schema; nothing is guessed. */
     fun request(name: String, args: JSONObject): Request {
         if (name == "finish") return Request.Finish(args.optBoolean("success", false), args.optString("summary").take(300))
+        if (name == "open_app") {
+            val app = args.optString("name").trim()
+            if (app.isEmpty() || app.length > 80) throw ActionParser.Invalid("Give the app's name")
+            return Request.Act(Action.OpenApp(app), args.optString("note").trim().take(120), "")
+        }
         val action = JSONObject()
         fun point(key: String, x: String, y: String) = action.put(key, JSONArray().put(args.opt(x)).put(args.opt(y)))
         when (name) {

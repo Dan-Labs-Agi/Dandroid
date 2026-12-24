@@ -34,12 +34,15 @@ import com.dash.agent.vault.Vault
 import com.dash.agent.vault.VaultActivity
 import com.dash.agent.vault.VaultUnlock
 import com.dash.agent.voice.GeminiVoice
+import com.dash.agent.voice.LocalVoice
 import com.dash.agent.voice.OpenAiVoice
 import com.dash.art.*
 import com.dash.glasses.GlassesActivity
 import com.dash.glasses.GlassesService
 import com.dash.glasses.PhoneTask
 import com.dash.glasses.VoiceSettings
+import com.dash.control.CustomConversation
+import com.dash.control.CustomTask
 import com.dash.control.DashForeground
 import com.dash.control.DashWindows
 import com.dash.control.LiveProvider
@@ -96,12 +99,16 @@ class MainActivity : ComponentActivity() {
     private val canStart get() = page == Page.HOME && !accessDenied && !signing && !live && !pendingStart
     // A reviewed request never comes from an Intent or saved state.
     private var approvedTask: PhoneTask? = null
+    private var customTask: String? = null
+    private var customMicPermission: ((Boolean) -> Unit)? = null
+    private val customSelected get() = LiveProvider.current(this) == LiveProvider.CUSTOM
     private val onlineRequest get() = if (approvedTask == null) SCREEN else GLASSES_SCREEN
     private var popup: PopupMenu? = null
     private var dialog: AlertDialog? = null
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        if (CustomEndpointSettings.seedFromBuild(this)) LiveProvider.choose(this, LiveProvider.CUSTOM)
         container = ScrollView(this).apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
@@ -128,7 +135,7 @@ class MainActivity : ComponentActivity() {
             saved != null -> saved
             !setup.getBoolean("welcomed", false) -> Page.WELCOME
             !signedIn -> Page.SIGN_IN
-            !setup.getBoolean("finished", false) -> Page.ACCESS
+            !customSelected && !setup.getBoolean("finished", false) -> Page.ACCESS
             else -> Page.HOME
         })
         if (state == null) {
@@ -147,8 +154,9 @@ class MainActivity : ComponentActivity() {
         out.putString("accessStep", accessStep.name)
         out.putBoolean("accessDenied", accessDenied)
         out.putBoolean("widgetStart", widgetStart)
-        out.putBoolean("pendingStart", pendingStart && approvedTask == null)
-        out.putLong("controlsDeadline", if (approvedTask == null) controlsWait.deadline else 0L)
+        val canRestoreStart = approvedTask == null && customTask == null
+        out.putBoolean("pendingStart", pendingStart && canRestoreStart)
+        out.putLong("controlsDeadline", if (canRestoreStart) controlsWait.deadline else 0L)
     }
 
     private fun show(next: Page, rebuild: Boolean = false) {
@@ -161,7 +169,7 @@ class MainActivity : ComponentActivity() {
                 setup.edit().putBoolean("welcomed", true).apply()
                 show(Page.SIGN_IN)
             }
-            Page.SIGN_IN -> SetupView(this, false, ::goBack, ::signIn, ::openGlasses,
+            Page.SIGN_IN -> SetupView(this, false, ::goBack, ::signIn, ::editCustomEndpoint,
                 getString(R.string.google_sign_in) to ::googleSignIn)
             Page.ACCESS -> SetupView(this, true, ::goBack, ::enableAccess, ::skip)
             Page.HOME -> HomeView(this, {
@@ -202,6 +210,7 @@ class MainActivity : ComponentActivity() {
         controlsWait.deadline = 0L
         approvedTask?.cancellation?.cancel()
         approvedTask = null
+        customTask = null
     }
 
     private fun refresh() {
@@ -253,26 +262,42 @@ class MainActivity : ComponentActivity() {
                 }
                 if (controlsWait.deadline != 0L && visible.value === this) {
                     main.removeCallbacks(reconnectTimeout)
-                    when (controlsWait.advance(SystemClock.uptimeMillis(), connected, controlsEnabled)) {
-                        ControlsWait.Result.ENABLE -> return show(Page.ACCESS)
-                        ControlsWait.Result.WAIT -> main.postAtTime(reconnectTimeout, controlsWait.deadline)
-                        ControlsWait.Result.READY -> if (approvedTask == null) requestVoicePermissions() else share()
-                        ControlsWait.Result.TIMEOUT -> {
+                    val answer = controlsWait.advance(SystemClock.uptimeMillis(), connected, controlsEnabled)
+                    when (StartStep.next(answer, customSelected, customTask != null || approvedTask != null)) {
+                        StartStep.SETUP -> return show(Page.ACCESS)
+                        StartStep.WAIT -> main.postAtTime(reconnectTimeout, controlsWait.deadline)
+                        StartStep.LISTEN -> startTalk()
+                        StartStep.RUN_TASK -> runCustomTask()
+                        StartStep.VOICE -> requestVoicePermissions()
+                        StartStep.SHARE -> share()
+                        StartStep.TIMEOUT -> {
                             clearStart()
                             message = getString(R.string.controls_timeout)
+                            // A crashed accessibility service stays dead until the user toggles it. Start cannot revive it.
+                            if (isServiceEnabled(contentResolver, controls)) openControlsToggle()
                         }
-                        ControlsWait.Result.IDLE -> Unit
+                        StartStep.NONE -> Unit
                     }
                 }
                 if (!widgetStart && !live && !pendingStart && message.isEmpty() && visible.value === this) {
                     offerWidget = offerWidget || StartWidget.takeOffer(this, setup)
                 }
-                val status = if (controlsWait.deadline != 0L) getString(R.string.controls_wait)
-                    else message
-                view.show(live, pendingStart, status, if (offerWidget) ::addWidget else null)
-                if (visible.value === this && canStart) GlassesService.current?.takeReview()?.let { review ->
+                val action: (() -> Unit)? = when {
+                    live || pendingStart -> null
+                    message.isNotEmpty() -> if (customSelected && message == typeOffer) ::promptConversation else null
+                    offerWidget -> ::addWidget
+                    else -> null
+                }
+                val status = when {
+                    controlsWait.deadline != 0L -> getString(R.string.controls_wait)
+                    action != null && message.isEmpty() -> getString(R.string.add_widget)
+                    else -> message
+                }
+                view.show(live, pendingStart, status, action, DashForeground.active?.listening == true,
+                    getString(R.string.model_menu, LiveProvider.current(this).label))
+                if (visible.value === this && canStart && dialog == null) GlassesService.current?.takeReview()?.let { review ->
                     // A spoken glasses task was already confirmed by voice: go straight to screen sharing.
-                    if (review.auto && reviewOnline() && signedIn && review.approve()) startVoice(review)
+                    if (!customSelected && review.auto && reviewOnline() && signedIn && review.approve()) startVoice(review)
                     else showTaskReview(review)
                 }
             }
@@ -392,11 +417,15 @@ class MainActivity : ComponentActivity() {
 
     private fun enableAccess() {
         if (controlsEnabled) return finishSetup()
+        openControlsToggle()
+        accessStep = AccessStep.GUIDE
+    }
+
+    private fun openControlsToggle() {
         try {
             // Stock Settings scrolls to and highlights this preference. Other Settings apps can ignore it.
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
                 .putExtra(":settings:fragment_args_key", controls.flattenToString()))
-            accessStep = AccessStep.GUIDE
             val hint = if (accessGuide == AccessGuide.ANDROID) R.string.controls_hint else R.string.galaxy_hint
             Toast.makeText(this, getString(hint, getString(R.string.controls_name)),
                 Toast.LENGTH_LONG).show()
@@ -415,8 +444,13 @@ class MainActivity : ComponentActivity() {
         setup.edit().putBoolean("finished", true).apply()
         show(Page.HOME)
         if (pendingStart) {
-            pendingStart = false
-            startVoice(approvedTask)
+            if (customSelected) {
+                controlsWait.begin(SystemClock.uptimeMillis())
+                refresh()
+            } else {
+                pendingStart = false
+                startVoice(approvedTask)
+            }
         }
     }
 
@@ -458,6 +492,10 @@ class MainActivity : ComponentActivity() {
     private fun options(anchor: View) {
         if (live || pendingStart || signing || popup != null) return
         val options = PopupMenu(this, anchor, Gravity.END, 0, R.style.InstantPopupMenu)
+        if (customSelected) options.menu.add(R.string.custom_task_type).setOnMenuItemClickListener {
+            promptConversation()
+            true
+        }
         // Still being tested, so nobody can open them from here yet.
         options.menu.add(R.string.glasses_testing).setEnabled(false).setOnMenuItemClickListener {
             openGlasses()
@@ -475,8 +513,8 @@ class MainActivity : ComponentActivity() {
             checkUpdates()
             true
         }
-        options.menu.add(R.string.cloud_brain_menu).setOnMenuItemClickListener {
-            CloudBrainSettings.dialog(this) {}
+        options.menu.add(R.string.custom_task_model).setOnMenuItemClickListener {
+            editCustomEndpoint()
             true
         }
         options.menu.add(R.string.vault_menu).setOnMenuItemClickListener {
@@ -510,9 +548,12 @@ class MainActivity : ComponentActivity() {
             runCatching { VoiceSettings(this).clear() }.onFailure {
                 Toast.makeText(this, "Couldn’t save glasses voice settings. Check phone storage.", Toast.LENGTH_LONG).show()
             }
-            val signedOut = runCatching { LiveProvider.current(this).signOut(this) }.isSuccess
-            val app = applicationContext
-            loginScope.launch { runCatching { GoogleAccount.endSession(app) } }
+            val provider = LiveProvider.current(this)
+            val signedOut = runCatching { provider.signOut(this) }.isSuccess
+            if (provider != LiveProvider.CUSTOM) {
+                val app = applicationContext
+                loginScope.launch { runCatching { GoogleAccount.endSession(app) } }
+            }
             if (!signedOut) Toast.makeText(this, R.string.openai_key_failed, Toast.LENGTH_LONG).show()
             setup.edit().remove("finished").apply()
             message = ""
@@ -522,6 +563,21 @@ class MainActivity : ComponentActivity() {
         options.setOnDismissListener { popup = null }
         popup = options
         options.show()
+    }
+
+    private fun editCustomEndpoint() {
+        if (live || pendingStart || signing || dialog != null) return
+        phoneInputs++
+        var owner: AlertDialog? = null
+        owner = CustomEndpointSettings.dialog(this, onClosed = {
+            phoneInputs--
+            if (dialog === owner) dialog = null
+        }) {
+            CustomConversation.active.clear()
+            if (CustomEndpointSettings.isConfigured(this)) chooseModel(LiveProvider.CUSTOM)
+            else if (!signedIn) show(Page.SIGN_IN) else refresh()
+        }
+        dialog = owner
     }
 
     /** Swaps the model that runs phone sessions, or goes to sign-in if it needs an account. */
@@ -535,7 +591,7 @@ class MainActivity : ComponentActivity() {
         signInError = null
         message = ""
         if (!provider.signedIn(this)) show(Page.SIGN_IN)
-        else if (page == Page.SIGN_IN) show(Page.ACCESS)
+        else if (page == Page.SIGN_IN) show(if (provider == LiveProvider.CUSTOM) Page.HOME else Page.ACCESS)
         else refresh()
     }
 
@@ -584,14 +640,82 @@ class MainActivity : ComponentActivity() {
 
     private fun startVoice(task: PhoneTask? = null) {
         if (!canStart || task?.valid == false) return
+        if (!signedIn) return show(Page.SIGN_IN)
+        beginStart(task)
+    }
+
+    private fun beginStart(task: PhoneTask?) {
         offerWidget = false
         message = ""
-        if (!signedIn) return show(Page.SIGN_IN)
         GlassesService.current?.stopTalk()
         approvedTask = task
         pendingStart = true
         controlsWait.begin(SystemClock.uptimeMillis())
         refresh()
+    }
+
+    /** Starts the voice session while Dash is visible, which Android requires for the microphone. */
+    private fun startTalk() {
+        if (!LocalVoice.onDeviceAvailable(this)) return refuseTalk(R.string.custom_task_no_speech)
+        // The answer resumes this Start in onRequestPermissionsResult.
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+            return requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), TALK_MICROPHONE)
+        clearStart()
+        startCustom(Intent(this, DashForeground::class.java).setAction(DashForeground.CUSTOM_VOICE))
+    }
+
+    private fun refuseTalk(reason: Int) {
+        clearStart()
+        message = getString(reason)
+        typeOffer = message
+        refresh()
+    }
+
+    private fun promptConversation() {
+        if (dialog != null) return
+        phoneInputs++
+        var owner: AlertDialog? = null
+        owner = CustomConversationDialog.show(this, requestMicrophone = ::requestCustomMic, onControl = { text ->
+            if (visible.value === this && canStart && customSelected && CustomTask.allowed(text)) {
+                customTask = text
+                beginStart(null)
+            }
+        }, onClosed = {
+            customMicPermission = null
+            phoneInputs--
+            if (dialog === owner) dialog = null
+        })
+        dialog = owner
+    }
+
+    private fun requestCustomMic(reply: (Boolean) -> Unit) {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            reply(true)
+        } else {
+            customMicPermission = reply
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), CUSTOM_MICROPHONE)
+        }
+    }
+
+    private fun runCustomTask() {
+        val review = approvedTask
+        val text = customTask ?: review?.approvedText
+        clearStart()
+        if (text.isNullOrBlank() || text.length > 1_000 || !CustomTask.allowed(text)) {
+            message = getString(R.string.custom_task_invalid)
+        } else if (!connected) {
+            message = getString(R.string.controls_timeout)
+        } else {
+            startCustom(Intent(this, DashForeground::class.java).setAction(DashForeground.CUSTOM_TASK).putExtra("task", text))
+        }
+    }
+
+    private fun startCustom(session: Intent) {
+        try {
+            startForegroundService(session)
+        } catch (_: RuntimeException) {
+            message = getString(R.string.custom_task_start_failed)
+        }
     }
 
     private fun requestVoicePermissions() {
@@ -613,6 +737,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onRequestPermissionsResult(code: Int, names: Array<String>, grants: IntArray) {
         super.onRequestPermissionsResult(code, names, grants)
+        if (code == CUSTOM_MICROPHONE) {
+            val reply = customMicPermission
+            customMicPermission = null
+            reply?.invoke(grants.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+            return
+        }
+        if (code == TALK_MICROPHONE) {
+            if (!pendingStart) return
+            if (grants.firstOrNull() != PackageManager.PERMISSION_GRANTED)
+                return refuseTalk(R.string.custom_task_no_microphone)
+            // Controls may have changed behind the prompt. The session starts once Dash is visible again.
+            controlsWait.begin(SystemClock.uptimeMillis())
+            return refresh()
+        }
         if (code == UPDATE_NOTIFICATIONS) {
             if (grants.firstOrNull() != PackageManager.PERMISSION_GRANTED)
                 Toast.makeText(this, R.string.update_notifications_off, Toast.LENGTH_LONG).show()
@@ -768,15 +906,16 @@ class MainActivity : ComponentActivity() {
 
     private fun showTaskReview(review: PhoneTask) {
         widgetStart = false
-        if (!reviewOnline()) return review.cancellation.cancel()
+        if (!customSelected && !reviewOnline()) return review.cancellation.cancel()
         dialog?.dismiss()
         val prompt = AlertDialog.Builder(this)
             .setTitle("Let Dash use your phone?")
-            .setMessage("Review this request before sharing your screen and allowing ${LiveProvider.current(this).label} to control your phone:\n\n${review.text}")
+            .setMessage(if (customSelected) getString(R.string.custom_task_glasses_review, review.text)
+                else "Review this request before sharing your screen and allowing ${LiveProvider.current(this).label} to control your phone:\n\n${review.text}")
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton("Continue") { source, _ ->
                 if (dialog === source && dialog?.isShowing == true && visible.value === this &&
-                    canStart && signedIn && reviewOnline() && review.approve()) startVoice(review)
+                    canStart && signedIn && (customSelected || reviewOnline()) && review.approve()) startVoice(review)
             }
             .setOnDismissListener { source ->
                 phoneInputs--
@@ -838,6 +977,8 @@ class MainActivity : ComponentActivity() {
         private const val TASK_MICROPHONE = 5
         private const val GLASSES_SCREEN = 6
         private const val UPDATE_NOTIFICATIONS = 7
+        private const val CUSTOM_MICROPHONE = 8
+        private const val TALK_MICROPHONE = 9
         private val voiceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main + CoroutineName("Voice"))
         private val visible = MutableStateFlow<MainActivity?>(null)
         private val loginScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("Sign-in"))
@@ -855,10 +996,18 @@ class MainActivity : ComponentActivity() {
         private var cancelCallback: (() -> Unit)? = null
         private var signInError: String? = null
         private var message = ""
+        /** The last [message] that offers typing. Tapping that message opens the typed dialog. */
+        private var typeOffer = ""
         private var denialPending = false
 
         /** The service's sanitized reason for the last access refusal, shown under the eligibility text. */
         private var denialReason: String? = null
+
+        /** Whether the main screen is the one the user is looking at. */
+        internal val inFront get() = visible.value != null
+
+        /** Makes [text] open the typed dialog when it is shown on the home screen and tapped. */
+        internal fun offerTyping(text: String) { typeOffer = text }
 
         internal fun dashDenied(reason: String? = null) {
             denialPending = true

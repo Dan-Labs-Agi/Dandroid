@@ -115,13 +115,7 @@ internal class SetupView(
     private val heading = context.title("")
     private val detail = context.label("").apply { accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE }
     private val action = context.pill("", tap = primary)
-    private val later = context.pill(if (access) "Skip for now" else context.getString(R.string.glasses_testing), false, skip).apply {
-        // Glasses are still being tested, so nobody can open them from here yet.
-        if (!access) {
-            isEnabled = false
-            alpha = .5f
-        }
-    }
+    private val later = context.pill(if (access) "Skip for now" else context.getString(R.string.custom_task_model), false, skip)
     private val other = alternative?.let { (label, tap) -> context.pill(label, false, tap) }
     private val center: FrameLayout
 
@@ -373,7 +367,9 @@ internal class HomeView(context: Context, start: () -> Unit, options: (View) -> 
         panel.show(signing, finishing, canResume, error, reason)
     }
 
-    fun show(live: Boolean, pending: Boolean, message: String, addWidget: (() -> Unit)? = null) {
+    /** [action] runs when [message] is tapped. While [listening], [message] is the live text. */
+    fun show(live: Boolean, pending: Boolean, message: String, action: (() -> Unit)? = null,
+             listening: Boolean = false, model: String = "") {
         access?.let {
             removeView(it)
             access = null
@@ -384,21 +380,21 @@ internal class HomeView(context: Context, start: () -> Unit, options: (View) -> 
         button.isEnabled = live || !pending
         button.isLongClickable = !live && !pending
         menu.visibility = if (live || pending) INVISIBLE else VISIBLE
-        if (addWidget != null && !live && !pending && message.isEmpty()) {
-            status.setText(R.string.add_widget)
+        // A screen reader must not speak into the open microphone: its words would run as the task.
+        status.accessibilityLiveRegion = if (listening) ACCESSIBILITY_LIVE_REGION_NONE else ACCESSIBILITY_LIVE_REGION_POLITE
+        status.text = message.ifEmpty { model }
+        status.visibility = if (status.text.isNullOrEmpty()) GONE else VISIBLE
+        if (action != null) {
             status.setTextColor(0xffc9a3f5.toInt())
             status.minimumHeight = context.dp(48)
-            status.setOnClickListener { addWidget() }
+            status.setOnClickListener { action() }
             status.isFocusable = true
-            status.visibility = VISIBLE
         } else {
             status.setOnClickListener(null)
             status.isClickable = false
             status.isFocusable = false
             status.minimumHeight = 0
             status.setTextColor(muted)
-            status.text = message
-            status.visibility = if (message.isEmpty()) GONE else VISIBLE
         }
     }
 }

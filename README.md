@@ -17,7 +17,7 @@ During a session, Dash shares your screen and microphone audio with OpenAI. Retu
 
 ### Choose a model
 
-Dash can run sessions with **ChatGPT** (**Sign in with OpenAI**) or **Gemini Live** (**Sign in**, with a Google account). Switch at any time under **••• → Model**.
+Dash can run voice sessions with **ChatGPT** (**Sign in with OpenAI**, requires Skydive access) or **Gemini Live** (**Sign in**, with a Google account). **Custom model** can chat, draft email, and run phone tasks without either account. Switch when no session is running under **••• → Model**.
 
 Google sign-in uses [Clerk](https://clerk.com/docs/android/getting-started/quickstart). Set these in the gitignored `.env`, then rebuild:
 
@@ -33,6 +33,31 @@ Only debug builds carry the two API keys. Signing in doesn’t protect them: any
 With Gemini, your voice and pictures of your screen go to Google. On the free tier, Google may use them to improve its products. Dash doesn’t send screens that look like they show a payment, password or code, and asks you before Gemini taps things like Send or Delete.
 
 To add another real-time model, implement `LiveModel` (or extend `FunctionCallingModel` for one that calls functions) and add one entry to `LiveProvider`, both in `kernel/service/src/com/dash/control/LiveModel.kt`. `DashPeer` handles screen capture, WebRTC and the microphone.
+
+### Use your own endpoint
+
+Choose **Custom model** on the sign-in screen, or under **•••**. Choose the protocol, enter your base URL and exact model ID, and enter an API key if your endpoint needs one.
+
+| Protocol | Example base URL | Requests |
+|---|---|---|
+| OpenAI Chat Completions | `https://api.openai.com/v1`, `https://openrouter.ai/api/v1`, or `https://api.deepseek.com` | `POST …/chat/completions`, Bearer API key |
+| Anthropic Messages | `https://api.anthropic.com/v1` | `POST …/messages`, `x-api-key` and `anthropic-version` |
+
+Use the provider's documented versioned base path for custom proxies. **Test model** sends a fixed pretend Settings screen and checks whether the endpoint picks the correct control. It never sends your real screen. **Save** switches to Custom model and stores the key encrypted on the phone, not in the APK. A new endpoint or protocol requires its own key. The OpenRouter preset selects `deepseek/deepseek-v4.1-flash-1214`; it needs your OpenRouter key and may incur charges.
+
+Tap **Start** once and say what to do. Dash shows your words, runs the request when you finish speaking, shows the result, then listens for the next one. Follow-ups such as “play the next one” use the app that is open and up to six recent turns. A failed or refused request does not end the session.
+
+- **To stop:** tap **Stop** in Dash, the notification or the Quick Settings tile, or swipe Dash away. The session also ends when the phone locks, a payment app opens, Dash Controls turns off, or you say nothing for 2 minutes while Dash is listening.
+- **While music or video plays:** Dash does not listen, so it can’t act on lyrics. Tap the **Paused while music plays** pill, or **Talk now** in the notification, to say one request. It listens by itself again when playback stops.
+- **While a request runs:** the microphone is closed. Approval prompts only accept a tap.
+
+Start needs **Dash Controls**, the microphone and on-device speech recognition. While you speak, Dash opens a connection to your endpoint without sending any words. Typed requests and reviewed glasses requests run once, without the microphone.
+
+To type, choose **••• → Type instead**. Ask a question with **Send**. **Dictate to edit first** only fills the editor so you can review the text. Chat shares messages and a short recent conversation with the selected endpoint, not screen text or microphone audio. Conversation stays in memory until the app stops, you clear it, or you save a model configuration. It is not a permanent address book. **Draft email** prepares an editable draft and opens your email app for review; you send it yourself.
+
+Choose **Use phone** to run typed text as a device task. The model can plan up to four steps at once; Dash checks the screen again before each one. It requires **Dash Controls** and also shares readable accessibility text with the endpoint. It shares no screenshots or microphone audio, stops at known private screens, and refuses stale controls. A text-only model cannot see unlabeled graphics. A passing synthetic model test does not guarantee a specific task will succeed.
+
+Use HTTPS on a real network. For Free DuckDuck on this Mac, use the debug APK, keep the phone connected over USB, run `adb reverse tcp:4191 tcp:4191`, then pick **DeepSeek over USB**. It uses the configured ZRO DeepSeek alias over loopback, with no key in the app. The route cannot work off USB unless you configure a reachable HTTPS endpoint. Only use authorized router lanes; if a lane runs out of quota, use a user-owned key or wait for the provider's reset.
 
 ## Dan glasses
 

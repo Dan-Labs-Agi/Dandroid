@@ -308,14 +308,15 @@ internal class DashPeer(private val owner: DashForeground, provider: LiveProvide
         model.close()
         shot.getAndSet(null)?.complete(null)
         scope.launch {
+            // Screen sharing stops first, before anything that waits on the network.
+            runCatching { capture?.stopCapture() }
+            capture?.dispose()
             mic?.setEnabled(false)
             pc?.setAudioRecording(false)
             if (goodbye != null && channel?.state() == DataChannel.State.OPEN) {
                 channel?.send(DataChannel.Buffer(ByteBuffer.wrap(goodbye.toByteArray()), false))
                 delay(GOODBYE_MS)
             }
-            runCatching { capture?.stopCapture() }
-            capture?.dispose()
             channel?.unregisterObserver()
             channel?.dispose()
             channel = null

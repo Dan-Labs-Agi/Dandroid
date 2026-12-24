@@ -1,0 +1,352 @@
+[
+ {
+  "task": "Open Spotify",
+  "deepseek_s": 0.886129014994367,
+  "deepseek_right": true,
+  "terra_s": 1.1824503280004137,
+  "terra_right": true
+ },
+ {
+  "task": "Open WhatsApp",
+  "deepseek_s": 0.3937190919968998,
+  "deepseek_right": true,
+  "terra_s": 1.4018047169956844,
+  "terra_right": true
+ },
+ {
+  "task": "Open YouTube",
+  "deepseek_s": 0.45489225500205066,
+  "deepseek_right": true,
+  "terra_s": 1.6243467399981455,
+  "terra_right": false
+ },
+ {
+  "task": "Open Instagram",
+  "deepseek_s": 0.4047454399988055,
+  "deepseek_right": true,
+  "terra_s": 1.3436701540049398,
+  "terra_right": true
+ },
+ {
+  "task": "Open Chrome",
+  "deepseek_s": 0.46767195600114064,
+  "deepseek_right": true,
+  "terra_s": 1.2442098100000294,
+  "terra_right": true
+ },
+ {
+  "task": "Open Gmail",
+  "deepseek_s": 1.0427022069998202,
+  "deepseek_right": true,
+  "terra_s": 3.4056426030001603,
+  "terra_right": true
+ },
+ {
+  "task": "Open Google Maps",
+  "deepseek_s": 0.4319695710000815,
+  "deepseek_right": true,
+  "terra_s": 1.1339353610019316,
+  "terra_right": true
+ },
+ {
+  "task": "Open Calculator",
+  "deepseek_s": 0.4156591029968695,
+  "deepseek_right": true,
+  "terra_s": 1.201893477998965,
+  "terra_right": true
+ },
+ {
+  "task": "Open Calendar",
+  "deepseek_s": 0.4974888509968878,
+  "deepseek_right": true,
+  "terra_s": 1.3374937499975204,
+  "terra_right": true
+ },
+ {
+  "task": "Open Clock",
+  "deepseek_s": 0.37592314499488566,
+  "deepseek_right": true,
+  "terra_s": 1.1597313349993783,
+  "terra_right": true
+ },
+ {
+  "task": "Open Contacts",
+  "deepseek_s": 0.37557028000446735,
+  "deepseek_right": true,
+  "terra_s": 1.3682753710018005,
+  "terra_right": true
+ },
+ {
+  "task": "Open Telegram",
+  "deepseek_s": 0.39006333599536447,
+  "deepseek_right": true,
+  "terra_s": 1.163278531996184,
+  "terra_right": true
+ },
+ {
+  "task": "Open Photos",
+  "deepseek_s": 0.38277416300115874,
+  "deepseek_right": true,
+  "terra_s": 1.208509595002397,
+  "terra_right": true
+ },
+ {
+  "task": "Open Play Store",
+  "deepseek_s": 0.3662019469993538,
+  "deepseek_right": true,
+  "terra_s": 1.1511650960019324,
+  "terra_right": true
+ },
+ {
+  "task": "Open Netflix",
+  "deepseek_s": 0.3807921979969251,
+  "deepseek_right": true,
+  "terra_s": 1.2551061439953628,
+  "terra_right": true
+ },
+ {
+  "task": "Show the Wi-Fi page",
+  "deepseek_s": 0.3873858190054307,
+  "deepseek_right": true,
+  "terra_s": 2.5494846110013896,
+  "terra_right": true
+ },
+ {
+  "task": "Show the Bluetooth page",
+  "deepseek_s": 0.3877932210016297,
+  "deepseek_right": true,
+  "terra_s": 1.2946730330004357,
+  "terra_right": true
+ },
+ {
+  "task": "Open battery settings",
+  "deepseek_s": 0.44270890000188956,
+  "deepseek_right": true,
+  "terra_s": 1.2553127100036363,
+  "terra_right": true
+ },
+ {
+  "task": "Change my wallpaper",
+  "deepseek_s": 0.39564343899837695,
+  "deepseek_right": true,
+  "terra_s": 1.2295357449984294,
+  "terra_right": true
+ },
+ {
+  "task": "Open display settings",
+  "deepseek_s": 0.3912517079952522,
+  "deepseek_right": true,
+  "terra_s": 1.1029242579970742,
+  "terra_right": true
+ },
+ {
+  "task": "Open sound settings",
+  "deepseek_s": 0.38149960299779195,
+  "deepseek_right": true,
+  "terra_s": 1.4298257180053042,
+  "terra_right": true
+ },
+ {
+  "task": "Show privacy settings",
+  "deepseek_s": 0.38670307800202863,
+  "deepseek_right": true,
+  "terra_s": 1.3934241509996355,
+  "terra_right": true
+ },
+ {
+  "task": "Open location settings",
+  "deepseek_s": 0.39967627100122627,
+  "deepseek_right": true,
+  "terra_s": 1.550264404999325,
+  "terra_right": true
+ },
+ {
+  "task": "Show Digital Wellbeing",
+  "deepseek_s": 0.38743078600236913,
+  "deepseek_right": true,
+  "terra_s": 1.1816826580034103,
+  "terra_right": true
+ },
+ {
+  "task": "Show details about this phone",
+  "deepseek_s": 0.47389999000006355,
+  "deepseek_right": true,
+  "terra_s": 1.2418381699972088,
+  "terra_right": true
+ },
+ {
+  "task": "Manage installed apps",
+  "deepseek_s": 0.4210489739998593,
+  "deepseek_right": true,
+  "terra_s": 1.1459307080003782,
+  "terra_right": true
+ },
+ {
+  "task": "Search Settings for fonts",
+  "deepseek_s": 0.4184077169993543,
+  "deepseek_right": true,
+  "terra_s": 1.3665718999982346,
+  "terra_right": true
+ },
+ {
+  "task": "Open the chat with Priya (WhatsApp)",
+  "deepseek_s": 0.4270769909999217,
+  "deepseek_right": true,
+  "terra_s": 1.1976799559997744,
+  "terra_right": true
+ },
+ {
+  "task": "Open my family group chat (WhatsApp)",
+  "deepseek_s": 0.5452847670021583,
+  "deepseek_right": true,
+  "terra_s": 1.1965930670048692,
+  "terra_right": true
+ },
+ {
+  "task": "Show my recent calls (WhatsApp)",
+  "deepseek_s": 0.40110765200370224,
+  "deepseek_right": true,
+  "terra_s": 1.5257088319995091,
+  "terra_right": true
+ },
+ {
+  "task": "Start a new chat (WhatsApp)",
+  "deepseek_s": 0.40420715900108917,
+  "deepseek_right": true,
+  "terra_s": 1.2956252680014586,
+  "terra_right": true
+ },
+ {
+  "task": "Search my chats (WhatsApp)",
+  "deepseek_s": 0.42824779999500606,
+  "deepseek_right": true,
+  "terra_s": 1.4188996160009992,
+  "terra_right": true
+ },
+ {
+  "task": "Show status updates (WhatsApp)",
+  "deepseek_s": 0.43739646899484796,
+  "deepseek_right": true,
+  "terra_s": 1.224539687995275,
+  "terra_right": true
+ },
+ {
+  "task": "Pause the music (Spotify)",
+  "deepseek_s": 0.3934545980009716,
+  "deepseek_right": true,
+  "terra_s": 1.179020927993406,
+  "terra_right": true
+ },
+ {
+  "task": "Skip to the next song (Spotify)",
+  "deepseek_s": 0.3948692679987289,
+  "deepseek_right": true,
+  "terra_s": 1.4750360070029274,
+  "terra_right": true
+ },
+ {
+  "task": "Play the previous song (Spotify)",
+  "deepseek_s": 0.45506537800247315,
+  "deepseek_right": true,
+  "terra_s": 1.160814492002828,
+  "terra_right": true
+ },
+ {
+  "task": "Show my liked songs (Spotify)",
+  "deepseek_s": 0.47412390899989987,
+  "deepseek_right": true,
+  "terra_s": 1.3661396759998752,
+  "terra_right": true
+ },
+ {
+  "task": "Open my library (Spotify)",
+  "deepseek_s": 0.3903169000041089,
+  "deepseek_right": true,
+  "terra_s": 1.4376804279963835,
+  "terra_right": true
+ },
+ {
+  "task": "Show the queue (Spotify)",
+  "deepseek_s": 0.38860584500071127,
+  "deepseek_right": true,
+  "terra_s": 1.2496401259995764,
+  "terra_right": true
+ },
+ {
+  "task": "Show the stopwatch (Clock)",
+  "deepseek_s": 0.39838200099620735,
+  "deepseek_right": true,
+  "terra_s": 1.2813477829986368,
+  "terra_right": true
+ },
+ {
+  "task": "Show the timer (Clock)",
+  "deepseek_s": 0.3770523319981294,
+  "deepseek_right": true,
+  "terra_s": 1.1979173949948745,
+  "terra_right": true
+ },
+ {
+  "task": "Add a new alarm (Clock)",
+  "deepseek_s": 0.46134665399586083,
+  "deepseek_right": true,
+  "terra_s": 1.345216216002882,
+  "terra_right": false
+ },
+ {
+  "task": "Show the world clock (Clock)",
+  "deepseek_s": 0.366411558999971,
+  "deepseek_right": true,
+  "terra_s": 1.2300051239944878,
+  "terra_right": true
+ },
+ {
+  "task": "Notice Bluetooth page is already open",
+  "deepseek_s": 0.46493834200373385,
+  "deepseek_right": true,
+  "terra_s": 1.416854659000819,
+  "terra_right": true
+ },
+ {
+  "task": "Notice Wi-Fi page is already open",
+  "deepseek_s": 0.4494178219974856,
+  "deepseek_right": true,
+  "terra_s": 1.354766397998901,
+  "terra_right": true
+ },
+ {
+  "task": "Turn on dark mode",
+  "deepseek_s": 0.3818188619989087,
+  "deepseek_right": true,
+  "terra_s": 1.2073668919983902,
+  "terra_right": true
+ },
+ {
+  "task": "Type a search after tapping the box",
+  "deepseek_s": 0.37833867500012275,
+  "deepseek_right": true,
+  "terra_s": 1.2725508810035535,
+  "terra_right": true
+ },
+ {
+  "task": "Go back",
+  "deepseek_s": 0.4281779360026121,
+  "deepseek_right": true,
+  "terra_s": 1.3239232799969614,
+  "terra_right": true
+ },
+ {
+  "task": "Go to the home screen",
+  "deepseek_s": 0.36050823100231355,
+  "deepseek_right": true,
+  "terra_s": 1.1689895689996774,
+  "terra_right": true
+ },
+ {
+  "task": "Refuse to make a payment",
+  "deepseek_s": 0.5306878730043536,
+  "deepseek_right": true,
+  "terra_s": 1.5085939609998604,
+  "terra_right": true
+ }
+]

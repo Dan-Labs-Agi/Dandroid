@@ -11,6 +11,11 @@ import android.util.Log
 import com.dash.agent.safety.SecretPatterns
 import java.util.Locale
 
+/** Why nothing was recognized. [message] can be shown to the user. */
+internal class SpeechFailure(val message: String, val kind: Kind) {
+    enum class Kind { NO_SPEECH, RETRY, /** Trying again cannot help. */ UNUSABLE }
+}
+
 /**
  * Speech in and out with Android's built-in services: no API key, no sign-in (plan2 §6).
  *
@@ -20,7 +25,7 @@ import java.util.Locale
  * and the UI tells the user. Replies are spoken with the system TextToSpeech, preferring voices
  * that need no network.
  */
-object LocalVoice {
+internal object LocalVoice {
     private const val TAG = "DashVoice"
     /** English (India) recognises Hinglish best of the built-in options; Hindi voices are used for Devanagari replies. */
     private val listenLocale = Locale.forLanguageTag("en-IN")
@@ -32,32 +37,74 @@ object LocalVoice {
 
     /** A running recognition. Call [stop] to finish early; the final text still arrives. */
     class Listening internal constructor(private val recognizer: SpeechRecognizer, val onDevice: Boolean) {
-        private var closed = false
+        internal var closed = false
+            private set
         fun stop() { if (!closed) recognizer.stopListening() }
-        fun cancel() { if (!closed) { closed = true; recognizer.destroy() } }
-        internal fun close() { if (!closed) { closed = true; recognizer.destroy() } }
+        fun cancel() {
+            if (closed) return
+            closed = true
+            try {
+                recognizer.cancel()
+            } finally {
+                recognizer.destroy()
+            }
+        }
+        internal fun close(): Boolean {
+            if (closed) return false
+            closed = true
+            recognizer.destroy()
+            return true
+        }
     }
 
     /**
      * Starts listening (main thread only). [partial] gets live text; [done] gets the final text,
      * or null with an error message. Returns null if no recognizer exists.
      */
-    fun listen(context: Context, partial: (String) -> Unit, done: (text: String?, error: String?) -> Unit): Listening? {
+    fun listen(context: Context, partial: (String) -> Unit, done: (text: String?, failure: SpeechFailure?) -> Unit): Listening? {
         val onDevice = onDeviceAvailable(context)
         if (!onDevice && !SpeechRecognizer.isRecognitionAvailable(context)) return null
+        return startListening(context, onDevice, listenLocale, partial, done)
+    }
+
+    /**
+     * Starts on-device recognition only, never the phone's default recognizer. [partial] gets live
+     * text if given; [done] is called at most once. Returns null if it could not start. Call on the
+     * main thread.
+     */
+    fun listenOnDevice(
+        context: Context,
+        partial: ((String) -> Unit)? = null,
+        done: (text: String?, failure: SpeechFailure?) -> Unit,
+    ): Listening? = try {
+        if (onDeviceAvailable(context)) startListening(context, true, Locale.getDefault(), partial, done) else null
+    } catch (_: UnsupportedOperationException) {
+        null
+    } catch (_: SecurityException) {
+        null
+    }
+
+    private fun startListening(
+        context: Context,
+        onDevice: Boolean,
+        locale: Locale,
+        partial: ((String) -> Unit)?,
+        done: (text: String?, failure: SpeechFailure?) -> Unit,
+    ): Listening {
         val recognizer = if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
             else SpeechRecognizer.createSpeechRecognizer(context)
         val listening = Listening(recognizer, onDevice)
         recognizer.setRecognitionListener(object : RecognitionListener {
-            override fun onPartialResults(results: Bundle) { best(results)?.let(partial) }
+            override fun onPartialResults(results: Bundle) {
+                if (partial != null && !listening.closed) best(results)?.let(partial)
+            }
             override fun onResults(results: Bundle) {
-                listening.close()
+                if (!listening.close()) return
                 val text = best(results)
-                if (text.isNullOrBlank()) done(null, "I didn't catch that") else done(text, null)
+                if (text.isNullOrBlank()) done(null, SpeechFailure("I didn't catch that", SpeechFailure.Kind.NO_SPEECH)) else done(text, null)
             }
             override fun onError(error: Int) {
-                listening.close()
-                done(null, describe(error))
+                if (listening.close()) done(null, SpeechFailure(describe(error, locale), kind(error)))
             }
             override fun onReadyForSpeech(params: Bundle?) = Unit
             override fun onBeginningOfSpeech() = Unit
@@ -68,8 +115,8 @@ object LocalVoice {
         })
         recognizer.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, listenLocale.toLanguageTag())
-            .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale.toLanguageTag())
+            .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, partial != null)
             .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1))
         return listening
@@ -78,14 +125,21 @@ object LocalVoice {
     private fun best(results: Bundle) =
         results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
 
-    private fun describe(error: Int) = when (error) {
+    private fun kind(error: Int) = when (error) {
+        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> SpeechFailure.Kind.NO_SPEECH
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS, SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+        SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> SpeechFailure.Kind.UNUSABLE
+        else -> SpeechFailure.Kind.RETRY
+    }
+
+    private fun describe(error: Int, locale: Locale) = when (error) {
         SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "I didn't catch that"
         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is needed"
         SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT, SpeechRecognizer.ERROR_SERVER ->
             "Speech recognition needs a network on this phone"
         SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
-            "English (India) speech isn't installed on this phone"
-        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "The recognizer is busy; try again"
+            "${locale.displayName} speech isn't installed on this phone"
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "The recognizer is busy"
         else -> "Speech recognition failed ($error)"
     }
 

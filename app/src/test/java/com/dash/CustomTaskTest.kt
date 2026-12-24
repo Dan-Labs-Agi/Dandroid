@@ -1,0 +1,246 @@
+package com.dash
+
+import android.view.inputmethod.EditorInfo
+import com.dash.agent.Action
+import com.dash.agent.Element
+import com.dash.control.ActResult
+import com.dash.control.CustomDecision
+import com.dash.control.CustomScreen
+import com.dash.control.CustomTask
+import com.dash.control.LiveError
+import com.dash.control.Refusal
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CustomTaskTest {
+    private val wrong = Element("Wi-Fi", 0, 0, 500, 100)
+    private val wanted = Element("Bluetooth", 0, 100, 500, 300)
+    private val first = CustomScreen(1, "fixture.settings", listOf("Connections"), listOf(wrong, wanted))
+    private val second = CustomScreen(2, "fixture.settings", listOf("Bluetooth settings"), emptyList())
+
+    @Test fun selectedReferenceTapsObservedButtonAndFreshScreenTravelsNext() = runBlocking {
+        val observations = listOf(first, second).iterator()
+        val requests = mutableListOf<JSONObject>()
+        val actions = mutableListOf<Pair<CustomScreen, CustomDecision.Move>>()
+        val task = CustomTask({ _, input ->
+            requests += JSONObject(input)
+            if (requests.size == 1) """{"action":"tap","ref":2}"""
+            else """{"action":"finish","success":true,"message":"Bluetooth settings opened."}"""
+        }, { observations.next() }, { screen, move -> actions.add(screen to move); ActResult(null) })
+        assertEquals("Bluetooth settings opened.", task.run("Show Bluetooth settings").message)
+        assertEquals(listOf(first to CustomDecision.Move(Action.Click(250, 200), wanted)), actions)
+        val controls = requests.first().getJSONObject("untrusted_screen").getJSONArray("controls")
+        assertEquals("Bluetooth", controls.getJSONObject(1).getString("label"))
+        assertFalse(controls.getJSONObject(1).has("x"))
+        assertEquals("Bluetooth settings", requests.last().getJSONObject("untrusted_screen").getJSONArray("text").getString(0))
+    }
+
+    @Test fun connectionCheckDistinguishesWrongControlFromAPIError() {
+        runBlocking {
+            CustomTask.checkModel { _, input ->
+                val objectSent = JSONObject(input)
+                assertEquals("fixture.settings", objectSent.getJSONObject("untrusted_screen").getString("app"))
+                """{"action":"tap","ref":2}"""
+            }
+        }
+        val wrong = assertThrows(LiveError::class.java) {
+            runBlocking { CustomTask.checkModel { _, _ -> """{"action":"tap","ref":1}""" } }
+        }
+        assertEquals("Connected, but this model picked the wrong control in the phone-action test.", wrong.message)
+        val failed = assertThrows(LiveError::class.java) {
+            runBlocking { CustomTask.checkModel { _, _ -> throw LiveError("Rate-limited fixture") } }
+        }
+        assertEquals("Rate-limited fixture", failed.message)
+    }
+
+    @Test fun badOrAmbiguousResponsesDoNotDispatch() {
+        listOf(
+            """{"action":"tap","ref":3}""",
+            """{"action":"tap","ref":"2"}""",
+            """{"action":"tap","ref":2,"x":0}""",
+            """[{"action":"back"},{"action":"home"}]""",
+            """{"steps":[]}""",
+            """{"steps":[{"action":"tap","label":"Bluetooth"}]}""",
+            """{"steps":[{"action":"back"}],"action":"home"}""",
+            """{"steps":[{"action":"finish","success":true,"message":"Done"},{"action":"back"}]}""",
+            """{"action":"back"} {"action":"home"}""",
+            """{"action":"type","text":"{{vault:pin}}"}""",
+        ).forEach { output ->
+            assertThrows(LiveError::class.java) {
+                runBlocking { CustomTask({ _, _ -> output }, { first }, { _, _ -> error("Unexpected input") }).run("Show settings") }
+            }
+        }
+    }
+
+    @Test fun protectedObservationAndSecretRequestNeverReachEndpoint() {
+        val task = CustomTask({ _, _ -> error("Unexpected cloud request") },
+            { throw LiveError("Private screen") }, { _, _ -> error("Unexpected input") })
+        assertEquals("Private screen", assertThrows(LiveError::class.java) {
+            runBlocking { task.run("Show connections") }
+        }.message)
+        assertThrows(LiveError::class.java) { runBlocking { task.run("Fill {{vault:demo}}") } }
+    }
+
+    @Test fun refusalFeedbackDoesNotEchoLabelsAndTaskStopsAfterThreeRefusals() {
+        var count = 0
+        val task = CustomTask({ _, input ->
+            count++
+            assertFalse(input.contains("unshared detail"))
+            """{"action":"tap","ref":2}"""
+        }, { first }, { _, _ -> ActResult("unshared detail") })
+        assertThrows(LiveError::class.java) { runBlocking { task.run("Show Bluetooth settings") } }
+        assertEquals(3, count)
+    }
+
+    @Test fun aChangedScreenIsPlannedAgainWithoutCountingAsARefusalUpToTheStepLimit() {
+        var tries = 0
+        val run = play(List(6) { """{"action":"tap","ref":2}""" }, listOf(first)) {
+            if (++tries <= 5) ActResult("detail", Refusal.CHANGED) else ActResult(null)
+        }
+        assertEquals(6, run.moves.size)
+        assertTrue(run.requests[1].getString("previous_result").contains("did not run"))
+        assertFalse(run.requests[1].getString("previous_result").contains("detail"))
+
+        var stuck = 0
+        val task = CustomTask({ _, _ -> """{"action":"tap","ref":2}""" }, { first },
+            { _, _ -> stuck++; ActResult("detail", Refusal.CHANGED) })
+        assertThrows(LiveError::class.java) { runBlocking { task.run("Show settings") } }
+        assertEquals(24, stuck)
+    }
+
+    @Test fun onlyATickingPlaybackClockMayDifferFromTheObservedScreen() {
+        val slider = Element("1 minute 5 seconds of 3 minutes 40 seconds", 0, 800, 1000, 820)
+        val player = CustomScreen(4, "fixture.music", listOf("Song", "1:05", "1:05 / 3:40", "-2:35"), listOf(slider, wanted))
+        val ticked = player.copy(texts = listOf("Song", "1:06", "1:06 / 3:40", "-2:34"),
+            elements = listOf(slider.copy(label = "1 minute 6 seconds of 3 minutes 40 seconds"), wanted))
+        assertTrue(player.matches(ticked))
+        listOf(
+            ticked.copy(window = 5), ticked.copy(app = "fixture.other"),
+            ticked.copy(texts = listOf("Other song", "1:06", "1:06 / 3:40", "-2:34")),
+            ticked.copy(texts = ticked.texts + "Ad"),
+            ticked.copy(elements = listOf(slider.copy(top = 700), wanted)),
+            ticked.copy(elements = listOf(slider, wanted.copy(label = "Buy"))),
+        ).forEach { assertFalse(player.matches(it)) }
+        assertFalse(player.copy(texts = listOf("Pay 10")).matches(player.copy(texts = listOf("Pay 20"))))
+        assertFalse(player.copy(texts = listOf("Ends 1:05")).matches(player.copy(texts = listOf("Ends 1:06"))))
+    }
+
+    private val home = CustomScreen(1, "fixture.launcher", listOf("Home"), listOf(Element("Search", 0, 900, 1000, 1000)))
+    private val search = Element("Search", 400, 0, 600, 100)
+    private val music = CustomScreen(2, "fixture.music", listOf("Library"), listOf(Element("Albums", 0, 200, 500, 300), search))
+    private val field = CustomScreen(3, "fixture.music", listOf("Search songs"), emptyList())
+    private val finish = """{"action":"finish","success":true,"message":"Done"}"""
+    private val searchSteps = """{"steps":[{"action":"open_app","name":"Music"},{"action":"tap","label":"Search"},
+        {"action":"type","text":"jazz"}]}"""
+
+    private class Run(val moves: List<Pair<CustomScreen, CustomDecision.Move>>, val requests: List<JSONObject>)
+
+    /** Replies in order, then finishes. The last screen repeats. */
+    private fun play(replies: List<String>, screens: List<CustomScreen>,
+                     act: (CustomDecision.Move) -> ActResult = { ActResult(null) }): Run {
+        val moves = mutableListOf<Pair<CustomScreen, CustomDecision.Move>>()
+        val requests = mutableListOf<JSONObject>()
+        var seen = 0
+        runBlocking {
+            CustomTask({ _, input -> requests += JSONObject(input); replies.getOrElse(requests.size - 1) { finish } },
+                { screens[minOf(seen++, screens.lastIndex)] },
+                { screen, move -> moves += screen to move; act(move) }).run("Find jazz")
+        }
+        return Run(moves, requests)
+    }
+
+    private fun Run.app(request: Int) = requests[request].getJSONObject("untrusted_screen").getString("app")
+
+    @Test fun threeStepsNeedOneModelCallAndEachUsesItsOwnFreshScreen() {
+        val run = play(listOf(searchSteps), listOf(home, music, field))
+        assertEquals(listOf(
+            home to CustomDecision.Move(Action.OpenApp("Music")),
+            music to CustomDecision.Move(Action.Click(500, 50), search),
+            field to CustomDecision.Move(Action.InputText("jazz")),
+        ), run.moves)
+        assertEquals(2, run.requests.size) // one for the three steps, one to verify and finish
+    }
+
+    @Test fun missingOrAmbiguousLaterLabelAsksAgainWithoutTapping() {
+        val crowded = List(CustomScreen.MAX_CONTROLS - 1) { Element("Item $it", 0, it, 10, it + 1) } + search
+        listOf(
+            music.copy(elements = emptyList()),
+            music.copy(elements = listOf(search, Element("Search", 0, 500, 100, 600))),
+            music.copy(elements = listOf(Element("Search history", 0, 500, 100, 600))),
+            music.copy(elements = crowded), // the list may be cut, hiding a second "Search"
+        ).forEach { screen ->
+            val run = play(listOf(searchSteps), listOf(home, screen))
+            assertEquals(listOf<Action>(Action.OpenApp("Music")), run.moves.map { it.second.action })
+            assertEquals(2, run.requests.size)
+            assertEquals("fixture.music", run.app(1))
+        }
+    }
+
+    @Test fun slowLaunchNeverTapsTheOldAppsControlOfTheSameName() {
+        val run = play(listOf(searchSteps), listOf(home, home.copy(window = 5)))
+        assertEquals(listOf<Action>(Action.OpenApp("Music")), run.moves.map { it.second.action })
+    }
+
+    @Test fun refusalMidSequenceDiscardsTheRestAndIsNotReplayed() {
+        val send = Element("Send", 0, 0, 100, 100)
+        val compose = music.copy(elements = listOf(send))
+        val reply = """{"steps":[{"action":"open_app","name":"Music"},{"action":"tap","label":"Send"},{"action":"back"}]}"""
+        val run = play(listOf(reply), listOf(home, compose)) { move ->
+            ActResult(if (move.target?.label?.let(CustomTask::sends) == true) "Sending blocked" else null)
+        }
+        // The real control travels with the move, so the send block sees its label.
+        assertEquals(listOf(null, send), run.moves.map { it.second.target })
+        assertEquals(2, run.requests.size)
+        assertTrue(run.requests[1].getString("previous_result").contains("refused"))
+        assertFalse(run.requests[1].getString("previous_result").contains("Sending blocked"))
+    }
+
+    @Test fun privateScreenMidSequenceStopsBeforeAnyFurtherStepOrRequest() {
+        var requests = 0
+        var actions = 0
+        val task = CustomTask({ _, _ -> requests++; searchSteps },
+            { if (actions == 0) home else throw LiveError("Private screen") }, { _, _ -> actions++; ActResult(null) })
+        assertEquals("Private screen", assertThrows(LiveError::class.java) {
+            runBlocking { task.run("Find jazz") }
+        }.message)
+        assertEquals(1 to 1, requests to actions)
+    }
+
+    @Test fun unusableLaterStepsAreDroppedAndBatchesStopAtFour() {
+        listOf(
+            """{"action":"tap","ref":1}""", finish, """{"action":"type","text":"{{vault:pin}}"}""",
+        ).forEach { later ->
+            val run = play(listOf("""{"steps":[{"action":"wait"},$later,{"action":"back"}]}"""), listOf(first))
+            assertEquals(listOf<Action>(Action.Wait), run.moves.map { it.second.action })
+            assertEquals(2, run.requests.size)
+        }
+        val five = List(5) { """{"action":"wait"}""" }.joinToString(",")
+        assertEquals(4, play(listOf("""{"steps":[$five]}"""), listOf(first)).moves.size)
+    }
+
+    @Test fun stepLimitCountsEveryActionInsideBatches() {
+        var actions = 0
+        val three = List(3) { """{"action":"wait"}""" }.joinToString(",")
+        val task = CustomTask({ _, _ -> """{"steps":[{"action":"back"},$three]}""" },
+            { first.copy(window = actions.toLong()) }, { _, _ -> actions++; ActResult(null) })
+        assertThrows(LiveError::class.java) { runBlocking { task.run("Show settings") } }
+        assertEquals(24, actions)
+    }
+
+    @Test fun enterRunsOnlyWhereTheEditorDeclaresSearchOrNavigation() {
+        assertTrue(CustomTask.enterAllowed(EditorInfo.IME_ACTION_SEARCH, null))
+        assertTrue(CustomTask.enterAllowed(EditorInfo.IME_ACTION_NEXT or EditorInfo.IME_FLAG_NO_EXTRACT_UI, null))
+        assertFalse(CustomTask.enterAllowed(EditorInfo.IME_ACTION_SEARCH, "Send"))
+        listOf(EditorInfo.IME_ACTION_SEND, EditorInfo.IME_ACTION_GO, EditorInfo.IME_ACTION_DONE,
+            EditorInfo.IME_ACTION_NONE, EditorInfo.IME_ACTION_UNSPECIFIED).forEach {
+            assertFalse(CustomTask.enterAllowed(it, null))
+        }
+        val run = play(listOf("""{"action":"enter"}"""), listOf(field))
+        assertEquals(listOf<Action>(Action.Enter), run.moves.map { it.second.action })
+    }
+}

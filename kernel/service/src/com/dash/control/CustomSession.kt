@@ -1,0 +1,163 @@
+package com.dash.control
+
+import com.dash.agent.voice.SpeechFailure
+
+/**
+ * What a custom-model session does next. A voice session ([loop]) listens, runs one request and listens
+ * again until it is ended; a typed or glasses task runs once and never listens. This class only decides:
+ * [DashForeground] carries out each [Step]. Times are milliseconds from one clock. Main thread only.
+ */
+internal class CustomSession(val loop: Boolean) {
+    /** LISTENING includes the short gaps before the recognizer is opened again. */
+    enum class State { STARTING, LISTENING, PAUSED, WORKING, ENDED }
+    enum class Why { DONE, SILENCE, RECOGNIZER, NO_RECOGNIZER }
+
+    sealed interface Step {
+        data object None : Step
+        /** Open the microphone. Its callbacks must carry [turn], so late ones are told apart. */
+        data class Listen(val turn: Int) : Step
+        /** Close the microphone and wait for the music to stop or for [tap]. */
+        data object Pause : Step
+        data class Run(val text: String) : Step
+        data class Stop(val why: Why) : Step
+    }
+
+    var state = State.STARTING
+        private set
+    private var turn = 0
+    private var open = false
+    private var openedAt = 0L
+    private var retryAt = 0L
+    private var failures = 0
+    /** The last sign of speech, or when listening last became possible again. */
+    private var quietSince = 0L
+    /** The owner asked for this listen, so music does not stop it. */
+    private var tapped = false
+    private var music = false
+    private var musicSince: Long? = null
+
+    /** The owner tapped Start. */
+    fun startVoice(now: Long): Step {
+        if (state != State.STARTING) return Step.None
+        tapped = true
+        return listen(now)
+    }
+
+    fun startTask(text: String): Step {
+        if (state != State.STARTING) return Step.None
+        state = State.WORKING
+        return Step.Run(text)
+    }
+
+    /** Call often. [playing] is whether any app is playing media right now. */
+    fun tick(now: Long, playing: Boolean): Step {
+        followMusic(now, playing)
+        return when (state) {
+            State.PAUSED -> if (music) Step.None else listen(now)
+            State.LISTENING -> when {
+                music && !tapped -> pause()
+                now - quietSince >= SILENCE_MS -> stop(Why.SILENCE)
+                !open && now >= retryAt -> openMicrophone(now)
+                else -> Step.None
+            }
+            else -> Step.None
+        }
+    }
+
+    /** The owner tapped the paused session: listen once, even over music. */
+    fun tap(now: Long): Step {
+        if (state != State.PAUSED) return Step.None
+        tapped = true
+        return listen(now)
+    }
+
+    fun partial(turn: Int, now: Long) {
+        if (current(turn)) quietSince = now
+    }
+
+    fun heard(turn: Int, text: String): Step {
+        if (!current(turn)) return Step.None
+        open = false
+        failures = 0
+        state = State.WORKING
+        return Step.Run(text)
+    }
+
+    fun missed(turn: Int, kind: SpeechFailure.Kind, now: Long): Step {
+        if (!current(turn)) return Step.None
+        open = false
+        if (kind == SpeechFailure.Kind.UNUSABLE) return stop(Why.NO_RECOGNIZER)
+        // A recognizer that hears "nothing" at once is broken, and restarting it at once would spin.
+        if (kind == SpeechFailure.Kind.NO_SPEECH && now - openedAt >= MIN_LISTEN_MS) {
+            failures = 0
+            if (music) return pause()
+            tapped = false
+            retryAt = now
+            return Step.None
+        }
+        if (++failures == MAX_FAILURES) return stop(Why.RECOGNIZER)
+        retryAt = now + (BACKOFF_MS shl (failures - 1))
+        return Step.None
+    }
+
+    /** The running request is over, however it went. [fatal] means no later request could work either. */
+    fun finished(now: Long, fatal: Boolean = false): Step {
+        if (state != State.WORKING) return Step.None
+        if (!loop || fatal) return stop(Why.DONE)
+        tapped = false
+        return if (music) pause() else listen(now)
+    }
+
+    /** True only the first time. Nothing listens or runs afterwards. */
+    fun end(): Boolean {
+        if (state == State.ENDED) return false
+        stop(Why.DONE)
+        return true
+    }
+
+    private fun current(turn: Int) = state == State.LISTENING && open && turn == this.turn
+
+    private fun listen(now: Long): Step {
+        state = State.LISTENING
+        quietSince = now
+        failures = 0
+        return openMicrophone(now)
+    }
+
+    private fun openMicrophone(now: Long): Step {
+        open = true
+        openedAt = now
+        return Step.Listen(++turn)
+    }
+
+    private fun pause(): Step {
+        open = false
+        tapped = false
+        state = State.PAUSED
+        return Step.Pause
+    }
+
+    private fun stop(why: Why): Step {
+        open = false
+        state = State.ENDED
+        return Step.Stop(why)
+    }
+
+    /** A recognizer's own beep is not music, and the gap between two songs is not silence. */
+    private fun followMusic(now: Long, playing: Boolean) {
+        if (playing == music) { musicSince = null; return }
+        val since = musicSince ?: now.also { musicSince = it }
+        if (now - since < if (playing) MUSIC_ON_MS else MUSIC_OFF_MS) return
+        music = playing
+        musicSince = null
+    }
+
+    companion object {
+        const val SILENCE_MS = 120_000L
+        const val MAX_FAILURES = 5
+        private const val BACKOFF_MS = 500L
+        private const val MIN_LISTEN_MS = 1_000L
+        private const val MUSIC_ON_MS = 1_000L
+        private const val MUSIC_OFF_MS = 2_000L
+    }
+}

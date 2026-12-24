@@ -3,6 +3,7 @@ package com.dash.control
 import android.content.Context
 import com.dash.BuildConfig
 import com.dash.ChatLogin
+import com.dash.CustomEndpointSettings
 import com.dash.GoogleAccount
 import com.dash.agent.Action
 import com.dash.agent.Element
@@ -79,10 +80,13 @@ internal sealed interface Look {
 /** [elements] are the buttons on it. [window] is the state of the phone it shows. */
 internal class Picture(val jpeg: ByteArray, val window: Long, val elements: List<Element> = emptyList())
 
-/** [problem] is null when the action ran. Otherwise it tells the model why not. */
-internal data class ActResult(val problem: String?)
+/** Why an action was refused, without anything from the screen, so it can be logged. */
+internal enum class Refusal { CHANGED, GONE, PRIVATE, SEND, SAFETY, OWNER_NO, NO_APP, OTHER }
 
-/** A failure whose message is safe to show the user. */
+/** [problem] is null when the action ran. Otherwise it tells the model why not. */
+internal data class ActResult(val problem: String?, val refusal: Refusal? = if (problem == null) null else Refusal.OTHER)
+
+/** A failure whose message is safe to show the user. [denied]: access was refused, so trying again cannot help. */
 internal class LiveError(message: String, val denied: Boolean = false) : Exception(message)
 
 /** The models a user can choose. The choice also decides what counts as signed in. */
@@ -108,9 +112,18 @@ enum class LiveProvider(val label: String, val company: String) {
         override fun signedIn(context: Context) = hasKey(context) && GoogleAccount.signedIn(context)
         override fun signOut(context: Context) = GoogleAccount.signOut(context)
         internal override fun open(host: LiveHost): LiveModel = OpenRouterLive(host, BuildConfig.OPENROUTER_API_KEY)
+    },
+    CUSTOM("Custom model", "the configured endpoint") {
+        override fun hasKey(context: Context) = CustomEndpointSettings.isConfigured(context)
+        override fun signedIn(context: Context) = hasKey(context)
+        override fun signOut(context: Context) {
+            CustomEndpointSettings.clear(context)
+            CustomConversation.active.clear()
+        }
+        internal override fun open(host: LiveHost): LiveModel = error("Custom tasks do not use a live connection")
     };
 
-    /** Whether there is an API key to run it with. ChatGPT uses the account instead. */
+    /** Whether the provider has its required endpoint or key. ChatGPT uses the account instead. */
     open fun hasKey(context: Context) = true
 
     abstract fun signedIn(context: Context): Boolean

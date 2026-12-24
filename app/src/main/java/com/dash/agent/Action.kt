@@ -10,6 +10,8 @@ sealed interface Action {
     data class Scroll(val direction: Direction) : Action
     data object Back : Action
     data object Home : Action
+    /** Opens an installed app by name. Only online models use this. */
+    data class OpenApp(val name: String) : Action
     data object Enter : Action
     data object Wait : Action
     /** Ends the task with a reply to the user. Not executed on the device. */

@@ -12,8 +12,8 @@ internal class ControlsWait(var deadline: Long = 0L) {
         val result = when {
             deadline == 0L -> Result.IDLE
             !enabled -> Result.ENABLE
-            now >= deadline -> Result.TIMEOUT
             connected -> Result.READY
+            now >= deadline -> Result.TIMEOUT
             else -> Result.WAIT
         }
         if (result != Result.WAIT) deadline = 0L

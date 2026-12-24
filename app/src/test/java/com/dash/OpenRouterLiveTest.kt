@@ -14,7 +14,7 @@ class OpenRouterLiveTest {
         assertEquals("realtime", session.getString("type"))
         assertEquals("audio", session.getJSONArray("output_modalities").getString(0))
         assertEquals(24_000, session.getJSONObject("audio").getJSONObject("input").getJSONObject("format").getInt("rate"))
-        assertEquals(11, session.getJSONArray("tools").length())
+        assertEquals(12, session.getJSONArray("tools").length())
         assertEquals("auto", session.getString("tool_choice"))
     }
 

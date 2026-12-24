@@ -105,6 +105,7 @@ android {
             buildConfigField("String", "GEMINI_API_KEY", "\"${envKey("GEMINI_API_KEY")}\"")
             buildConfigField("String", "OPENROUTER_API_KEY", "\"${envKey("OPENROUTER_API_KEY")}\"")
             buildConfigField("String", "FISHAUDIO_API_KEY", "\"${envKey("FISHAUDIO_API_KEY")}\"")
+            buildConfigField("String", "FIREWORKS_API_KEY", "\"${envKey("FIREWORKS_API_KEY")}\"")
         }
         release {
             // The production Clerk instance, clerk.danlab.dev. Publishable keys are public: they only
@@ -113,6 +114,7 @@ android {
             buildConfigField("String", "GEMINI_API_KEY", "\"\"")
             buildConfigField("String", "OPENROUTER_API_KEY", "\"\"")
             buildConfigField("String", "FISHAUDIO_API_KEY", "\"\"")
+            buildConfigField("String", "FIREWORKS_API_KEY", "\"\"")
         }
     }
     buildFeatures { buildConfig = true }

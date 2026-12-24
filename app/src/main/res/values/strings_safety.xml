@@ -37,14 +37,6 @@
     <string name="voice_unavailable">This phone has no speech recognizer.</string>
     <string name="voice_online_notice">This phone has no on-device speech recognizer, so your voice goes to its online one (usually Google). Don\'t say a PIN or password.</string>
     <string name="openai_key_menu">OpenAI API key</string>
-    <string name="cloud_brain_menu">Cloud brain</string>
-    <string name="cloud_brain_explain">The cloud brain answers with a free model over an OpenAI-compatible endpoint. The base URL is empty on purpose: nothing is assumed, because a phone cannot reach a router that listens on a computer&#8217;s loopback. Enter the address the phone can actually reach.</string>
-    <string name="cloud_brain_base_hint">Base URL, for example %1$s</string>
-    <string name="cloud_brain_model_hint">Model (default auto)</string>
-    <string name="cloud_brain_key_hint">API key, blank when the endpoint needs none</string>
-    <string name="cloud_brain_saved">Cloud brain saved</string>
-    <string name="cloud_brain_cleared">Cloud brain cleared. Nothing will be assumed until you set it.</string>
-    <string name="cloud_brain_not_set">Cloud brain: not set</string>
     <string name="model_menu">Model: %1$s</string>
     <string name="openai_sign_in">Sign in with OpenAI</string>
     <string name="openai_continue">Continue with OpenAI</string>
