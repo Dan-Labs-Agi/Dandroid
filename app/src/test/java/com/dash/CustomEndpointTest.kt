@@ -216,6 +216,16 @@ class CustomEndpointTest {
         }
     }
 
+    @Test fun reportsConnectionReuseAndTheProvidersOwnTime() {
+        Server { Reply(body = CHAT_ANSWER, headers = mapOf("fireworks-server-processing-time" to "0.127")) }.use { server ->
+            val endpoint = server.endpoint(CustomApi.OPENAI, "/v1", "fake-test-key")
+            complete(endpoint)
+            assertEquals("new connection, server 127 ms", endpoint.lastCall)
+            complete(endpoint)
+            assertEquals("reused, server 127 ms", endpoint.lastCall)
+        }
+    }
+
     @Test fun warmingAnUnreachableEndpointIsSilent() {
         val port = ServerSocket(0).use { it.localPort }
         CustomEndpoint.forLoopbackTest(CustomApi.OPENAI, "http://127.0.0.1:$port/v1", "test-model").warm()

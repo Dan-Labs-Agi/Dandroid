@@ -4,6 +4,7 @@ import com.dash.BuildConfig
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.EventListener
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -19,6 +20,7 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URI
 import java.net.URISyntaxException
@@ -67,6 +69,15 @@ internal class CustomEndpoint private constructor(
 
     private val client get() = if (url.isHttps) HTTP else LOOPBACK_HTTP
 
+    /** Where the last [complete] spent its time, for the step log: "reused" or "new connection", then the provider's own time if it reports one. */
+    @Volatile var lastCall = ""
+        private set
+
+    private class Opened : EventListener() {
+        @Volatile var yes = false
+        override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) { yes = true }
+    }
+
     /**
      * Opens the pooled connection that [complete] reuses. Sends no key, model or text, and ignores the
      * answer: a failure here shows up in the real request. Blocking; call it off the main thread.
@@ -108,7 +119,8 @@ internal class CustomEndpoint private constructor(
             override fun writeTo(sink: BufferedSink) = payload.writeTo(sink)
             override fun isOneShot() = true
         }
-        val call = client.newCall(request.post(oneShot).build())
+        val opened = Opened()
+        val call = client.newCall(request.tag(Opened::class.java, opened).post(oneShot).build())
         return suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
@@ -117,6 +129,10 @@ internal class CustomEndpoint private constructor(
                 }
 
                 override fun onResponse(call: Call, response: Response) {
+                    val server = response.header("fireworks-server-processing-time")?.toDoubleOrNull()
+                    lastCall = (if (opened.yes) "new connection" else "reused") +
+                        (response.header("fireworks-prompt-tokens")?.toIntOrNull()?.let { ", $it tokens in" } ?: "") +
+                        (server?.let { ", server ${(it * 1000).toInt()} ms" } ?: "")
                     val result = try {
                         Result.success(response.use(::readAnswer))
                     } catch (e: LiveError) {
@@ -178,6 +194,7 @@ internal class CustomEndpoint private constructor(
         private val LOOPBACK = setOf("localhost", "127.0.0.1", "::1")
         private val TERMINAL_OPERATIONS = setOf("messages", "completions", "responses", "embeddings", "models", "count_tokens")
         private val HTTP = OkHttpClient.Builder()
+            .eventListenerFactory { it.request().tag(Opened::class.java) ?: EventListener.NONE }
             .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
             .connectTimeout(10, SECONDS).readTimeout(45, SECONDS).callTimeout(45, SECONDS).build()
         private val LOOPBACK_HTTP by lazy { HTTP.newBuilder().proxy(Proxy.NO_PROXY).build() }

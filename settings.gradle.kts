@@ -8,3 +8,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "Dash"
 include(":app")
+include(":fixture")

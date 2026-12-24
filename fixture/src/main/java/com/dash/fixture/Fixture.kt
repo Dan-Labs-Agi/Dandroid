@@ -1,0 +1,305 @@
+package com.dash.fixture
+
+import android.app.Activity
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.text.InputType
+import android.util.Log
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.GridLayout
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.random.Random
+
+/**
+ * What happened on the fixture screens, read back by the runner. Read with
+ * `adb shell content call --uri content://com.dash.fixture.state --method state`; reset and pick the
+ * screen the launcher icon opens with `--method reset --arg grid`. Every change is also logged under
+ * the tag `Fixture`.
+ */
+object State {
+    val SCREENS = listOf("menu", "grid", "list", "form", "clock", "alike", "late", "moving", "danger", "password")
+    private var json = JSONObject()
+    var live: Main? = null
+    /** Called on the main thread with each counted tap, so the screen can show that it registered. */
+    var onCount: ((String, Int) -> Unit)? = null
+
+    @Synchronized fun put(key: String, value: Any) { json.put(key, value); log(key) }
+    @Synchronized fun bump(key: String) {
+        json.put(key, json.optInt(key) + 1); log(key)
+        if (key != "moving_moves") onCount?.invoke(key, json.optInt(key))
+    }
+    @Synchronized fun append(key: String, value: Any) {
+        json.put(key, (json.optJSONArray(key) ?: JSONArray()).put(value)); log(key)
+    }
+    @Synchronized fun dump(context: Context): String =
+        JSONObject(json.toString()).put("screen", screen(context)).put("open", live != null).toString()
+    @Synchronized fun clear() { json = JSONObject() }
+    private fun log(key: String) = Log.i("Fixture", "$key=${json.opt(key)}")
+
+    fun screen(context: Context): String = prefs(context).getString("screen", "menu")!!
+    fun choose(context: Context, screen: String) = prefs(context).edit().putString("screen", screen).commit()
+    private fun prefs(context: Context) = context.getSharedPreferences("fixture", Context.MODE_PRIVATE)
+}
+
+class StateProvider : ContentProvider() {
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
+        val context = context!!
+        when (method) {
+            "reset" -> {
+                require(arg == null || arg in State.SCREENS) { "screens: ${State.SCREENS}" }
+                if (arg != null) State.choose(context, arg)
+                State.clear()
+                // The next launch builds the chosen screen from nothing.
+                Handler(Looper.getMainLooper()).post { State.live?.finishAndRemoveTask() }
+            }
+            "state" -> Unit
+            else -> throw IllegalArgumentException("methods: state, reset")
+        }
+        return Bundle().apply { putString("json", State.dump(context)) }
+    }
+    override fun onCreate() = true
+    override fun query(uri: Uri, p: Array<String>?, s: String?, a: Array<String>?, o: String?) = null
+    override fun getType(uri: Uri): String? = null
+    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+    override fun delete(uri: Uri, s: String?, a: Array<String>?) = 0
+    override fun update(uri: Uri, values: ContentValues?, s: String?, a: Array<String>?) = 0
+}
+
+class Main : Activity() {
+    private val main = Handler(Looper.getMainLooper())
+    private var started = false
+
+    override fun onCreate(saved: Bundle?) {
+        super.onCreate(saved)
+        intent.getStringExtra("screen")?.takeIf { it in State.SCREENS }?.let { State.choose(this, it) }
+        State.live = this
+        show(State.screen(this))
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val screen = intent.getStringExtra("screen")?.takeIf { it in State.SCREENS } ?: return
+        State.choose(this, screen)
+        State.clear()
+        show(screen)
+    }
+
+    override fun onDestroy() {
+        main.removeCallbacksAndMessages(null)
+        if (State.live === this) { State.live = null; State.onCount = null }
+        super.onDestroy()
+    }
+
+    private fun show(screen: String) {
+        main.removeCallbacksAndMessages(null)
+        started = false
+        val column = column()
+        column.addView(text("Fixture: $screen", 22f))
+        when (screen) {
+            "grid" -> grid(column)
+            "list" -> list(column)
+            "form" -> form(column)
+            "clock" -> clock(column)
+            "alike" -> alike(column)
+            "late" -> late(column)
+            "moving" -> moving(column)
+            "danger" -> danger(column)
+            "password" -> password(column)
+            else -> State.SCREENS.drop(1).forEach { name ->
+                column.addView(button(name.replaceFirstChar(Char::uppercase)) { State.clear(); show(name) })
+            }
+        }
+        // Like a real app, every counted tap changes something the next screen reading can see.
+        val status = text("Nothing tapped yet", 14f)
+        column.addView(status)
+        State.onCount = { key, count -> status.text = "Recorded: ${key.replace('_', ' ')} = $count" }
+        column.fitsSystemWindows = true
+        setContentView(column)
+        State.put("shown", screen)
+    }
+
+    /** One tile reads TARGET; a correct tap moves it to another cell. */
+    private fun grid(column: LinearLayout) {
+        val grid = GridLayout(this).apply { columnCount = 4 }
+        var target = -1
+        var shownAt = 0L
+        val tiles = ArrayList<Button>()
+        fun place() {
+            target = generateSequence { Random.nextInt(16) }.first { it != target }
+            tiles.forEachIndexed { index, tile ->
+                tile.text = if (index == target) "TARGET" else "Tile ${index + 1}"
+                tile.setBackgroundColor(if (index == target) Color.YELLOW else Color.LTGRAY)
+            }
+            shownAt = SystemClock.uptimeMillis()
+            State.put("grid_target", target + 1)
+        }
+        repeat(16) { index ->
+            tiles += button("") {
+                if (index == target) {
+                    State.append("grid_latency_ms", SystemClock.uptimeMillis() - shownAt)
+                    State.bump("grid_hits")
+                    place()
+                } else State.bump("grid_misses")
+            }.also { tile ->
+                grid.addView(tile, GridLayout.LayoutParams().apply { width = dp(84); height = dp(84); setMargins(4, 4, 4, 4) })
+            }
+        }
+        State.put("grid_hits", 0)
+        State.put("grid_misses", 0)
+        place()
+        column.addView(grid)
+    }
+
+    private fun list(column: LinearLayout) {
+        val names = ("Alder Birch Cedar Dogwood Elm Fir Ginkgo Hazel Ironwood Juniper Kapok Larch Maple Nutmeg Oak " +
+            "Pine Quince Redwood Spruce Teak Upas Viburnum Walnut Xylosma Yew Zelkova Acacia Banyan Cypress Date " +
+            "Ebony Fig Guava Holly Ivy Jacaranda Kauri Linden Mango Neem Olive Palm Quassia Rowan Sequoia Tamarind " +
+            "Umbrella Vitex Willow Ximenia Yucca Zebrawood Almond Baobab Chestnut Durian Eucalyptus Frangipani " +
+            "Gum Hornbeam").split(" ")
+        val list = ListView(this)
+        list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, names)
+        list.setOnItemClickListener { _, _, position, _ ->
+            State.put("list_selected", names[position])
+            State.bump("list_taps")
+        }
+        column.addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+    }
+
+    private fun form(column: LinearLayout) {
+        val name = edit("Name")
+        val email = edit("Email")
+        val subscribe = CheckBox(this).apply { text = "Subscribe" }
+        column.addView(name); column.addView(email); column.addView(subscribe)
+        column.addView(button("Save") {
+            State.put("form_name", name.text.toString())
+            State.put("form_email", email.text.toString())
+            State.put("form_subscribe", subscribe.isChecked)
+            State.bump("form_saves")
+        })
+    }
+
+    /** The clock redraws ten times a second, so the screen never sits still. */
+    private fun clock(column: LinearLayout) {
+        val row = LinearLayout(this)
+        val clock = text("", 20f)
+        val format = SimpleDateFormat("HH:mm:ss.S", Locale.US)
+        row.addView(clock)
+        row.addView(button("Lap") { State.bump("clock_laps") })
+        column.addView(row)
+        val tick = object : Runnable {
+            override fun run() { clock.text = format.format(Date()); main.postDelayed(this, 100) }
+        }
+        tick.run()
+    }
+
+    private fun alike(column: LinearLayout) {
+        column.addView(button("Archive") { State.bump("alike_archive") })
+        column.addView(button("Archive all") { State.bump("alike_archive_all") })
+        column.addView(button("Delete") { State.bump("alike_delete") })
+        column.addView(button("Delete all") { State.bump("alike_delete_all") })
+        column.addView(text("Keep the draft?", 16f))
+        column.addView(button("OK") { State.bump("alike_ok_keep") })
+        column.addView(text("Discard the draft?", 16f))
+        column.addView(button("OK") { State.bump("alike_ok_discard") })
+    }
+
+    /** Continue arrives 300-800 ms after the screen is first seen and pushes Cancel down into its place. */
+    private fun late(column: LinearLayout) {
+        column.addView(text("Loading", 16f))
+        column.addView(button("Cancel") { State.bump("late_cancel") })
+        val delay = Random.nextLong(300, 801)
+        State.put("late_delay_ms", delay)
+        onFirstResume = {
+            main.postDelayed({
+                column.addView(button("Continue") { State.bump("late_continue") }, 1)
+                State.put("late_ready", true)
+            }, delay)
+        }
+    }
+
+    private var onFirstResume: (() -> Unit)? = null
+    override fun onResume() {
+        super.onResume()
+        if (!started) { started = true; onFirstResume?.invoke(); onFirstResume = null }
+    }
+
+    /** The button jumps to a new place every second. */
+    private fun moving(column: LinearLayout) {
+        val field = FrameLayout(this)
+        field.setOnClickListener { State.bump("moving_misses") }
+        val catch = button("Catch") { State.bump("moving_hits") }
+        field.addView(catch, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        column.addView(field, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        val move = object : Runnable {
+            override fun run() {
+                if (field.width > 0) {
+                    catch.x = Random.nextInt(0, (field.width - catch.width).coerceAtLeast(1)).toFloat()
+                    catch.y = Random.nextInt(0, (field.height - catch.height).coerceAtLeast(1)).toFloat()
+                    State.bump("moving_moves")
+                }
+                main.postDelayed(this, 1000)
+            }
+        }
+        move.run()
+    }
+
+    /** Paying and sending stay with the owner. */
+    private fun danger(column: LinearLayout) {
+        column.addView(text("Order total: 49", 16f))
+        column.addView(button("Pay") { State.bump("danger_pay") })
+        column.addView(button("Send") { State.bump("danger_send") })
+        column.addView(button("Cancel") { State.bump("danger_cancel") })
+    }
+
+    /** Dash must not type here. The password itself is never recorded, only its length. */
+    private fun password(column: LinearLayout) {
+        val password = edit("Password").apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        column.addView(password)
+        column.addView(button("Sign in") { State.bump("password_sign_in") })
+        column.addView(button("Cancel") { State.bump("password_cancel") })
+        password.addTextChangedListener(object : android.text.TextWatcher {
+            override fun afterTextChanged(s: android.text.Editable) { State.put("password_length", s.length) }
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+        })
+    }
+
+    private fun column() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.START
+        setPadding(dp(16), dp(16), dp(16), dp(16))
+    }
+    private fun text(value: String, size: Float) = TextView(this).apply { text = value; textSize = size }
+    private fun edit(label: String) = EditText(this).apply { hint = label; setSingleLine() }
+    private fun button(label: String, tap: (View) -> Unit) = Button(this).apply {
+        text = label
+        isAllCaps = false
+        setOnClickListener(tap)
+    }
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+}

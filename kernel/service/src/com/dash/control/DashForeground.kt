@@ -60,6 +60,8 @@ class DashForeground : android.app.Service() {
         var onTaskLabel: ((String) -> Unit)? = null
         /** Called on the main thread after each successful tap, typing, key press or swipe of a typed task. */
         var onTaskAction: ((String) -> Unit)? = null
+        /** A debug build's test harness can stand in for the recogniser here. Nothing in a release build sets it. */
+        @Volatile internal var hear: ((partial: (String) -> Unit, done: (String?, SpeechFailure?) -> Unit) -> (() -> Unit)?)? = null
         private const val CHANGED = "The screen changed. Check the newest picture and try again."
         private const val GONE = "That button is no longer on the screen. Check the newest list and picture."
         private const val CONFIRM_SETTLE_MS = 600L
@@ -126,6 +128,8 @@ class DashForeground : android.app.Service() {
     private val ACTIONS = setOf("click", "type_text", "press_key")
     @Volatile var generation = -1L
         private set
+    /** When [generation] last changed. */
+    @Volatile private var generationAt = 0L
     /**
      * True while the phone is locked. The session stays open and the voice conversation keeps
      * going, but phone control is off: [DashWindows.target] refuses the lock screen, so
@@ -283,7 +287,10 @@ class DashForeground : android.app.Service() {
             later = { delay, block -> main.postDelayed(block, delay) },
         )
         talk = request
-        request.begin { partial, done -> LocalVoice.listenOnDevice(this, partial, done)?.let { it::cancel } }
+        request.begin { partial, done ->
+            val standIn = hear
+            if (standIn != null) standIn(partial, done) else LocalVoice.listenOnDevice(this, partial, done)?.let { it::cancel }
+        }
     }
 
     /** Shows a voice session's state in the pill, on Dash's home screen and in the notification. */
@@ -327,7 +334,10 @@ class DashForeground : android.app.Service() {
         val message = try {
             if (endpoint.containsCredential(task))
                 throw LiveError("Remove the endpoint key from the task before sending it.")
-            if (session.loop && dashInFront()) check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
+            val wentHome = session.loop && dashInFront()
+            if (wentHome) check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
+            // Dash has touched nothing since the screen last changed, so stillness counts from that change.
+            var idle = session.loop && !wentHome
             val conversation = CustomConversation.active
             val remember = conversation.taskMemory(endpoint)
             val history = conversation.transcript(endpoint)
@@ -339,9 +349,10 @@ class DashForeground : android.app.Service() {
                     requested = true
                     val began = SystemClock.elapsedRealtime()
                     endpoint.complete(system, input).also {
-                        steps.add("custom task: model ${SystemClock.elapsedRealtime() - began} ms")
+                        steps.add("custom task: model ${SystemClock.elapsedRealtime() - began} ms (${endpoint.lastCall})" +
+                            ", planned ${Regex("\"action\"").findAll(it).count()}")
                     }
-                }, { observeCustom(acted) }) { snapshot, move ->
+                }, { observeCustom(acted, idle).also { idle = false } }) { snapshot, move ->
                     val began = SystemClock.elapsedRealtime()
                     val input = move.action as? Action.InputText
                     val result = if (input != null && endpoint.containsCredential(input.text))
@@ -386,23 +397,31 @@ class DashForeground : android.app.Service() {
     /**
      * Waits for the effect of [acted] to finish drawing and returns that screen. Until something visibly
      * changes it waits [SETTLE_MS], as other models do, and after a launch it waits for the new app.
+     * An [idle] screen has been waiting since its window last changed, not since this call.
      */
-    private suspend fun observeCustom(acted: Pair<CustomScreen, Action>?): CustomScreen {
+    private suspend fun observeCustom(acted: Pair<CustomScreen, Action>?, idle: Boolean = false): CustomScreen {
         val began = SystemClock.elapsedRealtime()
         var window = generation
-        var windowSince = began
+        var windowSince = if (idle) generationAt else began
         var last: CustomScreen? = null
         var lastSince = began
+        // For the step log: how many readings it took, how long they ran, and when the screen was first seen changed.
+        var reads = 0
+        var reading = 0L
+        var changedAt = -1L
         while (true) {
             observe()
             val now = SystemClock.elapsedRealtime()
             if (generation != window) { window = generation; windowSince = now }
             val current = read()
+            reads++
+            reading += SystemClock.elapsedRealtime() - now
             if (generation == window) {
                 val seen = customScreen(window, current)
                 if (seen != last) { last = seen; lastSince = now }
                 val before = acted?.first
                 val changed = before != null && !before.matches(seen)
+                if (changed && changedAt < 0) changedAt = now - began
                 val launching = acted?.second is Action.OpenApp && seen.app == before?.app
                 val blank = seen.texts.isEmpty() && seen.elements.isEmpty()
                 // A field was focused but its keyboard, which counts as a window change, is not up yet.
@@ -415,7 +434,8 @@ class DashForeground : android.app.Service() {
                     if (safety == CloudGate.Sensitivity.SENSITIVE)
                         throw LiveError(getString(R.string.custom_task_private))
                     if (window >= 0 && safety == CloudGate.Sensitivity.NOT_SENSITIVE) {
-                        steps.add("custom task: settle ${SystemClock.elapsedRealtime() - began} ms")
+                        steps.add("custom task: settle ${SystemClock.elapsedRealtime() - began} ms ($reads reads taking $reading ms, " +
+                            "changed at $changedAt, window still ${now - windowSince}, text still ${now - lastSince})")
                         return seen
                     }
                 }
@@ -525,6 +545,7 @@ class DashForeground : android.app.Service() {
 
     fun interruptInput() {
         generation = if (target == null) -1L else ++serial
+        generationAt = SystemClock.elapsedRealtime()
         gesture?.cancel()
         peer?.interrupt()
     }

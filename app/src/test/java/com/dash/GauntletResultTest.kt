@@ -1,0 +1,43 @@
+package com.dash
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GauntletResultTest {
+    private val log = listOf(
+        "12-25 10:00:00.000 gauntlet: submit old",
+        "12-25 10:00:01.000 custom task: model reported completion",
+        "12-25 23:59:59.500 gauntlet: submit t1",
+        "12-25 23:59:59.600 custom session: ready, voice=false",
+        "12-26 00:00:00.100 custom task: model 450 ms",
+        "12-26 00:00:00.500 custom task: action delivered, act 300 ms",
+        "12-26 00:00:01.000 custom task: settle 200 ms",
+        "12-26 00:00:01.700 custom task: model 600 ms (reused, server 106 ms)",
+        "12-26 00:00:01.900 custom task: action refused (send), act 20 ms",
+        "12-26 00:00:02.500 custom task: action delivered, act 310 ms",
+        "12-26 00:00:03.000 custom task: model did not complete",
+    )
+
+    @Test fun readsOnlyTheNamedRunAcrossMidnight() {
+        val result = GauntletResult.parse(log, "gauntlet: submit t1")
+        assertFalse(result.getBoolean("success"))
+        assertEquals("did_not_complete", result.getString("end"))
+        assertEquals(1000L, result.getLong("first_action_ms"))
+        assertEquals("[2000]", result.getJSONArray("action_gaps_ms").toString())
+        assertEquals("[450,600]", result.getJSONArray("model_ms").toString())
+        assertEquals("[\"send\"]", result.getJSONArray("refusals").toString())
+        assertEquals(106L, result.getJSONArray("events").getJSONObject(4).getLong("server_ms"))
+        assertEquals(3500L, result.getLong("total_ms"))
+        assertEquals(8, result.getJSONArray("events").length())
+    }
+
+    @Test fun successComesOnlyFromTheCompletionLine() {
+        assertTrue(GauntletResult.parse(log, "gauntlet: submit old").getBoolean("success"))
+        val missing = GauntletResult.parse(log, "gauntlet: submit none")
+        assertFalse(missing.getBoolean("success"))
+        assertEquals("no_result", missing.getString("end"))
+        assertTrue(missing.isNull("first_action_ms"))
+    }
+}
