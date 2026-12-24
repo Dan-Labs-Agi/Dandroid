@@ -30,6 +30,12 @@ class CloudExecutor(
     private val transport: suspend (JSONObject) -> String = { postJson(config, it) },
 ) : Executor {
 
+    /** Token counts the lane reported for the last step. Zero when the lane reported none. */
+    @Volatile var lastPromptTokens: Int = 0
+        private set
+    @Volatile var lastCompletionTokens: Int = 0
+        private set
+
     data class Config(
         val baseUrl: String,
         val model: String = "auto",
@@ -143,7 +149,12 @@ class CloudExecutor(
                     .put(JSONObject().put("role", "user").put("content", user)),
             )
         val raw = transport(body)
-        val content = JSONObject(raw)
+        val parsed = JSONObject(raw)
+        parsed.optJSONObject("usage")?.let { usage ->
+            lastPromptTokens = usage.optInt("prompt_tokens", 0)
+            lastCompletionTokens = usage.optInt("completion_tokens", 0)
+        }
+        val content = parsed
             .optJSONArray("choices")?.optJSONObject(0)
             ?.optJSONObject("message")?.optString("content").orEmpty()
         if (content.isBlank()) throw IllegalStateException("cloud brain returned no content")

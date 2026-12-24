@@ -13,6 +13,7 @@ import com.dandroid.agent.vault.Vault
 import com.dandroid.agent.voice.LocalVoice
 import android.media.projection.MediaProjectionManager
 import android.os.IBinder
+import java.io.File
 import android.util.Log
 import android.view.WindowManager
 import android.widget.Toast
@@ -33,6 +34,8 @@ class AgentForeground : Service() {
         const val EXTRA_TASK = "task"
         /** The task came from speech, so the result is spoken back. */
         const val EXTRA_SPOKEN = "spoken"
+        /** Benchmark run id; each run writes one JSONL file under filesDir/bench. */
+        const val EXTRA_RUN = "run"
         private const val NOTIFICATION = 2
         private val current = MutableStateFlow<AgentForeground?>(null)
         val session = current.asStateFlow()
@@ -55,8 +58,7 @@ class AgentForeground : Service() {
         val data = intent?.getParcelableExtra(EXTRA_PROJECTION, Intent::class.java)
         val task = intent?.getStringExtra(EXTRA_TASK)?.trim()
         val ax = SkydiveWindows.instance
-        val files = ModelFiles.find(this)
-        if (data == null || task.isNullOrEmpty() || ax == null || files == null) { stopSelf(); return START_NOT_STICKY }
+        if (task.isNullOrEmpty() || ax == null) { stopSelf(); return START_NOT_STICKY }
 
         val manager = getSystemService(NotificationManager::class.java)!!
         manager.createNotificationChannel(NotificationChannel("agent", getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW))
@@ -85,59 +87,99 @@ class AgentForeground : Service() {
 
         try {
             val bounds = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
-            val projection = getSystemService(MediaProjectionManager::class.java)!!.getMediaProjection(Activity.RESULT_OK, data)
-                ?: error("Screen capture was not granted")
-            val source = ScreenSource(this, projection, bounds.width(), bounds.height()).also { screen = it }
+            // DeepSeek-only build. The cloud brain is the only brain: the local Sico model is never
+            // loaded and is never a fallback. No base URL means the task refuses to start, because a
+            // quiet fallback would make every number this build produces meaningless.
+            val cloud = CloudExecutor.fromPrefs(ax) {
+                withContext(Dispatchers.Main) {
+                    val info = ScreenReader.read(ax)
+                    buildString {
+                        append("app: ").append(info.pkg ?: "unknown").append('\n')
+                        append(info.joined.take(6000).ifBlank { "(no readable text on screen)" })
+                    }
+                }
+            }
+            if (cloud == null) {
+                Log.e(TAG, "no cloud brain configured; refusing to run")
+                status(CloudExecutor.NOT_SET)
+                end(CloudExecutor.NOT_SET)
+                return START_NOT_STICKY
+            }
+            // Pixels are optional for a text brain: a granted projection is used when it exists, and
+            // the accessibility tree alone drives the run when it does not.
+            val source = data?.let { grant ->
+                runCatching {
+                    getSystemService(MediaProjectionManager::class.java)!!.getMediaProjection(Activity.RESULT_OK, grant)
+                }.getOrNull()?.let { p -> ScreenSource(this, p, bounds.width(), bounds.height()).also { screen = it } }
+            }
             val shown = SkydiveOverlays(ax, 6500).also { overlays = it }
             val touch = SkydiveGesture(ax, bounds, shown, 10_000).also { gesture = it }
             val executor = ActionExecutor(ax, touch, bounds)
+            val runId = intent?.getStringExtra(EXTRA_RUN)?.trim().orEmpty()
+                .ifEmpty { "run-" + System.currentTimeMillis() }
+            Bench.start(this, runId)
+            val taskStarted = System.currentTimeMillis()
+            var steps = 0
             scope.launch {
                 val outcome = try {
-                    if (LocalModel.state != LocalModel.State.Ready) status(getString(R.string.offline_loading))
-                    val progress = launch {
-                        while (true) {
-                            when (val state = LocalModel.state) {
-                                is LocalModel.State.Loading -> status(getString(R.string.offline_loading_percent, state.percent))
-                                LocalModel.State.Tuning -> status(getString(R.string.offline_tuning))
-                                else -> Unit
-                            }
-                            delay(500)
-                        }
-                    }
-                    val model = try { LocalModel.ready(this@AgentForeground, files, ::status) } finally { progress.cancel() }
                     shown.connected(false)
                     ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-                    source.settle()
+                    if (source != null) source.settle() else delay(600)
                     Orchestrator(
-                        sico = model,
-                        snapshot = { withContext(Dispatchers.IO) { source.snapshot() } },
-                        fingerprint = source::fingerprint,
+                        sico = cloud,
+                        snapshot = {
+                            withContext(Dispatchers.IO) {
+                                source?.snapshot() ?: File.createTempFile("cloud", ".bin", cacheDir)
+                            }
+                        },
+                        // With no pixels, progress is measured on the tree: same text, same screen.
+                        fingerprint = { withContext(Dispatchers.Main) { ScreenReader.read(ax).joined.hashCode().toLong() } },
                         execute = { action ->
                             shown.targetChanged(runCatching { ax.target() }.getOrNull() != null)
                             executor.execute(action)
                         },
-                        settle = { source.settle() },
+                        settle = { if (source != null) source.settle() else delay(600) },
                         report = ::status,
                         // plan2 P3-P6: every action is checked against the screen as read on the phone.
+                        // The same read feeds the benchmark: a click with no node under it is a
+                        // hallucinated element, and an action equal to the previous one is a loop.
                         guard = { prediction ->
                             withContext(Dispatchers.Main) {
                                 val info = ScreenReader.read(ax)
-                                val label = point(prediction.action)?.let { (x, y) -> ScreenReader.labelAt(ax, bounds, x, y) }
+                                val target = point(prediction.action)
+                                val label = target?.let { (x, y) -> ScreenReader.labelAt(ax, bounds, x, y) }
+                                steps += 1
+                                Bench.step(
+                                    this@AgentForeground, runId, task, steps, prediction.ms,
+                                    cloud.lastPromptTokens, cloud.lastCompletionTokens,
+                                    prediction.action.toString(), prediction.summary,
+                                    target == null || label != null,
+                                )
                                 SafetyPolicy.check(prediction.action, info, label, prediction.summary)
                             }
                         },
                         // Started from the accessibility service's context, which may open activities from the background.
-                        confirm = { reason -> ConfirmActivity.ask(ax, reason).also { if (it) source.settle() } },
+                        confirm = { reason -> ConfirmActivity.ask(ax, reason).also { if (it) source?.settle() } },
                         awaitUsable = {
-                            lock.await().also { if (it == Orchestrator.Gate.RESUMED) { status(getString(R.string.agent_resumed)); source.settle() } }
+                            lock.await().also { if (it == Orchestrator.Gate.RESUMED) { status(getString(R.string.agent_resumed)); source?.settle() } }
                         },
                     ).run(task + vaultHint())
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    Log.e(TAG, "Offline task failed", e)
+                    Log.e(TAG, "Task failed", e)
                     Orchestrator.Outcome.Stopped(e.message ?: e.javaClass.simpleName)
                 }
+                Bench.task(
+                    this@AgentForeground, runId, task,
+                    when (outcome) {
+                        is Orchestrator.Outcome.Done -> "Done"
+                        Orchestrator.Outcome.Infeasible -> "Infeasible"
+                        is Orchestrator.Outcome.Stopped -> "Stopped"
+                        is Orchestrator.Outcome.HandedOff -> "HandedOff"
+                    },
+                    steps, System.currentTimeMillis() - taskStarted, ScreenReader.read(ax).joined,
+                )
                 end(when (outcome) {
                     is Orchestrator.Outcome.Done -> outcome.answer ?: getString(R.string.offline_done)
                     Orchestrator.Outcome.Infeasible -> getString(R.string.offline_infeasible)

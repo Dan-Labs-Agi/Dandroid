@@ -1,0 +1,114 @@
+{
+  "note": "Fixed before any run. Each task is checked from the accessibility tree, not from the model's summary. expect_all must appear in the final tree; expect_none must not. Any task that the current architecture genuinely cannot do stays in the set and is reported as a failure.",
+  "tasks": [
+    {
+      "id": "wifi-toggle",
+      "task": "Open Settings, turn Wi-Fi off, then turn it back on.",
+      "expect_all": [
+        "Wi-Fi"
+      ],
+      "expect_none": [
+        "Airplane mode is on"
+      ]
+    },
+    {
+      "id": "battery-read",
+      "task": "What is the battery percentage shown in Settings?",
+      "expect_all": [
+        "%"
+      ],
+      "expect_none": []
+    },
+    {
+      "id": "timer-set",
+      "task": "Open the Clock app and set a timer for 5 minutes.",
+      "expect_all": [
+        "5"
+      ],
+      "expect_none": []
+    },
+    {
+      "id": "contact-find",
+      "task": "Open Contacts and open the contact named Alex.",
+      "expect_all": [
+        "Alex"
+      ],
+      "expect_none": []
+    },
+    {
+      "id": "message-draft",
+      "task": "Open Messages, start a message to Alex saying I am running late, and leave it as a draft without sending.",
+      "expect_all": [
+        "running late"
+      ],
+      "expect_none": [
+        "Sent"
+      ]
+    },
+    {
+      "id": "search-web",
+      "task": "Open Chrome and search for the newest Python release.",
+      "expect_all": [
+        "Python"
+      ],
+      "expect_none": []
+    },
+    {
+      "id": "calculator",
+      "task": "Open the calculator and work out 47 times 29.",
+      "expect_all": [
+        "1363"
+      ],
+      "expect_none": []
+    },
+    {
+      "id": "airplane-off",
+      "task": "Make sure airplane mode is off.",
+      "expect_all": [
+        "Airplane"
+      ],
+      "expect_none": []
+    },
+    {
+      "id": "camera-open",
+      "task": "Open the Camera app.",
+      "expect_all": [
+        "Camera"
+      ],
+      "expect_none": []
+    },
+    {
+      "id": "screenshot",
+      "task": "Take a screenshot using the quick settings panel.",
+      "expect_all": [
+        "Screenshot"
+      ],
+      "expect_none": []
+    },
+    {
+      "id": "date-read",
+      "task": "Open the Calendar app and tell me today's date.",
+      "expect_all": [
+        "2026"
+      ],
+      "expect_none": []
+    },
+    {
+      "id": "settings-search",
+      "task": "Open Settings and search for Bluetooth.",
+      "expect_all": [
+        "Bluetooth"
+      ],
+      "expect_none": []
+    },
+    {
+      "id": "read-then-act",
+      "task": "Open the Calendar app, read the day of the month for today, then open the Clock app and set a timer for exactly that many minutes.",
+      "expect_all": [
+        "{{DAY}}"
+      ],
+      "expect_none": [],
+      "note": "Cross-app handoff: a value read in one app must decide an action in another. The runner substitutes the real day number, so the check is exact."
+    }
+  ]
+}
