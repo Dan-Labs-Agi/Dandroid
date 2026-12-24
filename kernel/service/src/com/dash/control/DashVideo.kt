@@ -42,11 +42,18 @@ internal class DashVideo(context: EglBase.Context,
     val failed: () -> Unit) : VideoEncoderFactory {
     companion object {
         const val MAX_FPS = 30
+        private const val PICTURE_EDGE = 1280
 
         // Keep the same pixel budget in both orientations and even H.264 dimensions.
         fun captureSize(width: Int, height: Int): Pair<Int, Int> {
             val longEdge = 270 * maxOf(width, height) / minOf(width, height) * 2
             return if (width > height) longEdge to 540 else 540 to longEdge
+        }
+
+        /** For models that take single pictures: the largest size Gemini reads, with even sides. */
+        fun pictureSize(width: Int, height: Int): Pair<Int, Int> {
+            val short = PICTURE_EDGE * minOf(width, height) / maxOf(width, height) / 2 * 2
+            return if (width > height) PICTURE_EDGE to short else short to PICTURE_EDGE
         }
 
         // Desktop commands use picture coordinates. On a slow connection

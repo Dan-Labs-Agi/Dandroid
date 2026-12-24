@@ -1,5 +1,6 @@
 package com.dash.agent
 
+import com.dash.agent.safety.Place
 import com.dash.agent.safety.SafetyPolicy
 import com.dash.agent.safety.SafetyPolicy.Verdict
 import com.dash.agent.safety.ScreenInfo
@@ -10,8 +11,8 @@ class SafetyPolicyTest {
     private val settings = ScreenInfo("com.android.settings", listOf("Network & internet", "Wi-Fi"))
     private val tap = Action.Click(500, 500)
 
-    private fun check(action: Action, screen: ScreenInfo = settings, label: String? = null, summary: String = "") =
-        SafetyPolicy.check(action, screen, label, summary)
+    private fun check(action: Action, screen: ScreenInfo = settings, label: String? = null, summary: String = "",
+                      place: Place = Place.BUTTON) = SafetyPolicy.check(action, screen, label, summary, place)
 
     @Test fun ordinaryTapIsAllowed() = assertEquals(Verdict.Allow, check(tap, label = "Wi-Fi"))
 
@@ -46,6 +47,29 @@ class SafetyPolicyTest {
     @Test fun unlabelledIconFallsBackToTheSummary() {
         assertEquals(Verdict.Allow, check(tap, label = null, summary = "Open the menu"))
         assertTrue(check(tap, label = null, summary = "Tap the trash icon to delete the photo") is Verdict.Confirm)
+    }
+
+    @Test fun openingThingsDoesNotAsk() {
+        assertEquals(Verdict.Allow, check(tap, label = "Phone", summary = "Open Phone to call Mom", place = Place.OPENER))
+        assertEquals(Verdict.Allow, check(tap, label = "Post", summary = "Open the Post tab", place = Place.OPENER))
+        assertEquals(Verdict.Allow, check(tap, label = "Start a post", summary = "Open the post composer"))
+        assertEquals(Verdict.Allow, check(tap, label = "Mom", summary = "Open the chat to send a message"))
+        assertEquals(Verdict.Allow, check(tap, label = "Call history"))
+        assertEquals(Verdict.Allow, check(tap, label = "Share your thoughts", summary = "Tap the post field", place = Place.FIELD))
+        assertEquals(Verdict.Allow, check(tap, label = "Anna Rao 2h Our annual report is out and I had to share it with everyone here"))
+    }
+
+    @Test fun doingThingsStillAsks() {
+        for (name in listOf("Post", "Post now", "Yes, post", "Share", "Call", "Call Mom mobile +91 98765 43210", "Voice call",
+            "Start video call with Mom", "Repost", "Send to 3 people", "Block", "Yes, I want to delete my account", "Submit", "Buy now"))
+            assertTrue(name, check(tap, label = name) is Verdict.Confirm)
+        assertTrue(check(tap, label = "Mom", summary = "Call Mom") is Verdict.Confirm)
+        assertTrue(check(tap, label = "Mom", summary = "Open the contact to call Mom") is Verdict.Confirm)
+        assertTrue(check(tap, label = "OK", summary = "Confirm deleting the chat") is Verdict.Confirm)
+        assertTrue(check(tap, label = null, summary = "Tap the phone icon to call Mom") is Verdict.Confirm)
+        assertTrue(check(tap, label = "Uninstall", place = Place.OPENER) is Verdict.Confirm)
+        assertTrue(check(tap, label = "Proceed to pay ₹500") is Verdict.Deny)
+        assertTrue(check(tap, label = "Pay ₹1,200 with the bank card that ends in 1234") is Verdict.Deny)
     }
 
     @Test fun leavingIsAlwaysAllowedEvenOnAPaymentScreen() {

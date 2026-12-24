@@ -15,7 +15,28 @@ To add a home screen widget, open the **•••** menu and choose **Add Widget
 
 During a session, Dash shares your screen and microphone audio with OpenAI. Return to Dash and tap **Stop** to end sharing. Sessions end automatically after 10 minutes.
 
+### Choose a model
+
+Dash can run sessions with **ChatGPT** (**Sign in with OpenAI**) or **Gemini Live** (**Sign in**, with a Google account). Switch at any time under **••• → Model**.
+
+Google sign-in uses [Clerk](https://clerk.com/docs/android/getting-started/quickstart). Set these in the gitignored `.env`, then rebuild:
+
+- `CLERK_PUBLISHABLE_KEY`: the development key (`pk_test_…`), required for **Sign in** in debug builds. Release builds use the production instance, `clerk.danlab.dev`, set in `app/build.gradle.kts`.
+- `GEMINI_API_KEY`: runs Gemini straight from Google over WebRTC, and is used first.
+- `OPENROUTER_API_KEY`: runs the same model, `google/gemini-live-1`, through [OpenRouter](https://openrouter.ai/docs/guides/overview/multimodal/realtime), which is WebSocket only and bills your credit.
+- `IOS_WAITLIST_URL`: the page **Join the iOS waitlist** opens.
+
+In the Clerk dashboard, turn on the Native API and the Google connection for each instance. Under **Native applications**, register `com.dandroid.debug` with your debug certificate in development, and `com.dandroid` with the release certificate in production.
+
+Only debug builds carry the two API keys. Signing in doesn’t protect them: anyone with the APK can extract them, so don’t share one. A public release needs a server that checks the Clerk session and hands out short-lived Gemini tokens.
+
+With Gemini, your voice and pictures of your screen go to Google. On the free tier, Google may use them to improve its products. Dash doesn’t send screens that look like they show a payment, password or code, and asks you before Gemini taps things like Send or Delete.
+
+To add another real-time model, implement `LiveModel` (or extend `FunctionCallingModel` for one that calls functions) and add one entry to `LiveProvider`, both in `kernel/service/src/com/dash/control/LiveModel.kt`. `DashPeer` handles screen capture, WebRTC and the microphone.
+
 ## Dan glasses
+
+> Glasses are in testing, and **Connect Dan glasses** is turned off in the app for now.
 
 Install **`dash.apk`** on your phone. Bluetooth, speaker and microphone tests and “Hey Dani” standby work locally. You don’t need a computer, sign-in, phone microphone, Accessibility or screen sharing for these checks.
 
@@ -79,6 +100,12 @@ Look for **Dash Dev** and **Dash Controls (Dev)** when testing alongside the rel
 ./gradlew testDebugUnitTest lintRelease
 node --test tests/*.test.mjs
 ./gradlew connectedDebugAndroidTest  # Set ANDROID_SERIAL first
+```
+
+If a Gemini session goes wrong, debug builds keep a short log of each step (button names and results, never typed text):
+
+```sh
+adb shell run-as com.dandroid.debug cat no_backup/steps.log
 ```
 
 The [device benchmark](docs/benchmark.md) runs locally without a ChatGPT account.

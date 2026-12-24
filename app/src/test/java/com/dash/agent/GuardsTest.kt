@@ -53,6 +53,24 @@ class GuardsTest {
         assertEquals(Sensitivity.UNSURE, CloudGate.sensitivity(plain.copy(pkg = null)))
     }
 
+    @Test fun theWordPinOrPasswordAloneDoesNotHideAScreen() {
+        fun check(vararg text: String) = CloudGate.sensitivity(ScreenInfo("com.linkedin.android", text.toList()))
+        for (plain in listOf("Pin to profile", "Pin this post", "Password manager", "Change password", "Password tips for 2026"))
+            assertEquals(plain, Sensitivity.NOT_SENSITIVE, check(plain, "Share", "Post"))
+        for (secret in listOf("PIN: 4821", "Password: correcthorse", "Your OTP is 482193", "Enter your password", "Enter PIN",
+            "password hunter2", "Your PIN is 4821"))
+            assertEquals(secret, Sensitivity.SENSITIVE, check(secret))
+        assertEquals(Sensitivity.SENSITIVE, check("PIN", "4821"))
+    }
+
+    @Test fun aScreenThatCannotBeCheckedIsUnsureNotPrivate() = runBlocking {
+        val plain = ScreenInfo("com.android.settings", listOf("Wi-Fi"))
+        assertEquals(Sensitivity.UNSURE, CloudGate.judge(10_000, null) { error("tree gone") })
+        assertEquals(Sensitivity.UNSURE, CloudGate.judge(10_000, null) { delay(1_000); plain })
+        assertEquals(Sensitivity.SENSITIVE, CloudGate.judge(10_000, 9_000) { plain })
+        assertEquals("A busy screen may take a while", Sensitivity.NOT_SENSITIVE, CloudGate.judge(10_000, null) { delay(300); plain })
+    }
+
     @Test fun routeFailsClosed() = runBlocking {
         val plain = ScreenInfo("com.android.settings", listOf("Wi-Fi"))
         assertEquals(Route.CLOUD_OK, CloudGate.route(10_000, null) { plain })

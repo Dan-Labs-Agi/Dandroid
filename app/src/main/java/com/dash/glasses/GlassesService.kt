@@ -18,7 +18,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
-import com.dash.ChatLogin
+import com.dash.control.LiveProvider
 import com.dash.MainActivity
 import com.dash.R
 import com.dash.control.DashForeground
@@ -106,7 +106,7 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val conversation = Conversation()
-    private val login by lazy { ChatLogin(applicationContext) }
+    private val signedIn get() = LiveProvider.ready(this)
     private val settings by lazy { VoiceSettings(applicationContext) }
     private val setup by lazy { getSharedPreferences("setup", MODE_PRIVATE) }
     private lateinit var link: GlassesLink
@@ -386,7 +386,7 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
         val phoneBusy = MainActivity.phoneBusy || DashForeground.active != null
         val now = SystemClock.elapsedRealtime()
         val issue = when {
-            !login.signedIn -> "Sign in with ChatGPT in Dash first."
+            !signedIn -> "Sign in to Dash first."
             !settings.keyAvailable -> "Add a Gemini or OpenAI API key in More options to use glasses voice."
             !settings.hasKey -> "Enable ${settings.provider.label} voice below to use glasses voice."
             conversation.beginIfAllowed(now, keyword, offlineSelected, phoneBusy) -> null
@@ -566,7 +566,7 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
     private fun heard(text: String) {
         // "Hey Dani" is the glasses' name, not part of the request.
         val request = text.trim().replace(WAKE, "").trim().trimStart(',', '.', '!', ' ').trim()
-        Log.i("DashGlasses", "Request heard: \"$request\" (task running=${runningTask != null}, signed in=${login.signedIn})")
+        Log.i("DashGlasses", "Request heard: \"$request\" (task running=${runningTask != null}, signed in=${signedIn})")
         if (!glassesConnected) return
         if (runningTask != null || DashForeground.active != null) {
             if (STOP_WORDS.containsMatchIn(request)) stopRunningTask("Okay, stopped.")
@@ -582,7 +582,7 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
         }
         // Skip noise and one-word fragments so only real requests start a task.
         if (request.count { it.isLetter() } < 4 || words.size < 2) return
-        if (!login.signedIn) return say("Sign in to Dash on the phone first.")
+        if (!signedIn) return say("Sign in to Dash on the phone first.")
         clearTask()
         val task = PhoneTask(request, auto = true)
         proposal = task
@@ -594,7 +594,7 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
     }
 
     private fun startPhoneTask(task: PhoneTask) {
-        if (!login.signedIn || !task.requestReview()) return
+        if (!signedIn || !task.requestReview()) return
         stopTalk()
         if (!glassesConnected || !task.valid) return
         runningTask = task.text
@@ -710,7 +710,7 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
     fun declineTask() { clearTask(); refresh() }
     fun reviewTask() {
         val task = proposal ?: return
-        if (!glassesConnected || ui == null || !login.signedIn || !task.requestReview()) return
+        if (!glassesConnected || ui == null || !signedIn || !task.requestReview()) return
         stopTalk()
         if (!glassesConnected || !task.valid) return
         startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
@@ -718,7 +718,7 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
     internal fun takeReview(): PhoneTask? {
         val task = proposal ?: return null
         // Handler delays use uptime, so also expire on returning from deep sleep.
-        if (!task.valid || !glassesConnected || !login.signedIn) {
+        if (!task.valid || !glassesConnected || !signedIn) {
             declineTask()
             return null
         }

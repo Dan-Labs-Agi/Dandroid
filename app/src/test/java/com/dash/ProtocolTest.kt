@@ -10,6 +10,8 @@ class ProtocolTest {
         assertEquals(540 to 1212, DashVideo.captureSize(1080, 2426))
         assertEquals(1212 to 540, DashVideo.captureSize(2426, 1080))
         assertEquals(540 to 540, DashVideo.captureSize(1080, 1080))
+        assertEquals(576 to 1280, DashVideo.pictureSize(1080, 2400))
+        assertEquals(1280 to 576, DashVideo.pictureSize(2400, 1080))
     }
 
     @Test fun accessDenialIsSeparateFromLoginAndTransportErrors() {

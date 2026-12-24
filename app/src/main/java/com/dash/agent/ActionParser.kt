@@ -22,6 +22,11 @@ object ActionParser {
         if (calls.size != 1) throw Invalid("Expected one <tool_call>, found ${calls.size}")
         val json = try { JSONObject(calls[0].groupValues[1].trim()) }
             catch (e: Exception) { throw Invalid("Tool call is not JSON") }
+        return action(json)
+    }
+
+    /** One action object, already separated from the model's other output. */
+    fun action(json: JSONObject): Action {
         return when (val type = json.optString("action_type")) {
             "click" -> point(json, "coordinate").let { Action.Click(it.first, it.second) }
             "double_tap" -> point(json, "coordinate").let { Action.DoubleTap(it.first, it.second) }

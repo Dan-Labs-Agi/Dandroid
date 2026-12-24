@@ -1,9 +1,11 @@
 package com.dash.agent
 
 import android.app.KeyguardManager
+import android.content.Intent
 import android.graphics.Rect
 import android.os.PowerManager
 import android.view.accessibility.AccessibilityNodeInfo
+import com.dash.agent.safety.Place
 import com.dash.agent.safety.ScreenInfo
 import com.dash.control.DashEditor
 import com.dash.control.DashWindows
@@ -16,16 +18,28 @@ internal object ScreenReader {
     // Past this, the screen counts as unreadable and taps are refused (fail closed).
     private const val MAX_NODES = 1500
     private const val MAX_TEXT = 200
+    private const val MAX_ELEMENTS = 150
+    private const val ROLE = "AccessibilityNodeInfo.roleDescription"
+
+    /** One reading of the screen: what the safety checks need, and what can be touched. */
+    class Seen(val info: ScreenInfo, val elements: List<Element>)
+    /** The element under a tap. */
+    data class Touched(val label: String?, val place: Place)
 
     fun locked(ax: DashWindows) =
         ax.getSystemService(KeyguardManager::class.java)!!.isKeyguardLocked ||
             !ax.getSystemService(PowerManager::class.java)!!.isInteractive
 
-    fun read(ax: DashWindows): ScreenInfo = try {
+    fun read(ax: DashWindows): ScreenInfo = look(ax, null).info
+
+    /** Also lists what can be touched when given the [screen] bounds. */
+    fun look(ax: DashWindows, screen: Rect?): Seen = try {
         val locked = locked(ax)
-        val root = ax.windows.firstOrNull { it.isFocused }?.root
-        if (root == null) ScreenInfo.UNREADABLE.copy(locked = locked)
+        val root = root(ax)
+        if (root == null) Seen(ScreenInfo.UNREADABLE.copy(locked = locked), emptyList())
         else {
+            val home = if (screen != null) home(ax) else null
+            val elements = ArrayList<Element>()
             val texts = ArrayList<String>()
             var secretVisible = false
             val pending = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
@@ -37,10 +51,12 @@ internal object ScreenReader {
                 node.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { texts += it.take(MAX_TEXT) }
                 node.hintText?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { texts += it.take(MAX_TEXT) }
                 if (secret(node)) secretVisible = true
+                if (screen != null && elements.size < MAX_ELEMENTS && touchable(node))
+                    element(node, screen, home)?.let { elements += it }
                 for (i in 0 until node.childCount) node.getChild(i)?.let(pending::addLast)
             }
             val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            ScreenInfo(
+            Seen(ScreenInfo(
                 pkg = root.packageName?.toString(),
                 texts = texts,
                 focusedSecret = focused != null && secret(focused),
@@ -48,21 +64,60 @@ internal object ScreenReader {
                 locked = locked,
                 // A truncated tree may hide a payment prompt: only a complete read counts as readable.
                 readable = pending.isEmpty(),
-            )
+            ), elements)
         }
     } catch (e: Exception) {
-        ScreenInfo.UNREADABLE
+        Seen(ScreenInfo.UNREADABLE, emptyList())
+    }
+
+    // Fetching nodes in batches keeps a busy screen quick to read.
+    private fun root(ax: DashWindows) = ax.windows.firstOrNull { it.isFocused }
+        ?.getRoot(AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_BREADTH_FIRST)
+
+    private fun home(ax: DashWindows): String? = ax.packageManager
+        .resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName
+
+    private fun touchable(node: AccessibilityNodeInfo) =
+        node.isClickable || node.isLongClickable || node.isEditable || node.isCheckable
+
+    private fun place(node: AccessibilityNodeInfo, home: String?) = when {
+        node.isEditable -> Place.FIELD
+        node.packageName?.toString() == home && home != null -> Place.OPENER
+        node.extras?.getCharSequence(ROLE)?.toString().equals("tab", ignoreCase = true) -> Place.OPENER
+        else -> Place.BUTTON
+    }
+
+    private fun element(node: AccessibilityNodeInfo, screen: Rect, home: String?): Element? {
+        val label = own(node) ?: node.hintText?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_TEXT)
+            ?: descendants(node) ?: return null
+        val at = Rect().also(node::getBoundsInScreen)
+        if (!at.intersect(screen)) return null
+        fun across(px: Int) = (px - screen.left) * 1000 / screen.width()
+        fun down(py: Int) = (py - screen.top) * 1000 / screen.height()
+        return Element(label, across(at.left), down(at.top), across(at.right), down(at.bottom), place(node, home), state(node))
+    }
+
+    /** A settings row often holds the switch rather than being one. */
+    private fun state(node: AccessibilityNodeInfo): Boolean? {
+        val pending = ArrayDeque<AccessibilityNodeInfo>().apply { add(node) }
+        var seen = 0
+        while (pending.isNotEmpty() && seen++ < 12) {
+            val next = pending.removeFirst()
+            if (next.isCheckable) return next.isChecked
+            for (i in 0 until next.childCount) next.getChild(i)?.let(pending::addLast)
+        }
+        return null
     }
 
     /**
-     * The label of the element under a tap at ([x], [y]) in 0..1000 coordinates: the text of the
+     * The element under a tap at ([x], [y]) in 0..1000 coordinates. Its label is the text of the
      * nearest clickable ancestor of the deepest node there, or its descendants' text. Null when
      * there is none (an unlabelled icon).
      */
-    fun labelAt(ax: DashWindows, screen: Rect, x: Int, y: Int): String? = try {
+    fun touchedAt(ax: DashWindows, screen: Rect, x: Int, y: Int): Touched? = try {
         val px = screen.left + x * screen.width() / 1000
         val py = screen.top + y * screen.height() / 1000
-        val root = ax.windows.firstOrNull { it.isFocused }?.root
+        val root = root(ax)
         if (root == null) null else {
             val path = mutableListOf(root)
             val bounds = Rect()
@@ -77,7 +132,7 @@ internal object ScreenReader {
                 }
             }
             val target = path.lastOrNull { it.isClickable || it.isLongClickable } ?: path.last()
-            own(target) ?: descendants(target)
+            Touched(own(target) ?: descendants(target), place(target, home(ax)))
         }
     } catch (e: Exception) { null }
 

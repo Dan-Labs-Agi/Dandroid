@@ -76,8 +76,8 @@ private fun Context.still() = ImageView(this).apply {
     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
 }
 
-/** A static introduction: the mascot, a greeting and one button. */
-internal class WelcomeView(context: Context, next: () -> Unit) : LinearLayout(context) {
+/** A static introduction: the mascot, a greeting, the iOS waitlist and Next. */
+internal class WelcomeView(context: Context, waitlist: () -> Unit = {}, next: () -> Unit) : LinearLayout(context) {
     init {
         orientation = VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
@@ -90,6 +90,8 @@ internal class WelcomeView(context: Context, next: () -> Unit) : LinearLayout(co
         addView(context.label(context.getString(R.string.welcome_detail), size = 17),
             LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(16) })
         addView(Space(context), LayoutParams(MATCH_PARENT, 0, 1f))
+        addView(context.pill(context.getString(R.string.ios_waitlist), false, waitlist),
+            LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = context.dp(12) })
         addView(context.pill(context.getString(R.string.next), tap = next), MATCH_PARENT, WRAP_CONTENT)
     }
 }
@@ -107,12 +109,20 @@ private fun Context.illustration(scene: Scene) = FrameLayout(this).apply {
 
 /** The two account and access steps share a title, illustration and footer. */
 internal class SetupView(
-    context: Context, access: Boolean, back: () -> Unit, private val primary: () -> Unit, skip: () -> Unit
+    context: Context, access: Boolean, back: () -> Unit, private val primary: () -> Unit, skip: () -> Unit,
+    alternative: Pair<String, () -> Unit>? = null
 ) : LinearLayout(context) {
     private val heading = context.title("")
     private val detail = context.label("").apply { accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE }
     private val action = context.pill("", tap = primary)
-    private val later = context.pill(if (access) "Skip for now" else context.getString(R.string.connect_glasses), false, skip)
+    private val later = context.pill(if (access) "Skip for now" else context.getString(R.string.glasses_testing), false, skip).apply {
+        // Glasses are still being tested, so nobody can open them from here yet.
+        if (!access) {
+            isEnabled = false
+            alpha = .5f
+        }
+    }
+    private val other = alternative?.let { (label, tap) -> context.pill(label, false, tap) }
     private val center: FrameLayout
 
     init {
@@ -138,6 +148,7 @@ internal class SetupView(
         addView(center, LayoutParams(MATCH_PARENT, context.dp(180), 1f))
         addView(detail, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = context.dp(20) })
         addView(action, MATCH_PARENT, WRAP_CONTENT)
+        other?.let { addView(it, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(12) }) }
         addView(later, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(12) })
     }
 
@@ -182,6 +193,7 @@ internal class SetupView(
         action.isEnabled = !busy
         action.alpha = if (busy) .6f else 1f
         later.visibility = if (canSkip) VISIBLE else GONE
+        other?.visibility = later.visibility
     }
 }
 
