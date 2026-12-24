@@ -21,9 +21,15 @@ object Bench {
     private const val DIR = "bench"
     private var lastAction: String? = null
 
+    /**
+     * Prepares the file for a run. Never truncates: each task starts its own service instance with
+     * the same run id, so wiping here would delete the previous task's lines. The runner removes the
+     * file once, before the first task.
+     */
     fun start(context: Context, run: String) {
         val dir = File(context.filesDir, DIR).apply { mkdirs() }
-        File(dir, "$run.jsonl").writeText("")
+        val file = File(dir, "$run.jsonl")
+        if (!file.exists()) file.createNewFile()
         lastAction = null
     }
 

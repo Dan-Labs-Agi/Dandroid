@@ -19,6 +19,9 @@ PER_TASK_TIMEOUT="${PER_TASK_TIMEOUT:-180}"
 
 adb wait-for-device
 adb shell am force-stop "$PKG" >/dev/null 2>&1
+mkdir -p bench-out
+# One clean file per run; the app never truncates it, because every task restarts the service.
+adb shell "run-as $PKG rm -f files/bench/$RUN.jsonl" >/dev/null 2>&1
 
 count=$(python3 -c "import json;print(len(json.load(open('$TASKS'))['tasks']))")
 echo "run=$RUN package=$PKG tasks=$count"
