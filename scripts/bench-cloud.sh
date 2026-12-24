@@ -47,7 +47,8 @@ PY
   done
   if [ "${done_line:-0}" -lt "$((i + 1))" ] 2>/dev/null; then
     echo "    no completion line within ${PER_TASK_TIMEOUT}s; recording as timeout"
-    adb shell am start-foreground-service -n "$SERVICE" --es action stop >/dev/null 2>&1
+    # The service checks the intent action, not an extra.
+    adb shell am start-foreground-service -n "$SERVICE" -a stop >/dev/null 2>&1
     adb shell am force-stop "$PKG" >/dev/null 2>&1
   fi
 done
