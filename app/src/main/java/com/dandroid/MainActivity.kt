@@ -479,6 +479,10 @@ class MainActivity : ComponentActivity() {
             checkUpdates()
             true
         }
+        options.menu.add(R.string.cloud_brain_menu).setOnMenuItemClickListener {
+            CloudBrainSettings.dialog(this) {}
+            true
+        }
         options.menu.add(R.string.vault_menu).setOnMenuItemClickListener {
             startActivity(Intent(this, VaultActivity::class.java))
             true
