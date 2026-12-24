@@ -1,1 +1,1 @@
-First Dandroid release, with the Dandroid mascot and a simpler setup.
+First Dash release, with the Dash mascot and a simpler setup.

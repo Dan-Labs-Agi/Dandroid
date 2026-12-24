@@ -1,5 +1,5 @@
 <resources>
     <!-- Distinguish the two services when testing alongside a release install. -->
-    <string name="app_name" translatable="false">Dandroid Dev</string>
-    <string name="controls_name" translatable="false">Dandroid Controls (Dev)</string>
+    <string name="app_name" translatable="false">Dash Dev</string>
+    <string name="controls_name" translatable="false">Dash Controls (Dev)</string>
 </resources>

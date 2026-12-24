@@ -1,4 +1,4 @@
-# plan2 — safety, lifecycle and a secrets vault for the Dandroid agent
+# plan2 — safety, lifecycle and a secrets vault for the Dash agent
 
 Companion to `PLAN_MOBILE.md` (the Sico-GUI-2B on-phone agent). That plan covers *how the agent works*;
 this one covers *how it stays safe and keeps running*. Status: **plan only, nothing built.** 2026-12-19.
@@ -61,7 +61,7 @@ user/Sico: input_text "{{vault:wifi_home}}"
 | **Tink + Android Keystore** (`com.google.crypto.tink:tink-android`) | Apache-2.0 | Small, in-app AEAD with a Keystore-held master key. About 100 lines for a `Vault` | **Recommended.** Works offline, no server, no extra app |
 | **`androidx.biometric`** | Apache-2.0 | Per-use unlock gate (`BiometricPrompt`) | **Use with Tink** |
 | SQLCipher for Android | BSD-style | Encrypted database for many entries | Only if the vault grows past a few dozen items |
-| Bitwarden / KeePassDX autofill | GPL-3.0 | Uses a real password manager through the Android Autofill framework | Good for logins, but **you tap the autofill prompt**, so it is not agent-driven, and GPL needs a license check against Dandroid's MIT |
+| Bitwarden / KeePassDX autofill | GPL-3.0 | Uses a real password manager through the Android Autofill framework | Good for logins, but **you tap the autofill prompt**, so it is not agent-driven, and GPL needs a license check against Dash's MIT |
 | Jetpack `EncryptedSharedPreferences` | Apache-2.0 | Was the usual choice | **Skip.** As far as I know it is deprecated |
 
 \*Licenses from memory; confirm before adopting.
@@ -71,7 +71,7 @@ user/Sico: input_text "{{vault:wifi_home}}"
 - **No clipboard**, ever. Type with `ACTION_SET_TEXT` only.
 - **Per-entry binding:** each entry lists `allowedPackages` (and optionally field hints). A fill in any other app is refused.
 - **Biometric per use** (or one unlock valid for a short window the user sets). No biometric ⇒ no fill.
-- **Single exception to the password-field refusal.** Today `SkydiveWindows.target()` and `SkydiveEditor` refuse password fields. `VaultFill` is the only path allowed through, and only when package, entry kind and biometric all pass.
+- **Single exception to the password-field refusal.** Today `DashWindows.target()` and `DashEditor` refuse password fields. `VaultFill` is the only path allowed through, and only when package, entry kind and biometric all pass.
 - **Entry kinds:** `LOGIN`, `WIFI`, `NOTE` are fillable. **`PAYMENT_PIN`, `CVV`, `OTP` are not** in v1 (decision I5).
 - **The model may see labels** (`wifi_home`, `bank_login`) so it can choose an entry, **never values**.
 - **Entry by typing in the app only.** Never by voice (I9).
@@ -89,16 +89,16 @@ user/Sico: input_text "{{vault:wifi_home}}"
 ## 4. Implementation prompts
 
 Each prompt stands alone. Paths are current as of 2026-12-19:
-agent code in `app/src/main/java/com/dandroid/agent/`, accessibility code in
-`kernel/service/src/com/dandroid/skydive/`. Read the named files before editing. Add JVM unit tests under
-`app/src/test/java/com/dandroid/agent/`. Do not weaken any existing refusal in `SkydiveWindows.target()`.
+agent code in `app/src/main/java/com/dash/agent/`, accessibility code in
+`kernel/service/src/com/dash/control/`. Read the named files before editing. Add JVM unit tests under
+`app/src/test/java/com/dash/agent/`. Do not weaken any existing refusal in `DashWindows.target()`.
 
 ### P1 — Lock lifecycle: pause and resume (I1, I3)
 
 ```
-Task: make the agent survive the screen locking, in /app/src/main/java/com/dandroid/agent/.
-Today SkydiveForeground registers ACTION_SCREEN_OFF and ends the session ("Screen locked");
-SkydiveWindows.target() returns null when KeyguardManager.isKeyguardLocked or !PowerManager.isInteractive.
+Task: make the agent survive the screen locking, in /app/src/main/java/com/dash/agent/.
+Today DashForeground registers ACTION_SCREEN_OFF and ends the session ("Screen locked");
+DashWindows.target() returns null when KeyguardManager.isKeyguardLocked or !PowerManager.isInteractive.
 Keep both safety behaviours (no UI control while locked) but change what happens to the task.
 1. Add a RunState machine in Orchestrator.kt: RUNNING, PAUSED_LOCKED, STOPPED. ACTION_SCREEN_OFF moves
    RUNNING -> PAUSED_LOCKED instead of ending. The history and current task are kept in memory.
@@ -115,7 +115,7 @@ Do NOT attempt to unlock the device or interact with the keyguard.
 ### P2 — Deterministic system commands (I2)
 
 ```
-Task: add CommandRouter.kt in /app/src/main/java/com/dandroid/agent/, run BEFORE Sico on every task.
+Task: add CommandRouter.kt in /app/src/main/java/com/dash/agent/, run BEFORE Sico on every task.
 Match the user's task (typed or transcribed) against a small fixed set: "lock the phone", "go home",
 "go back", "volume up/down", "do not disturb on/off", "open recents". Use strict phrase matching; no model call.
 Execute via AccessibilityService.performGlobalAction (GLOBAL_ACTION_LOCK_SCREEN for lock, API 28+) or
@@ -128,12 +128,12 @@ Handled result skips Sico (use the existing fake Executor in OrchestratorTest).
 ### P3 — SafetyPolicy gate (I4)
 
 ```
-Task: create SafetyPolicy.kt in /app/src/main/java/com/dandroid/agent/ and call it in Orchestrator
+Task: create SafetyPolicy.kt in /app/src/main/java/com/dash/agent/ and call it in Orchestrator
 between ActionParser and ActionExecutor. Sico output is untrusted.
 Inputs: parsed Action, foreground package, a snapshot of visible node text, run counters.
 Outputs: Allow, Confirm(reason), or Deny(reason).
 Rules: only the 12 actions in Action.kt are allowed; coordinates must be 0..1000; Deny any action when the
-foreground package is on the blocklist (P4); Deny while locked; Deny on Dandroid's own windows; stop after 40
+foreground package is on the blocklist (P4); Deny while locked; Deny on Dash's own windows; stop after 40
 actions or 10 minutes; stop after the same action 3 times with no screen change; Confirm per P6.
 Never rely on the model's text to decide. Add the blocklist as a data file, not code.
 Tests: one test per rule, plus a fuzz test that random Sico-like strings never produce an Allow for a
@@ -143,7 +143,7 @@ denied package.
 ### P4 — Payments hard stop (I5)
 
 ```
-Task: add PaymentGuard.kt in /app/src/main/java/com/dandroid/agent/.
+Task: add PaymentGuard.kt in /app/src/main/java/com/dash/agent/.
 Detect a payment context from (a) foreground package in a data-file blocklist (seed with UPI/payments apps
 such as com.google.android.apps.nbu.paisa.user, com.phonepe.app, net.one97.paytm, in.org.npci.upiapp — verify
 each with `adb shell pm list packages` before shipping) and (b) screen text from the accessibility tree
@@ -158,7 +158,7 @@ order number that fails Luhn).
 ### P5 — Local-only routing for sensitive screens (I6, I10)
 
 ```
-Task: create SensitivityDetector.kt and Router.kt in /app/src/main/java/com/dandroid/agent/.
+Task: create SensitivityDetector.kt and Router.kt in /app/src/main/java/com/dash/agent/.
 SensitivityDetector.check(screenSnapshot): Sensitive | NotSensitive | Unsure, computed ON-DEVICE from the
 accessibility tree and foreground package only (no image upload). Sensitive signals: PaymentGuard hit, a
 password or numeric-password field, text matching OTP / PIN / CVV / password, a banking-package blocklist.
@@ -173,7 +173,7 @@ history never contains the raw text of a Sensitive step.
 ### P6 — Offline risky-action confirmation (I7)
 
 ```
-Task: add RiskClassifier.kt in /app/src/main/java/com/dandroid/agent/ used by SafetyPolicy.
+Task: add RiskClassifier.kt in /app/src/main/java/com/dash/agent/ used by SafetyPolicy.
 Offline there is no OpenAI `risky` flag, so classify locally. Inputs: Sico's <summary>, the text of the node
 at the tap point and its parents, and the visible button labels. Risky verbs (English, plus Hindi/Hinglish
 equivalents): send, post, share, pay, transfer, delete, remove, install, uninstall, buy, order, submit,
@@ -220,7 +220,7 @@ This also covers the work.md rule: "a private fact reaching the cloud rules out 
 ### P9 — The vault with blind fill (I11)
 
 ```
-Task: add a Vault in /app/src/main/java/com/dandroid/agent/vault/ (Vault.kt, VaultEntry.kt, VaultFill.kt).
+Task: add a Vault in /app/src/main/java/com/dash/agent/vault/ (Vault.kt, VaultEntry.kt, VaultFill.kt).
 Dependencies: com.google.crypto.tink:tink-android and androidx.biometric:biometric (both open source).
 1. Storage: Tink AEAD with an AndroidKeysetManager master key in the Android Keystore. Entries:
    {id, label, kind: LOGIN|WIFI|NOTE, ciphertext, allowedPackages[]}. Backup excluded (check backup.xml).
@@ -271,7 +271,7 @@ Report any place the value could leak that the tests cannot reach.
 | Prompt | Status | Where |
 |---|---|---|
 | P1 lock pause/resume | Built, wired, unit-tested. Device behaviour of MediaProjection on lock untested: if Android ends sharing, the task stops with a clear message instead of using a stale frame | `LockGate.kt`, `Orchestrator.kt`, `AgentForeground.kt`, `ScreenSource.kt` |
-| P1 online mode (Skydive) | Built, compiles, **untested on device**. Lock pauses the session instead of ending it: voice keeps going, phone control and video are refused until the user unlocks. If Android ends screen sharing on lock, the session ends with that reason | `kernel/.../SkydiveForeground.kt`, `SkydivePeer.kt` |
+| P1 online mode (Skydive) | Built, compiles, **untested on device**. Lock pauses the session instead of ending it: voice keeps going, phone control and video are refused until the user unlocks. If Android ends screen sharing on lock, the session ends with that reason | `kernel/.../DashForeground.kt`, `DashPeer.kt` |
 | P2 system commands | Built, wired into the task dialog, matcher unit-tested | `CommandRouter.kt`, `SystemCommands.kt`, `MainActivity.kt` |
 | P3 SafetyPolicy | Built, wired, unit-tested | `safety/SafetyPolicy.kt`, `ScreenReader.kt` |
 | P4 payments | Built, wired, unit-tested. **Package list from memory: verify on device** | `safety/PaymentGuard.kt`, `safety/SafetyLists.kt` |

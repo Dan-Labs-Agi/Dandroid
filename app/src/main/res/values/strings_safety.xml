@@ -6,10 +6,10 @@
     <string name="agent_paused_locked">Paused: unlock your phone to continue</string>
     <string name="agent_resumed">Unlocked. Continuing…</string>
     <string name="session_paused_title">Paused: phone locked</string>
-    <string name="session_paused_text">Still listening. Unlock to let Dandroid use your phone again.</string>
+    <string name="session_paused_text">Still listening. Unlock to let Dash use your phone again.</string>
     <string name="agent_handoff">Finish this yourself: %1$s</string>
     <string name="command_done">Done</string>
-    <string name="command_failed">Couldn\'t do that. Is Dandroid Controls turned on?</string>
+    <string name="command_failed">Couldn\'t do that. Is Dash Controls turned on?</string>
 
     <!-- plan2 P9: vault -->
     <string name="vault_menu">Vault</string>

@@ -1,6 +1,6 @@
-# PLAN_MOBILE — on-device mobile-use agent inside Dandroid
+# PLAN_MOBILE — on-device mobile-use agent inside Dash
 
-A second agent mode for Dandroid, **hybrid by design**: **Sico-GUI runs locally through QVAC as one
+A second agent mode for Dash, **hybrid by design**: **Sico-GUI runs locally through QVAC as one
 continuous streaming loop** (screen in → action out → execute → repeat) and chooses every UI action; the
 existing accessibility service executes them. The loop works **fully offline** with no network at all.
 When online, OpenAI can sit on top as an optional planner/verifier that feeds Sico one instruction at a
@@ -48,8 +48,8 @@ only be settled by running it on a phone. That run is Gate 0 (§2) and blocks al
 | Vision projector | Qwen3.5 ViT (patch 16, merge 2 → one token per 32×32 px). Projector frozen during fine-tune. Community mmproj GGUFs exist: f16 205 MB, Q8_0 116 MB | `projectionModelSrc` in `modelConfig`; images passed as file paths (`QvacContentPart.Media(path)`). Documented VLMs: Qwen3-VL, SmolVLM2, Qwen2.5-Omni. Qwen3.5 vision is **not** on the documented list | **Biggest unknown.** fabric's mtmd must support the Qwen3.5 projector. Must test |
 | Custom model loading | No official GGUF; three community repos | JS docs: `modelSrc` takes a local path, HTTPS URL or registry constant. Kotlin examples only show registry constants, but the helper takes a plain `src` string | **Probably OK.** Must test a HuggingFace URL and a local path from Kotlin |
 | Action format | Plain text: `<think>…</think><summary>…</summary><tool_call>{JSON}</tool_call>`. 12 actions, coordinates normalised 0–1000 | Token stream; also has grammar / `json_schema` options | **OK, with one rule:** do **not** enable QVAC tool mode. The GGUF template's tool format is Qwen XML (`<function=…>`), which is not what Sico was trained to emit. We send Sico's own system prompt and parse raw text |
-| Build | — | arm64-v8a only, API 29+, compileSdk 36+, Kotlin 2.3+ | **OK.** Dandroid is arm64-only, minSdk 33, compileSdk 37, Kotlin 2.3.10 |
-| License | MIT (plus base model's licence) | Apache-2.0 | OK with Dandroid's MIT |
+| Build | — | arm64-v8a only, API 29+, compileSdk 36+, Kotlin 2.3+ | **OK.** Dash is arm64-only, minSdk 33, compileSdk 37, Kotlin 2.3.10 |
+| License | MIT (plus base model's licence) | Apache-2.0 | OK with Dash's MIT |
 
 Facts that shape the design:
 
@@ -131,7 +131,7 @@ make it work and measure; the numbers then decide how far optimization has to go
 
 **Setup order (do each only after the previous passes):**
 
-1. **Dev build on the phone.** Add the QVAC repo + JitPack, build the debug APK (`Dandroid Dev`), install
+1. **Dev build on the phone.** Add the QVAC repo + JitPack, build the debug APK (`Dash Dev`), install
    with `adb install -r -g`. Passes G1. The phone is already connected and the accessibility service and
    mic are already granted, so no permission work is left.
 2. **Get the model files onto the phone.** Download the 2B Q4_K_M GGUF and the mmproj from
@@ -173,7 +173,7 @@ make it work and measure; the numbers then decide how far optimization has to go
 
 ---
 
-## 3. How it fits into Dandroid
+## 3. How it fits into Dash
 
 Reuse what exists; add one package; touch the Skydive code in three small places.
 
@@ -181,13 +181,13 @@ Reuse what exists; add one package; touch the Skydive code in three small places
 
 | Existing | Used for |
 |---|---|
-| `SkydiveWindows` (accessibility service) | Gesture dispatch, global actions, `target()` safety gate: refuses on lock screen, password fields, permission/installer dialogs and Dandroid's own windows |
-| `SkydiveGesture.apply(method, params, width, height, done)` | Taps, long-presses, drags. It scales from "picture" coordinates, so passing `width = height = 1000` consumes Sico's 0–1000 coordinates **directly**, with no conversion code |
-| `SkydiveEditor.apply(...)` | Text entry and Enter, with the existing password-field refusal |
-| `SkydiveOverlays` / `SkydivePointer` | The on-screen cursor showing where the agent taps |
+| `DashWindows` (accessibility service) | Gesture dispatch, global actions, `target()` safety gate: refuses on lock screen, password fields, permission/installer dialogs and Dash's own windows |
+| `DashGesture.apply(method, params, width, height, done)` | Taps, long-presses, drags. It scales from "picture" coordinates, so passing `width = height = 1000` consumes Sico's 0–1000 coordinates **directly**, with no conversion code |
+| `DashEditor.apply(...)` | Text entry and Enter, with the existing password-field refusal |
+| `DashOverlays` / `DashPointer` | The on-screen cursor showing where the agent taps |
 | `MainActivity.share()` flow | MediaProjection consent |
 | `ChatLogin`'s Keystore AES-GCM pattern | Storing the OpenAI key encrypted; prefs are already excluded from backup |
-| `HttpsURLConnection` (as in `SkydiveSignaling`) | OpenAI calls. No new HTTP dependency |
+| `HttpsURLConnection` (as in `DashSignaling`) | OpenAI calls. No new HTTP dependency |
 
 **New package** `app/src/main/java/inc/fun/joyride/agent/`
 
@@ -195,7 +195,7 @@ Reuse what exists; add one package; touch the Skydive code in three small places
 agent/
   Action.kt            sealed Action types + AgentState, StepResult        (contract, frozen first)
   ActionParser.kt      Sico text → Action; strict validation
-  ActionExecutor.kt    Action → SkydiveGesture / SkydiveEditor / global actions
+  ActionExecutor.kt    Action → DashGesture / DashEditor / global actions
   ScreenSource.kt      MediaProjection → ImageReader → latest Bitmap, JPEG, settle detection
   SicoExecutor.kt      QVAC client: load, warm, predict(task, history, jpegPath), cancel
   SicoPrompt.kt        Sico system prompt (MIT, from microsoft/Sico) + user message builder
@@ -211,8 +211,8 @@ agent/
 
 **Small edits to existing files**
 
-1. `SkydiveWindows.kt`: it calls `SkydiveForeground.active` directly. Introduce a 3-method interface
-   (`ControlSession { end(); observe(); interruptInput() }`) implemented by both `SkydiveForeground` and
+1. `DashWindows.kt`: it calls `DashForeground.active` directly. Introduce a 3-method interface
+   (`ControlSession { end(); observe(); interruptInput() }`) implemented by both `DashForeground` and
    `AgentForeground`, so a user touch pauses the local agent the same way it interrupts Skydive.
 2. `MainActivity.kt`: one entry point to `AgentActivity` on the home page; refuse to start one mode while
    the other is live.
@@ -220,7 +220,7 @@ agent/
    `settings.gradle.kts` / `app/build.gradle.kts`: QVAC repo + JitPack (restricted to
    `com.github.holepunchto.*`), Compose compiler plugin, Compose BOM, the two consumer keep rules.
 
-The JS runtime in `kernel/runtime/skydive/` is not touched. Skydive mode keeps working unchanged.
+The JS runtime in `kernel/runtime/dash/` is not touched. Skydive mode keeps working unchanged.
 
 **Build side-effects to accept:** larger APK (QVAC native libs + Bare runtime; size unknown until G1), a
 vendored binary Maven repo, and JitPack. That almost certainly breaks the F-Droid reproducible-build setup
@@ -292,13 +292,13 @@ data class Prediction(val action: Action, val summary: String, val raw: String, 
 
 | Sico action | Android execution |
 |---|---|
-| `click` | `SkydiveGesture.apply("click", {x,y}, 1000, 1000)` |
+| `click` | `DashGesture.apply("click", {x,y}, 1000, 1000)` |
 | `long_press` | same with `mouse_button:"right"` (existing 600 ms press; raise to 1000 ms to match Sico's harness if G4 shows misses) |
 | `double_tap` | two clicks, second on the first's completion |
 | `drag` | `apply("drag", {from_x,from_y,to_x,to_y})` (existing 200 ms stroke; Sico's harness uses 400 ms) |
 | `scroll` | drag from screen centre; `down` = finger moves up, 40% of the width as in Sico's harness |
-| `input_text` | `SkydiveEditor.apply(...)`: Unicode-safe, unlike the harness's `adb input text` |
-| `keyboard_enter` | `SkydiveEditor.apply` with key `enter` |
+| `input_text` | `DashEditor.apply(...)`: Unicode-safe, unlike the harness's `adb input text` |
+| `keyboard_enter` | `DashEditor.apply` with key `enter` |
 | `navigate_back` / `navigate_home` | `performGlobalAction` |
 | `wait` | wait for screen settle, max 2 s |
 | `answer` / `status` | no device action; handed to the orchestrator |
@@ -375,7 +375,7 @@ on which devices. "Very fast" depends on that measurement more than on anything 
 | User touches the screen | Agent pauses (existing `TYPE_TOUCH_INTERACTION_START` hook), resume from the UI |
 | Screen off / lock / rotation | End run (same as Skydive) |
 | Risky steps (send, pay, delete, install, share, post) | Hybrid: OpenAI sets `risky`. **Offline there is no such flag, so `SafetyPolicy` must catch risky actions itself** (keyword and target checks on the screen text and Sico's `<summary>`, e.g. Send, Pay, Delete, Install) and ask for confirmation. This is weaker than the cloud check and is a known gap (§7) |
-| Never automated | Password fields, permission and installer dialogs, Dandroid itself (all already enforced by `SkydiveWindows.target()`) |
+| Never automated | Password fields, permission and installer dialogs, Dash itself (all already enforced by `DashWindows.target()`) |
 | Privacy | **Offline: nothing leaves the phone.** Hybrid: first run states plainly that screenshots go to OpenAI during a task, and spoken tasks go to Gemini for speech-to-text. Screenshots stay in memory and one overwritten cache file; logs keep action text, not images |
 
 ---
