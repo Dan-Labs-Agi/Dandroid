@@ -133,7 +133,8 @@ class AgentForeground : Service() {
                             }
                         },
                         // With no pixels, progress is measured on the tree: same text, same screen.
-                        fingerprint = { withContext(Dispatchers.Main) { ScreenReader.read(ax).joined.hashCode().toLong() } },
+                        // Non-suspend by contract, and the orchestrator already runs on Main.
+                        fingerprint = { ScreenReader.read(ax).joined.hashCode().toLong() },
                         execute = { action ->
                             shown.targetChanged(runCatching { ax.target() }.getOrNull() != null)
                             executor.execute(action)
