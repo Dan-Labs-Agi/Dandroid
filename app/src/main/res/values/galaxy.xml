@@ -1,5 +1,5 @@
 <resources>
-    <string name="galaxy_hint">Installed apps → %1$s\nBlocked? Return to Dandroid.</string>
+    <string name="galaxy_hint">Installed apps → %1$s\nBlocked? Return to Dash.</string>
     <string name="galaxy_help">If Android showed a restriction warning, go to App info → ⋮ → Allow restricted settings.\nIn Accessibility, open Installed apps → %1$s and use the top switch.</string>
     <string name="galaxy_retry">Scroll to Installed apps and find %1$s. Turn on the top switch, then review the prompt.</string>
 </resources>

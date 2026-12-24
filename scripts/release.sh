@@ -25,6 +25,6 @@ apk="$out/app-release.apk"
 "$tools/zipalign" -c -P 16 4 "$apk"
 "$tools/apksigner" verify --verbose --print-certs "$apk"
 cd "$out"
-cp app-release.apk dandroid.apk
-shasum -a 256 dandroid.apk > dandroid.apk.sha256
-shasum -a 256 -c dandroid.apk.sha256
+cp app-release.apk dash.apk
+shasum -a 256 dash.apk > dash.apk.sha256
+shasum -a 256 -c dash.apk.sha256

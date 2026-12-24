@@ -29,40 +29,6 @@ fun fetchVerifiedZip(zip: File, hash: String, url: String, offline: Boolean) {
     }
 }
 
-val qvacVersion = "0.27.0"
-tasks.register("prepareQvac") {
-    description = "Populate the local QVAC Maven repository before building the app."
-    val repo = rootProject.file("third_party/qvac-maven")
-    val zip = rootProject.file(".gradle/qvac/qvac-sdk-android-vision-$qvacVersion-maven.zip")
-    val contents = zipTree(zip)
-    val offline = gradle.startParameter.isOffline
-    doLast {
-        val modules = mapOf("android-vision" to "aar", "kotlin" to "jar", "kotlin-android" to "aar")
-        if (modules.all { (name, type) ->
-            val id = "qvac-sdk-$name"
-            val base = "io/tether/$id/$qvacVersion/$id-$qvacVersion"
-            listOf("pom", "module", type).all { repo.resolve("$base.$it").isFile }
-        }) return@doLast
-
-        fetchVerifiedZip(zip, "75df94f4179b3952b06d19e576a09a7d0357340eedd79621b58a73806ac3f0f4",
-            "https://github.com/tetherto/qvac/releases/download/sdk-v$qvacVersion/${zip.name}", offline)
-        contents.visit {
-            if (!isDirectory) {
-                val target = repo.resolve(path)
-                if (!target.exists()) copyTo(target)
-            }
-        }
-    }
-}
-
-// QVAC requests v0.2.+ for both JitPack modules. Use the versions from the working Android build.
-configurations.configureEach {
-    resolutionStrategy.force(
-        "com.github.holepunchto.bare-kit-kotlin:bare-kit-kotlin:v0.2.10",
-        "com.github.holepunchto.bare-stow-host-kotlin:bare-stow-host-kotlin:v0.2.4"
-    )
-}
-
 // Keep the pinned model out of Git, but inside every APK for offline wake detection.
 val wakeModel = "vosk-model-small-en-us-0.15"
 val wakeHash = "30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498"
@@ -88,7 +54,7 @@ val prepareWakeAssets = tasks.register<Sync>("prepareWakeAssets") {
 tasks.named("preBuild") { dependsOn(prepareWakeAssets) }
 
 android {
-    namespace = "com.dandroid"
+    namespace = "com.dash"
     compileSdk = 37
     // F-Droid requires the APK signature block to omit Play dependency metadata.
     dependenciesInfo { includeInApk = false }
@@ -99,8 +65,8 @@ android {
         minSdk = 33
         targetSdk = 37
         // CI release builds pass these (see .github/workflows/release.yml); local builds keep the defaults.
-        versionCode = providers.environmentVariable("DANDROID_VERSION_CODE").orNull?.takeIf { it.isNotBlank() }?.toInt() ?: 26
-        versionName = providers.environmentVariable("DANDROID_VERSION_NAME").orNull ?: "0.1.25"
+        versionCode = providers.environmentVariable("DASH_VERSION_CODE").orNull?.takeIf { it.isNotBlank() }?.toInt() ?: 27
+        versionName = providers.environmentVariable("DASH_VERSION_NAME").orNull ?: "0.1.26"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -162,8 +128,6 @@ dependencies {
     implementation("io.github.webrtc-sdk:android:150.7871.10")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.alphacephei:vosk-android:0.3.75")
-    // On-device Sico-GUI inference (offline mode).
-    implementation("io.tether:qvac-sdk-android-vision:$qvacVersion")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")

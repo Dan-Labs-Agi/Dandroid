@@ -1,52 +1,52 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <string name="app_name" translatable="false">Dandroid</string>
-    <string name="skydive_access_title">Skydive isn\'t available on your account</string>
-    <string name="skydive_access_detail">Skydive is available with ChatGPT Pro in supported regions outside the EU, Switzerland and the UK. <a href="https://openai.com/index/meet-skydive/">Learn&#160;more</a></string>
-    <string name="skydive_access_reason">Server said: %1$s</string>
+    <string name="app_name" translatable="false">Dash</string>
+    <string name="dash_access_title">Skydive isn\'t available on your account</string>
+    <string name="dash_access_detail">Skydive is available with ChatGPT Pro in supported regions outside the EU, Switzerland and the UK. <a href="https://openai.com/index/meet-skydive/">Learn&#160;more</a></string>
+    <string name="dash_access_reason">Server said: %1$s</string>
     <string name="switch_account">Switch account or workspace</string>
-    <string name="controls_name">Dandroid Controls</string>
-    <string name="controls_wait">Connecting to Dandroid Controls…</string>
-    <string name="controls_timeout">Dandroid Controls didn’t connect. Tap Start to try again.</string>
-    <string name="controls_hint">Tap %1$s.\nBlocked? Return to Dandroid.</string>
+    <string name="controls_name">Dash Controls</string>
+    <string name="controls_wait">Connecting to Dash Controls…</string>
+    <string name="controls_timeout">Dash Controls didn’t connect. Tap Start to try again.</string>
+    <string name="controls_hint">Tap %1$s.\nBlocked? Return to Dash.</string>
     <string name="more_options">More options</string>
     <string name="connect_glasses">Connect Dan glasses</string>
     <string name="glasses_task_online">Phone tasks from Dan glasses require Online mode. Switch to Online and ask again.</string>
     <string name="replay_setup">Replay setup</string>
     <string name="sign_out">Sign out</string>
-    <string name="widget_name">Start Dandroid</string>
-    <string name="widget_description">Start a Dandroid session.</string>
+    <string name="widget_name">Start Dash</string>
+    <string name="widget_description">Start a Dash session.</string>
     <string name="add_widget">Add Widget to Home</string>
     <string name="add_tile">Add to Quick Settings</string>
     <string name="tile_active">Active</string>
     <string name="tile_inactive">Inactive</string>
-    <string name="tile_already_added">Dandroid is already in Quick Settings.</string>
-    <string name="manual_tile">Open Quick Settings, tap Edit, and add Dandroid.</string>
-    <string name="manual_widget">Touch and hold an empty spot on your Home screen, then choose Widgets → Dandroid → Start Dandroid.</string>
+    <string name="tile_already_added">Dash is already in Quick Settings.</string>
+    <string name="manual_tile">Open Quick Settings, tap Edit, and add Dash.</string>
+    <string name="manual_widget">Touch and hold an empty spot on your Home screen, then choose Widgets → Dash → Start Dash.</string>
     <!-- The animation paints each dot independently. -->
     <string name="connecting" tools:ignore="TypographyEllipsis">Connecting...</string>
     <string name="listening">Listening</string>
     <string name="voice_greeting">"Let's go!"</string>
     <string name="working">Working</string>
-    <string name="access">During a session, Dandroid reads the focused window, taps, swipes and edits text on your behalf. Screen sharing starts separately. Return to Dandroid and tap Stop to end control.</string>
-    <string name="greeting">"Hi, I'm Dandroid."</string>
+    <string name="access">During a session, Dash reads the focused window, taps, swipes and edits text on your behalf. Screen sharing starts separately. Return to Dash and tap Stop to end control.</string>
+    <string name="greeting">"Hi, I'm Dash."</string>
     <string name="welcome_detail">Ask me to do anything on your phone and I\'ll do it for you.</string>
     <string name="next">Next</string>
-    <string name="sharing_notice">While in use, Dandroid shares microphone and screen input with ChatGPT.</string>
-    <string name="enable_controls">Turn on %1$s to let Dandroid use any apps you have installed.</string>
-    <string name="access_help_title">Did Android block Dandroid?</string>
+    <string name="sharing_notice">While in use, Dash shares microphone and screen input with ChatGPT.</string>
+    <string name="enable_controls">Turn on %1$s to let Dash use any apps you have installed.</string>
+    <string name="access_help_title">Did Android block Dash?</string>
     <string name="access_help">In App info, tap ⋮ and choose\n<b>Allow restricted settings</b>.</string>
     <string name="open_app_info">Open App info</string>
     <string name="retry_title">Back to Accessibility</string>
     <string name="retry_help">Tap <b>^1</b>, then turn on\n<b>Use ^1</b>.</string>
     <string name="still_blocked">Still blocked?</string>
     <string name="open_accessibility">Open Accessibility</string>
-    <string name="start_voice">Start Dandroid with voice</string>
-    <string name="stop_session">Stop Dandroid</string>
-    <string name="session_active">Dandroid is active</string>
+    <string name="start_voice">Start Dash with voice</string>
+    <string name="stop_session">Stop Dash</string>
+    <string name="session_active">Dash is active</string>
     <string name="sign_in_channel">Sign-in</string>
     <string name="signing_in">Signing in to ChatGPT…</string>
-    <string name="return_to_finish">Return to Dandroid to finish signing in. You can close this tab.</string>
-    <string name="login_cancelled">Sign-in didn’t complete. Return to Dandroid to try again.</string>
+    <string name="return_to_finish">Return to Dash to finish signing in. You can close this tab.</string>
+    <string name="login_cancelled">Sign-in didn’t complete. Return to Dash to try again.</string>
     <string name="pill_timeout">Max session length hit</string>
     <string name="mode_online">Online</string>
     <string name="mode_offline">Offline</string>
@@ -54,7 +54,7 @@
     <string name="offline_task_title">What should I do?</string>
     <string name="offline_task_hint">e.g. Turn on Wi-Fi</string>
     <string name="offline_start">Start</string>
-    <string name="offline_active">Dandroid is working offline</string>
+    <string name="offline_active">Dash is working offline</string>
     <string name="offline_loading">Loading the on-device model…</string>
     <string name="offline_loading_percent">Loading the on-device model… %1$d%%</string>
     <string name="offline_ready">On-device model ready · %1$s</string>
@@ -74,17 +74,17 @@
     <string name="update_checking">Checking for updates…</string>
     <string name="update_failed">Couldn’t check for updates. Check your connection.</string>
     <string name="update_latest">You have the latest version (%1$s).</string>
-    <string name="update_available">Dandroid %1$s is available</string>
+    <string name="update_available">Dash %1$s is available</string>
     <string name="update_tap_download">Tap to download and install.</string>
     <string name="update_message">You have %1$s. The download is about %2$d MB.</string>
     <string name="update_download">Download</string>
     <string name="update_later">Later</string>
-    <string name="update_allow_install">Allow Dandroid to install apps, then tap Check for updates again.</string>
+    <string name="update_allow_install">Allow Dash to install apps, then tap Check for updates again.</string>
     <string name="update_downloading">Downloading the update…</string>
-    <string name="update_downloading_title">Downloading Dandroid %1$s</string>
+    <string name="update_downloading_title">Downloading Dash %1$s</string>
     <string name="update_download_failed">The update download failed. Try again later.</string>
-    <string name="update_ready">Dandroid %1$s is ready</string>
+    <string name="update_ready">Dash %1$s is ready</string>
     <string name="update_tap_install">Tap to install.</string>
     <string name="update_debug_build">This is a developer build. Get release versions from the GitHub Releases page.</string>
-    <string name="update_notifications_off">Notifications are off, so Dandroid can’t tell you about new versions. Turn them on in Settings → Apps → Dandroid → Notifications.</string>
+    <string name="update_notifications_off">Notifications are off, so Dash can’t tell you about new versions. Turn them on in Settings → Apps → Dash → Notifications.</string>
 </resources>

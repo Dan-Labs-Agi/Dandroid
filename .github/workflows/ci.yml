@@ -30,11 +30,10 @@ jobs:
           sdk=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin | sort -V | tail -1)
           yes 2>/dev/null | "$sdk/sdkmanager" --licenses > /dev/null
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
-      - name: Cache QVAC SDK and wake model downloads
+      - name: Cache wake model download
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
-            .gradle/qvac
             .gradle/voice
           key: downloads-${{ hashFiles('app/build.gradle.kts') }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -42,8 +41,7 @@ jobs:
           node-version: 24
       - name: Runtime tests
         run: node --test tests/*.test.mjs
-      - name: Fetch QVAC SDK
-        run: ./gradlew --no-daemon :app:prepareQvac
+
       - name: Build debug APK and run unit tests
         run: ./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

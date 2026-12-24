@@ -1,26 +1,26 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Dandroid" width="100%" />
+  <img src="assets/banner.png" alt="Dash" width="100%" />
 </p>
 
 ## How to use
 
-1. Open Dandroid and tap **Next**.
+1. Open Dash and tap **Next**.
 2. Sign in.
-3. Tap **Enable app access**, then turn on **Dandroid Controls** in Android’s Accessibility settings.
+3. Tap **Enable app access**, then turn on **Dash Controls** in Android’s Accessibility settings.
 4. Tap **Start**.
 
 
 
-To add a home screen widget, open the **•••** menu and choose **Add Widget to Home**. Tap the Dandroid mascot in the widget to start a session. The widget stays empty until the session ends and the mascot returns.
+To add a home screen widget, open the **•••** menu and choose **Add Widget to Home**. Tap the Dash mascot in the widget to start a session. The widget stays empty until the session ends and the mascot returns.
 
-During a session, Dandroid shares your screen and microphone audio with OpenAI. Return to Dandroid and tap **Stop** to end sharing. Sessions end automatically after 10 minutes.
+During a session, Dash shares your screen and microphone audio with OpenAI. Return to Dash and tap **Stop** to end sharing. Sessions end automatically after 10 minutes.
 
 ## Dan glasses
 
-Install **`dandroid.apk`** on your phone. Bluetooth, speaker and microphone tests and “Hey Dani” standby work locally. You don’t need a computer, sign-in, phone microphone, Accessibility or screen sharing for these checks.
+Install **`dash.apk`** on your phone. Bluetooth, speaker and microphone tests and “Hey Dani” standby work locally. You don’t need a computer, sign-in, phone microphone, Accessibility or screen sharing for these checks.
 
 1. Turn on the glasses and disconnect them from other phones. Don’t pair them as a headset.
-2. Open Dandroid, tap **Next**, then select **Connect Dan glasses** on the **Sign in** screen. Already signed in? Open **More options** on the home screen instead.
+2. Open Dash, tap **Next**, then select **Connect Dan glasses** on the **Sign in** screen. Already signed in? Open **More options** on the home screen instead.
 3. Tap **Scan nearby**, allow **Nearby devices** and turn on Bluetooth if prompted.
 4. Match your glasses by name and Bluetooth address. Tap **Connect** and wait for **Connected**.
 5. Tap **Ping** and look for `pong`. Tap **Test tone** and listen for the tone from the glasses.
@@ -35,14 +35,14 @@ The glasses must support the [Dani-mobile BLE protocol](https://github.com/Dan-L
 
 The Android app sends audio directly to OpenAI Realtime. It doesn’t need a computer, USB cable, gateway or companion app. **Realtime uses separately billed OpenAI API access, not your ChatGPT subscription.** Signing in alone never starts paid voice.
 
-1. Sign in to Dandroid and select Online mode. In **More options → OpenAI API key**, save your own Realtime-enabled key. The app encrypts it with Android Keystore. Don’t put a shared key in the APK.
+1. Sign in to Dash and select Online mode. In **More options → OpenAI API key**, save your own Realtime-enabled key. The app encrypts it with Android Keystore. Don’t put a shared key in the APK.
 2. Open **Connect Dan glasses** and enable **OpenAI Realtime**. Review the audio sharing and billing prompt. Re-enable it if you change accounts or replace the key.
 3. Connect your glasses. Tap **Talk** or say **“Hey Dani”** in standby. Wait for **Listening and speaking**, then ask a question. Only the glasses microphone is used.
 4. Speak over a reply or briefly press the glasses button to interrupt. Tap **End** or hold the button for 1.5 seconds to stop talking without dropping Bluetooth. After 30 seconds of conversational silence, voice ends automatically.
 5. Phone actions require **Review on phone** and your approval. The voice session cannot execute an action on its own.
 ## Vault and sensitive data
 
-The Vault lets Dandroid use a saved secret without sending its value to the AI. Vault entries are encrypted on the phone with AES-256-GCM; their encryption key is held by Android Keystore and requires a biometric or device-lock unlock.
+The Vault lets Dash use a saved secret without sending its value to the AI. Vault entries are encrypted on the phone with AES-256-GCM; their encryption key is held by Android Keystore and requires a biometric or device-lock unlock.
 
 ```text
 AI receives:     type {{vault:home_wifi}}
@@ -54,9 +54,11 @@ Phone validates the allowed app and field, then asks for an unlock
 Vault decrypts and fills the secret directly on the phone
 ```
 
-The model sees only a placeholder and the entry label—not the secret value. It cannot query, browse, download, or decrypt the vault. The real value is resolved only at the moment Dandroid fills an allowed field in an allowed app. Payment PINs, CVVs, and OTPs cannot be stored in the Vault and must always be entered by you.
+The model sees only a placeholder and the entry label—not the secret value. It cannot query, browse, download, or decrypt the vault. The real value is resolved only at the moment Dash fills an allowed field in an allowed app. Payment PINs, CVVs, and OTPs cannot be stored in the Vault and must always be entered by you.
 
 This is a deliberately narrow boundary: a local vault does **not** make any data sent to an online AI private. During online sessions, screen and microphone sharing still leave the device as described above. Keep sensitive information out of anything you choose to share; the Vault protects stored secrets by keeping their values out of the model prompt and cloud calls.
+
+Dash retains the Android application ID `com.dandroid` and existing encryption keys so an update signed with the same key preserves Dandroid settings, sign-in, and vault entries. Android may require you to re-enable Dash Controls after the update. An APK signed with a different key cannot update the existing app.
 
 ## Develop
 
@@ -64,15 +66,14 @@ Use JDK 21, Android SDK 37, Build Tools 37.0.0 or 36.0.0, and Node 24+. Set `JAV
 
 Gradle downloads and verifies the Vosk wake model on the first build. To cache it before building offline, run `./gradlew :app:fetchWakeModel` while online. The archive stays in `.gradle/voice/`; the APK includes the model.
 
-For a clean checkout on Windows, open PowerShell at the repository root with JDK 21 and Android SDK 37 configured. Run the two steps separately so the local Maven repository exists before dependency resolution:
+For a clean checkout on Windows, open PowerShell at the repository root with JDK 21 and Android SDK 37 configured. Build the debug APK:
 
 ```powershell
-.\gradlew.bat :app:prepareQvac
 .\gradlew.bat :app:assembleDebug
 ```
 
 On macOS or Linux, use `./gradlew` instead of `.\gradlew.bat`. Install `app/build/outputs/apk/debug/app-debug.apk` on an ARM64 Android 13+ phone. No API key is required at build time.
-Look for **Dandroid Dev** and **Dandroid Controls (Dev)** when testing alongside the release app.
+Look for **Dash Dev** and **Dash Controls (Dev)** when testing alongside the release app.
 
 ```sh
 ./gradlew testDebugUnitTest lintRelease
@@ -89,7 +90,7 @@ GitHub Actions builds every release. Get the latest APK from [Releases](https://
 - **CI** (`.github/workflows/ci.yml`) runs on every push and pull request. It runs the runtime tests, builds the debug APK and runs the unit tests.
 - **Release** (`.github/workflows/release.yml`) runs on pushes to `master`. Every 3 pushes since the last `v*` tag (`RELEASE_EVERY`), it builds a signed release APK, tags it `v0.2.<versionCode>` and publishes it with release notes. To release right away, use **Actions → Release → Run workflow**.
 - The signing key comes from the `DANDROID_KEYSTORE_B64` (base64 PKCS12, alias `dandroid`) and `DANDROID_PASSWORD` repository secrets. Keep a backup of the key: Android only installs an update when it is signed with the same key.
-- In the app, **••• → Check for updates** downloads and installs the newest release. Dandroid also checks every 6 hours and when you open it, and shows a notification when a new version is out.
+- In the app, **••• → Check for updates** downloads and installs the newest release. Dash also checks every 6 hours and when you open it, and shows a notification when a new version is out.
 
 Release APKs never contain API keys.
 
