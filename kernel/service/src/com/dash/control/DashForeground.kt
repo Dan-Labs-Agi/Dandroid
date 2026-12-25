@@ -370,6 +370,7 @@ class DashForeground : android.app.Service() {
                 }) { snapshot, move ->
                     val began = SystemClock.elapsedRealtime()
                     val input = move.action as? Action.InputText
+                    actParts = ""
                     val result = if (input != null && endpoint.containsCredential(input.text))
                         ActResult("Dash will not type the endpoint key", Refusal.SAFETY)
                     else act(move.action, "", "", null, snapshot, move.target, fast)
@@ -449,7 +450,10 @@ class DashForeground : android.app.Service() {
                 // The controls must have held still too: a list still scrolling would be stale by the tap.
                 val settled = window >= 0 && !launching && !blank && (quick && now > lastSince ||
                     now - lastSince >= CUSTOM_QUIET_MS && (still >= SETTLE_MS || changed && !keyboardDue && still >= CUSTOM_QUIET_MS))
-                if (settled || now - began >= SETTLE_MAX_MS) {
+                // At the cap, a screen whose controls are still moving would be refused by act() a moment later.
+                // Wait for a short stillness, but only so long: some screens never rest.
+                if (settled || now - began >= SETTLE_MAX_MS && now - lastSince >= CUSTOM_QUIET_MS ||
+                    now - began >= 2 * SETTLE_MAX_MS) {
                     val safety = customSensitivity(current.info)
                     if (safety == CloudGate.Sensitivity.SENSITIVE)
                         throw LiveError(getString(R.string.custom_task_private))
@@ -732,7 +736,11 @@ class DashForeground : android.app.Service() {
             CHANGED -> Refusal.CHANGED
             GONE -> Refusal.GONE
             else -> Refusal.OTHER
-        }) = ActResult(why, kind)
+        }): ActResult {
+            // For the step log: which check failed, never what the screen said. A window that moved on is the usual one.
+            if (why == CHANGED && actParts.isEmpty()) actParts = "failed check: window"
+            return ActResult(why, kind)
+        }
         if (active !== this@DashForeground) return@withContext refuse("The session ended")
         if (paused) return@withContext refuse("The phone is locked. Wait for the owner to unlock it.")
         observe()
@@ -771,8 +779,18 @@ class DashForeground : android.app.Service() {
             onlyControl = !afterApproval && selected != null && custom.holds(fresh, selected, sequence)
             return onlyControl
         }
-        fun mismatch(reading: ScreenReader.Seen) = refuse(CHANGED,
-            if (customSensitivity(reading.info) == CloudGate.Sensitivity.SENSITIVE) Refusal.PRIVATE else Refusal.CHANGED)
+        fun mismatch(reading: ScreenReader.Seen, afterApproval: Boolean = false): ActResult {
+            val fresh = custom?.let { if (reading === now) shown else customScreen(it.window, reading) }
+            actParts = "failed check: " + when {
+                custom == null || fresh == null || !afterApproval && generation != custom.window -> "window"
+                customSensitivity(reading.info) != CloudGate.Sensitivity.NOT_SENSITIVE -> "private"
+                !custom.controls(fresh) -> "controls"
+                selected != null && fresh.elements.count { it == selected } != 1 -> "target"
+                else -> "text"
+            }
+            return refuse(CHANGED,
+                if (customSensitivity(reading.info) == CloudGate.Sensitivity.SENSITIVE) Refusal.PRIVATE else Refusal.CHANGED)
+        }
         // Leaving can only reduce risk, so a clock that ticked or a feed that moved on must not hold it back.
         if (!leaving && !matchesCustom(now)) return@withContext mismatch(now)
         fun resolve(reading: ScreenReader.Seen): Action? {
@@ -800,7 +818,7 @@ class DashForeground : android.app.Service() {
         when (val verdict = SafetyPolicy.check(action, now.info, before?.label, about, before?.place ?: Place.BUTTON)) {
             is SafetyPolicy.Verdict.Deny -> return@withContext refuse(verdict.reason, Refusal.SAFETY)
             is SafetyPolicy.Verdict.Confirm -> {
-                if (onlyControl) return@withContext refuse(CHANGED)
+                if (onlyControl) return@withContext refuse(CHANGED).also { actParts = "failed check: needs approval on a changed screen" }
                 val app = target?.app
                 if (!ConfirmActivity.ask(ax, verdict.reason)) return@withContext refuse("The owner said no", Refusal.OWNER_NO)
                 delay(CONFIRM_SETTLE_MS)
@@ -808,7 +826,7 @@ class DashForeground : android.app.Service() {
                 observe()
                 // The owner approved this button, so it must still be the one under the tap.
                 val fresh = read()
-                if (!matchesCustom(fresh, afterApproval = true)) return@withContext mismatch(fresh)
+                if (!matchesCustom(fresh, afterApproval = true)) return@withContext mismatch(fresh, afterApproval = true)
                 action = resolve(fresh) ?: return@withContext refuse(CHANGED)
                 val confirmedWindow = generation
                 if (target == null || target?.app != app || touched(action, custom != null) != before ||
