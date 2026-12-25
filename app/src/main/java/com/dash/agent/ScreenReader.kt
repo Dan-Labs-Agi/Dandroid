@@ -77,6 +77,8 @@ internal object ScreenReader {
     private fun home(ax: DashWindows): String? = ax.packageManager
         .resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName
 
+    private val DIGIT_ID = Regex("(?:^|_)(?:digit|num|number|key)_?[0-9]$", RegexOption.IGNORE_CASE)
+
     private fun touchable(node: AccessibilityNodeInfo) =
         node.isClickable || node.isLongClickable || node.isEditable || node.isCheckable
 
@@ -99,6 +101,15 @@ internal object ScreenReader {
 
     private fun label(node: AccessibilityNodeInfo) =
         own(node) ?: node.hintText?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_TEXT) ?: descendants(node)
+            ?: digit(node.viewIdResourceName)
+
+    /**
+     * Some keypads draw their number keys as pictures with no name at all, only an id such as digit_7. Such a
+     * key is named by that digit, or nobody could ask for it. Only ids that call themselves a digit, number or
+     * key count: tab_2 or star5 is not the number 2 or 5, and an unnamed icon stays unnamed.
+     */
+    fun digit(id: String?): String? =
+        id?.substringAfterLast('/')?.takeIf { DIGIT_ID.containsMatchIn(it) }?.takeLast(1)
 
     /** A settings row often holds the switch rather than being one. */
     private fun state(node: AccessibilityNodeInfo): Boolean? {

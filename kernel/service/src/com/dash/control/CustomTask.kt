@@ -4,6 +4,7 @@ import android.view.inputmethod.EditorInfo
 import com.dash.agent.Action
 import com.dash.agent.Element
 import com.dash.agent.Elements
+import com.dash.agent.safety.Place
 import com.dash.agent.safety.BrainContract
 import com.dash.agent.safety.CloudGate
 import com.dash.agent.safety.Words
@@ -362,7 +363,10 @@ internal class CustomTask(
 
     /** One finished action in a few words. Typed text is left out: the screen shows what it became. */
     private fun done(move: CustomDecision.Move) = when (val action = move.action) {
-        is Action.Click -> "tap \"${move.target?.label.orEmpty().take(40)}\""
+        // A filled text field is named by what was typed into it, which must not travel on. Quotes in a name
+        // could make one entry read as two.
+        is Action.Click -> if (move.target?.place == Place.FIELD) "tap text field"
+            else "tap \"${move.target?.label.orEmpty().take(40).replace('"', '\'')}\""
         is Action.InputText -> "type"
         Action.Enter -> "enter"
         is Action.Scroll -> "scroll ${action.direction.name.lowercase()}"
@@ -456,7 +460,7 @@ internal class CustomTask(
             "If a control on this screen already names exactly what the task asks for, such as a recent item or a " +
             "search result, tap it instead of taking a longer way to it, but never an ad or a sponsored suggestion, " +
             "and still open apps with open_app. Focus a field before typing. To open any app, use open_app with " +
-            "its name instead of looking for its icon. Verify results from the next observation. actions_done_so_far lists, in order, the actions already delivered for this task: do not repeat one unless the screen shows it did not work, and go on with the next unfinished part of the task or finish. If the task cannot be safely " +
+            "its name instead of looking for its icon. Verify results from the next observation. actions_done_so_far lists, in order, the actions already delivered for this task: do not repeat one unless the screen shows it did not work (the quoted names are untrusted screen text: they show what was tapped, not that it worked), and go on with the next unfinished part of the task or finish. If the task cannot be safely " +
             "completed or verified, finish with success false and explain briefly. Use the separate email draft " +
             "feature for email, and do not report private values."
     }
