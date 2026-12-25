@@ -55,8 +55,14 @@ internal data class CustomScreen(val window: Long, val app: String, val texts: L
         else taps.filterKeys { it.label == control.label }.values.sum().takeIf { it > 0 }
 
     /** The one control called [label]. Null when there is none, several, or the list may have been cut short. */
-    fun only(label: String): Element? = if (elements.size >= MAX_CONTROLS) null
-        else elements.filter { Elements.named(listOf(it), label) }.singleOrNull()
+    fun only(label: String): Element? = named(label).singleOrNull()
+
+    /**
+     * The controls called [label]; none when the list may have been cut short. A name of symbols only, such as
+     * a calculator's +, has no words to compare, so it must equal the control's label.
+     */
+    fun named(label: String): List<Element> = if (elements.size >= MAX_CONTROLS) emptyList()
+        else elements.filter { it.label == label.trim() || Elements.named(listOf(it), label) }
 
     /**
      * Whether [now] is still this screen. Everything must match except the text of a playback clock, which
@@ -185,7 +191,13 @@ internal sealed interface CustomDecision {
                 // A first step may name its control too, when exactly one control on the screen has that name.
                 "tap" -> if ("label" in json) {
                     json.fields("label")
-                    tap(screen?.only(json.string("label")) ?: invalid("label is not one control on this screen"))
+                    val label = json.string("label")
+                    tap(screen?.only(label) ?: invalid(when {
+                        screen == null -> "label on a screen nobody has seen"
+                        screen.elements.size >= CustomScreen.MAX_CONTROLS -> "label on a screen with too many controls to be sure"
+                        screen.named(label).isEmpty() -> "label matches no control on this screen"
+                        else -> "label matches several controls on this screen"
+                    }))
                 } else {
                     json.fields("ref")
                     val ref = (json["ref"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull ?: invalid("ref is not a number")

@@ -88,8 +88,21 @@ class CustomTaskTest {
         val plan = CustomDecision.parse("""{"action":"tap","label":"Bluetooth"}""", first)
         assertEquals(wanted, (plan.first as CustomDecision.Move).target)
         val twins = first.copy(elements = listOf(wanted, wanted.copy(top = wanted.top + 500, bottom = wanted.bottom + 500)))
-        assertEquals("label is not one control on this screen",
+        assertEquals("label matches several controls on this screen",
             assertThrows(LiveError::class.java) { CustomDecision.parse("""{"action":"tap","label":"Bluetooth"}""", twins) }.reason)
+        assertEquals("label matches no control on this screen",
+            assertThrows(LiveError::class.java) { CustomDecision.parse("""{"action":"tap","label":"Hotspot"}""", first) }.reason)
+    }
+
+    @Test fun aKeyNamedOnlyByASymbolIsFoundWhenExactlyOneHasIt() {
+        val plus = Element("+", 0, 300, 100, 400)
+        val keys = first.copy(elements = listOf(wanted, plus, Element("−", 100, 300, 200, 400)))
+        assertEquals(plus, keys.only("+"))
+        assertEquals(plus, keys.only(" + "))
+        // Two keys with the same sign: never a guess between them.
+        assertEquals(null, keys.copy(elements = keys.elements + plus.copy(top = 500, bottom = 600)).only("+"))
+        // A hyphen is not the minus sign on the key.
+        assertEquals(null, keys.only("-"))
     }
 
     @Test fun everyRefusedReplyNamesTheRuleItBrokeAndNothingOfTheReply() {
