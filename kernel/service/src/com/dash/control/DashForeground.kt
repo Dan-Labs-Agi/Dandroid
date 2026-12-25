@@ -798,7 +798,11 @@ class DashForeground : android.app.Service() {
             actParts = "failed check: " + when {
                 custom == null || fresh == null || !afterApproval && generation != custom.window -> "window"
                 customSensitivity(reading.info) != CloudGate.Sensitivity.NOT_SENSITIVE -> "private"
-                !(selected?.let { custom.still(fresh, it, sequence) } ?: custom.controls(fresh)) -> "controls"
+                // Counts only: how many controls and how many of them text fields, before and now.
+                !(selected?.let { custom.still(fresh, it, sequence) } ?: custom.controls(fresh)) -> "controls, " +
+                    listOf(custom, fresh).joinToString(" to ") { screen ->
+                        "${screen.elements.size} with ${screen.elements.count { it.place == Place.FIELD }} fields"
+                    }
                 selected != null && fresh.elements.count { it == selected } != 1 -> "target"
                 sequence -> "money"
                 else -> "text"
