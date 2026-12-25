@@ -133,8 +133,8 @@ You need an ARM64 phone with Android 13 or later, USB debugging turned on, and `
 3. Clone the repository and open a terminal at its root. On Windows, use PowerShell.
 
    ```sh
-   git clone https://github.com/Dan-Labs-Agi/Dandroid.git
-   cd Dandroid
+   git clone https://github.com/Dan-Labs-Agi/Dash.git
+   cd Dash
    ```
 
 4. Optional: create `.env` with the keys from [Choose a model](#choose-a-model). No API key is required at build time.
@@ -185,7 +185,7 @@ The [device benchmark](docs/benchmark.md) runs locally without a ChatGPT account
 
 ## Release
 
-GitHub Actions builds every release. Get the latest APK, named `Dash-v0.2.<versionCode>.apk`, from [Releases](https://github.com/Dan-Labs-Agi/Dandroid/releases/latest).
+GitHub Actions builds every release. Get the latest APK, named `Dash-v0.2.<versionCode>.apk`, from [Releases](https://github.com/Dan-Labs-Agi/Dash/releases/latest).
 
 - **CI** (`.github/workflows/ci.yml`) runs on every push and pull request. It runs the runtime tests, builds the debug APK and runs the unit tests.
 - **Release** (`.github/workflows/release.yml`) runs on pushes to `master`. Every 3 pushes since the last `v*` tag (`RELEASE_EVERY`), it builds a signed release APK, tags it `v0.2.<versionCode>` and publishes it with release notes. To release right away, use **Actions → Release → Run workflow**.
