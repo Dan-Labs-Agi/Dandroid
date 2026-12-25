@@ -186,6 +186,35 @@ class CustomTaskTest {
         assertEquals(30, play(List(30) { tap }, pages).moves.size)
     }
 
+    @Test fun inASequenceADisplayFieldMayChangeButNoButtonAndNoMoney() {
+        val seven = Element("7", 0, 500, 100, 600)
+        val plus = Element("Add", 100, 500, 200, 600)
+        fun pad(vararg display: String, keys: List<Element> = listOf(seven, plus)) = first.copy(texts = emptyList(),
+            elements = display.mapIndexed { i, it -> Element(it, 0, i * 100, 1000, i * 100 + 100, Place.FIELD) } + keys)
+        // The display grows, and a result line appears: the keys are what they were.
+        assertTrue(pad("1").holds(pad("12"), seven, sequence = true))
+        assertTrue(pad("1").holds(pad("12", "46"), seven, sequence = true))
+        assertTrue(pad("12", "46").holds(pad("7"), seven, sequence = true))
+        // Outside a sequence nothing changes: any control that differs stops the tap.
+        assertFalse(pad("1").holds(pad("12"), seven))
+        // A button that changed its name or place, or a second copy of the target, still stops it.
+        assertFalse(pad("1").holds(pad("12", keys = listOf(seven, plus.copy(label = "Delete"))), seven, sequence = true))
+        assertFalse(pad("1").holds(pad("12", keys = listOf(seven, plus.copy(top = 510))), seven, sequence = true))
+        assertFalse(pad("1").holds(pad("12", keys = listOf(seven, plus, seven)), seven, sequence = true))
+        // A field that shows money, before or after, still stops it.
+        assertFalse(pad("1").holds(pad("₹500"), seven, sequence = true))
+        assertFalse(pad("$12.00").holds(pad("1"), seven, sequence = true))
+        assertFalse(pad("1").holds(pad("1", "Total 500"), seven, sequence = true))
+        // The field being tapped must itself be unchanged; another field beside it may change.
+        val box = Element("1", 0, 0, 1000, 100, Place.FIELD)
+        assertFalse(pad("1").holds(pad("12"), box, sequence = true))
+        assertTrue(pad("1", "4").holds(pad("1", "46"), box, sequence = true))
+        // A field appearing does not excuse a button that came, went, or became a field.
+        assertFalse(pad("1").holds(pad("12", "46", keys = listOf(seven, plus, plus.copy(left = 200, right = 300))), seven, sequence = true))
+        assertFalse(pad("1").holds(pad("12", "46", keys = listOf(seven)), seven, sequence = true))
+        assertFalse(pad("1").holds(pad("12", keys = listOf(seven, plus.copy(place = Place.FIELD))), seven, sequence = true))
+    }
+
     @Test fun badOrAmbiguousResponsesDoNotDispatch() {
         listOf(
             """{"action":"tap","ref":3}""",

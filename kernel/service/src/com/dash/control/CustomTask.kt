@@ -89,14 +89,27 @@ internal data class CustomScreen(val window: Long, val app: String, val texts: L
      * where and what it was, [control] is there once, and the text is the same except for a stopwatch's
      * running time. Words beside a button can say what it will do, and so can a number, since a price may
      * be shown bare; so no other text may differ, and on a screen that mentions money nothing may.
+     * In a [sequence] of taps planned for one screen, text and the other text fields may differ ([still]).
      */
     fun holds(now: CustomScreen, control: Element, sequence: Boolean = false): Boolean =
-        controls(now) && now.elements.count { it == control } == 1 &&
+        still(now, control, sequence) &&
+            now.elements.count { it == control } == 1 &&
             (shown() + now.shown()).none(MONEY::containsMatchIn) &&
             // Inside a sequence of taps on one screen the text is expected to change: each key adds a digit.
             (sequence || texts.size == now.texts.size && texts.indices.all {
                 same(texts[it], now.texts[it]) || STOPWATCH.matches(texts[it]) && STOPWATCH.matches(now.texts[it])
             })
+
+    /**
+     * This screen without the text fields that are not [control]. A calculator's display is a field named by
+     * its content, which every key changes, and its result line comes and goes; inside a sequence only the
+     * buttons must hold still.
+     */
+    private fun keys(control: Element) = copy(elements = elements.filter { it.place != Place.FIELD || it == control })
+
+    /** [controls], which in a [sequence] leaves out the text fields that are not [control]. */
+    fun still(now: CustomScreen, control: Element, sequence: Boolean) =
+        if (sequence) keys(control).controls(now.keys(control)) else controls(now)
 
     private fun shown(): List<String> = texts + elements.map { it.label }
 
