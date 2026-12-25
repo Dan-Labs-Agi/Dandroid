@@ -5,10 +5,13 @@ import android.app.*
 import android.content.*
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
+import android.graphics.PointF
 import android.graphics.Rect
 import android.os.*
 import android.util.Log
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.EditorInfo
 import android.widget.Toast
 import com.dash.MainActivity
 import com.dash.R
@@ -18,6 +21,11 @@ import com.dash.agent.ActionExecutor
 import com.dash.agent.ConfirmActivity
 import com.dash.agent.Element
 import com.dash.agent.Elements
+import com.dash.agent.Plan
+import com.dash.agent.PlanPhone
+import com.dash.agent.PlanResult
+import com.dash.agent.PlanRunner
+import com.dash.agent.PlanScreen
 import com.dash.agent.ScreenReader
 import com.dash.agent.safety.CloudGate
 import com.dash.agent.safety.Place
@@ -386,6 +394,81 @@ class DashForeground : android.app.Service() {
             else -> "press_key"
         }) }
         ActResult(null)
+    }
+
+    /** Runs a plan with several cursors. [PlanRunner] holds the rules; this only reads, shows and presses. */
+    internal suspend fun run(plan: Plan, seen: Picture?, stopped: () -> Boolean): PlanResult = withContext(Dispatchers.Main) {
+        if (plan.note.isNotEmpty()) {
+            lastLabel = plan.note
+            if (taskText.isNotEmpty()) runCatching { onTaskLabel?.invoke(plan.note) }
+            controls?.announce(plan.note)
+        }
+        val phone = object : PlanPhone {
+            private var last: ScreenReader.Seen? = null
+            override val stopped get() = active !== this@DashForeground || stopped()
+
+            override suspend fun read(): PlanScreen? {
+                if (active !== this@DashForeground || paused) return null
+                observe()
+                if (target == null) return null
+                val window = generation
+                // A press may have just changed the screen, so an old copy of it won't do.
+                ax.clearCache()
+                val now = this@DashForeground.read().also { last = it }
+                observe()
+                // A window that opened meanwhile gets a number no picture has, so the plan stops.
+                return PlanScreen(now.info, now.elements, if (generation == window) window else -1,
+                    field = target?.let { it.editor != null || it.input != null } == true)
+            }
+
+            override suspend fun point(cursors: List<Pair<String, Pair<Int, Int>>>) {
+                val travel = controls?.crew(cursors.map { (name, at) -> name to PointF(
+                    screen.left + at.first * screen.width() / 1000f, screen.top + at.second * screen.height() / 1000f) })
+                delay(travel ?: 0)
+            }
+
+            override suspend fun press(cursor: String, element: Element): Boolean {
+                if (active !== this@DashForeground || paused || target == null) return false
+                val node = last?.node(element) ?: return false
+                controls?.crewPress(cursor)
+                val ok = withContext(Dispatchers.Default) { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+                if (ok && taskText.isNotEmpty()) runCatching { onTaskAction?.invoke("click") }
+                return ok
+            }
+
+            override suspend fun app(name: String): String? = withContext(Dispatchers.Default) {
+                val icons = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                Elements.app(packageManager.queryIntentActivities(icons, 0).filter { it.activityInfo.packageName != packageName }
+                    .map { it.loadLabel(packageManager).toString() to it.activityInfo.packageName }, name)
+            }
+
+            override suspend fun open(pkg: String): Boolean {
+                if (active !== this@DashForeground || paused) return false
+                val intent = packageManager.getLaunchIntentForPackage(pkg) ?: return false
+                controls?.crewLeave()
+                return runCatching { ax.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)) }.isSuccess
+            }
+
+            override suspend fun type(text: String) = edit("type_text") { DashEditor.apply(ax, it, JSONObject(), text) }
+
+            // In a chat, Enter can send. A search field says that is what its Enter key does.
+            override suspend fun search() = edit("press_key") {
+                val action = ax.inputMethod?.currentInputEditorInfo?.let { info -> info.imeOptions and EditorInfo.IME_MASK_ACTION }
+                (action == EditorInfo.IME_ACTION_SEARCH || action == EditorInfo.IME_ACTION_GO) &&
+                    DashEditor.apply(ax, it, JSONObject().put("key", "enter"), null)
+            }
+
+            private fun edit(method: String, change: (DashWindows.Target) -> Boolean): Boolean {
+                if (active !== this@DashForeground || paused) return false
+                observe()
+                val field = target ?: return false
+                val ok = runCatching { change(field) }.getOrDefault(false)
+                if (ok && taskText.isNotEmpty()) runCatching { onTaskAction?.invoke(method) }
+                return ok
+            }
+        }
+        try { PlanRunner(phone).run(plan, seen?.window) } finally { controls?.crewLeave() }
     }
 
     private suspend fun read() = withContext(Dispatchers.Default) { ScreenReader.look(ax, Rect(screen)) }

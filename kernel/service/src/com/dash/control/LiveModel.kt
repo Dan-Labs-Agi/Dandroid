@@ -6,6 +6,8 @@ import com.dash.ChatLogin
 import com.dash.GoogleAccount
 import com.dash.agent.Action
 import com.dash.agent.Element
+import com.dash.agent.Plan
+import com.dash.agent.PlanResult
 import com.dash.agent.voice.GeminiVoice
 import org.json.JSONObject
 import org.webrtc.DataChannel
@@ -65,6 +67,11 @@ internal interface LiveHost {
      * model got. [button] is the name of what it wants to touch, or empty.
      */
     suspend fun act(action: Action, note: String, button: String, seen: Picture?): ActResult
+    /**
+     * Runs a [plan] with several cursors, until it is done, something is unexpected or [stopped].
+     * [seen] is the last picture, which only a plan that starts by opening an app can do without.
+     */
+    suspend fun run(plan: Plan, seen: Picture?, stopped: () -> Boolean): PlanResult
 }
 
 /** One try at a picture of the screen. */

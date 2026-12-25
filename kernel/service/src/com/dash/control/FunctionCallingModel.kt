@@ -5,6 +5,7 @@ import android.util.Log
 import com.dash.agent.Action
 import com.dash.agent.ActionParser
 import com.dash.agent.Elements
+import com.dash.agent.PlanResult
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
@@ -29,6 +30,8 @@ internal abstract class FunctionCallingModel(protected val host: LiveHost, priva
         /** This many actions in a row without a picture means it isn't a passing problem. */
         const val MAX_MISSES = 3
         const val STALLED_MS = 6_000L
+        /** Once it is working, the model answers a result in two or three seconds. */
+        const val STALLED_AFTER_RESULT_MS = 4_000L
         const val MAX_NUDGES = 3
         const val NUDGE = "This is the screen now. Continue the task, or call finish if it is done."
         const val REPEATED = "Not repeated: your last tap here already worked. Check the newest picture. If the task is done, " +
@@ -54,12 +57,16 @@ internal abstract class FunctionCallingModel(protected val host: LiveHost, priva
     /** When the model was last given a turn, or null while its call is running. */
     @Volatile private var waitingSince: Long? = null
     @Volatile private var nudges = 0
+    /** True once a call has been answered. */
+    @Volatile private var working = false
     /** The last picture the model got, or null when the current screen was withheld. */
     @Volatile private var seen: Picture? = null
     @Volatile private var private = false
     /** True while a call runs. It takes its own pictures, and spare ones would delay them. */
     @Volatile private var acting = false
     private var misses = 0
+    /** The owner spoke, so a plan under way stops before its next press. */
+    @Volatile private var interrupted = false
     private val steps = StepLog(host.context)
     @Volatile protected var closed = false
         private set
@@ -90,7 +97,9 @@ internal abstract class FunctionCallingModel(protected val host: LiveHost, priva
                 waitingSince = null
                 nudges = 0
                 acting = true
+                interrupted = false
                 try { perform(call) } finally { acting = false }
+                working = true
                 waitingSince = SystemClock.elapsedRealtime()
             }
         }
@@ -99,7 +108,7 @@ internal abstract class FunctionCallingModel(protected val host: LiveHost, priva
     /** Sometimes the model ends its turn without finishing. Nobody is talking to it in a typed task, so ask. */
     private fun nudge(screen: GeminiProtocol.Shown) {
         val since = waitingSince ?: return
-        if (SystemClock.elapsedRealtime() - since < STALLED_MS) return
+        if (SystemClock.elapsedRealtime() - since < (if (working) STALLED_AFTER_RESULT_MS else STALLED_MS)) return
         if (nudges++ == MAX_NUDGES) return host.finish("$name stopped responding")
         waitingSince = SystemClock.elapsedRealtime()
         steps.add("nudged")
@@ -108,8 +117,9 @@ internal abstract class FunctionCallingModel(protected val host: LiveHost, priva
 
     protected fun called(call: GeminiProtocol.Event.Call) { calls.trySend(call) }
 
-    /** The owner spoke over the reply: drop what was queued, not the touch already under way. */
+    /** The owner spoke over the reply: drop what was queued and the rest of a plan, not the touch already under way. */
     protected fun interrupted() {
+        interrupted = true
         while (true) {
             val queued = calls.tryReceive().getOrNull() ?: break
             sendResult(queued, "The owner interrupted. Listen before you act.", GeminiProtocol.Shown())
@@ -155,6 +165,19 @@ internal abstract class FunctionCallingModel(protected val host: LiveHost, priva
                 sendResult(call, null, GeminiProtocol.Shown())
                 host.finish(if (request.success || host.task.isEmpty()) null
                     else request.summary.ifBlank { "$name couldn’t finish the task" })
+            }
+            is GeminiProtocol.Request.Run -> {
+                val began = SystemClock.elapsedRealtime()
+                val picture = seen
+                taps.forget()
+                val result = if (picture == null && request.plan.stages.first().open.isEmpty()) PlanResult(if (private) PRIVATE else UNSEEN, emptyList())
+                    else host.run(request.plan, picture) { interrupted }
+                val ran = SystemClock.elapsedRealtime() - began
+                host.settle()
+                val screen = look()
+                if (screen.jpeg == null) misses++ else delay(SEEN_MS)
+                steps.add("run_plan, ${request.plan.stages.size} stages: ${result.problem ?: "done"} ($ran ms; ${result.done.joinToString()})")
+                sendResult(call, result.problem, screen.after(result.done))
             }
             is GeminiProtocol.Request.Act -> {
                 val began = SystemClock.elapsedRealtime()

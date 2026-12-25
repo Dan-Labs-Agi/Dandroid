@@ -22,7 +22,9 @@ internal object ScreenReader {
     private const val ROLE = "AccessibilityNodeInfo.roleDescription"
 
     /** One reading of the screen: what the safety checks need, and what can be touched. */
-    class Seen(val info: ScreenInfo, val elements: List<Element>)
+    class Seen(val info: ScreenInfo, val elements: List<Element>, private val nodes: List<AccessibilityNodeInfo> = emptyList()) {
+        fun node(element: Element) = elements.indexOfFirst { it === element }.let(nodes::getOrNull)
+    }
     /** The element under a tap. */
     data class Touched(val label: String?, val place: Place)
 
@@ -40,6 +42,7 @@ internal object ScreenReader {
         else {
             val home = if (screen != null) home(ax) else null
             val elements = ArrayList<Element>()
+            val nodes = ArrayList<AccessibilityNodeInfo>()
             val texts = ArrayList<String>()
             var secretVisible = false
             val pending = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
@@ -52,7 +55,7 @@ internal object ScreenReader {
                 node.hintText?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { texts += it.take(MAX_TEXT) }
                 if (secret(node)) secretVisible = true
                 if (screen != null && elements.size < MAX_ELEMENTS && touchable(node))
-                    element(node, screen, home)?.let { elements += it }
+                    element(node, screen, home)?.let { elements += it; nodes += node }
                 for (i in 0 until node.childCount) node.getChild(i)?.let(pending::addLast)
             }
             val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
@@ -64,7 +67,7 @@ internal object ScreenReader {
                 locked = locked,
                 // A truncated tree may hide a payment prompt: only a complete read counts as readable.
                 readable = pending.isEmpty(),
-            ), elements)
+            ), elements, nodes)
         }
     } catch (e: Exception) {
         Seen(ScreenInfo.UNREADABLE, emptyList())
@@ -94,7 +97,7 @@ internal object ScreenReader {
         if (!at.intersect(screen)) return null
         fun across(px: Int) = (px - screen.left) * 1000 / screen.width()
         fun down(py: Int) = (py - screen.top) * 1000 / screen.height()
-        return Element(label, across(at.left), down(at.top), across(at.right), down(at.bottom), place(node, home), state(node))
+        return Element(label, across(at.left), down(at.top), across(at.right), down(at.bottom), place(node, home), state(node), node.isClickable && node.isEnabled)
     }
 
     /** A settings row often holds the switch rather than being one. */

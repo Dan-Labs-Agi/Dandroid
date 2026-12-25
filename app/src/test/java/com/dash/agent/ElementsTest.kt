@@ -24,6 +24,25 @@ class ElementsTest {
         assertNull(Elements.find(screen, "★", 500, 500))
     }
 
+    @Test fun aGuessedNameFindsTheLikelyButton() {
+        val tab = Element("Search, Tab 2 of 4", 250, 900, 500, 1000)
+        val songs = Element("Search songs", 0, 100, 1000, 150)
+        assertEquals(listOf(tab), Elements.likely(listOf(tab, songs), "Search", loose = true))
+        assertEquals(emptyList<Element>(), Elements.likely(listOf(songs), "Search", loose = false))
+        assertEquals(listOf(songs), Elements.likely(listOf(songs, post), "Search", loose = true))
+    }
+
+    @Test fun anAppIsFoundByNameOnlyWhenItIsClear() {
+        val apps = listOf("YouTube" to "yt", "YouTube Music" to "ytm", "Google Maps" to "maps", "Spotify: Music" to "sp")
+        assertEquals("yt", Elements.app(apps, "youtube"))
+        assertEquals("yt", Elements.app(apps, "YouTube app"))
+        assertEquals("maps", Elements.app(apps, "Maps"))
+        assertEquals("sp", Elements.app(apps, "Spotify"))
+        assertNull(Elements.app(apps, "Music"))
+        assertNull(Elements.app(apps, "Zomato"))
+        assertNull(Elements.app(apps, ""))
+    }
+
     @Test fun tapsAvoidButtonsInsideTheTarget() {
         assertEquals(post.x to post.y, Elements.aim(screen, post, 0, 0))
         val middle = Element("Follow", 400, 350, 600, 450)

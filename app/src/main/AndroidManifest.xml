@@ -20,6 +20,8 @@
     <queries>
         <intent><action android:name="android.support.customtabs.action.CustomTabsService"/></intent>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.HOME"/></intent>
+        <!-- Apps with an icon, so a task can open one by name -->
+        <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
         <intent><action android:name="android.intent.action.ALL_APPS"/></intent>
         <!-- Built-in speech recognition and text-to-speech engines -->
         <intent><action android:name="android.speech.RecognitionService"/></intent>

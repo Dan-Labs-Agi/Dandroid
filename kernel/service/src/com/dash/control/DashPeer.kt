@@ -9,6 +9,7 @@ import android.media.projection.MediaProjection
 import android.os.*
 import android.util.Log
 import com.dash.agent.Action
+import com.dash.agent.Plan
 import com.dash.agent.safety.CloudGate.Sensitivity
 import kotlinx.coroutines.*
 import org.webrtc.audio.JavaAudioDeviceModule
@@ -89,6 +90,7 @@ internal class DashPeer(private val owner: DashForeground, provider: LiveProvide
 
     override fun dispatch(method: String, params: JSONObject, done: (Boolean) -> Unit) = owner.dispatch(method, params, done)
     override suspend fun act(action: Action, note: String, button: String, seen: Picture?) = owner.act(action, note, button, seen)
+    override suspend fun run(plan: Plan, seen: Picture?, stopped: () -> Boolean) = owner.run(plan, seen, stopped)
     override suspend fun settle() = owner.settle()
     fun interrupt() = model.interrupt()
 

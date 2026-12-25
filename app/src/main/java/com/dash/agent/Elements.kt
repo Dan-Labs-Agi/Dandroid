@@ -9,6 +9,8 @@ internal data class Element(
     val place: Place = Place.BUTTON,
     /** For a switch or checkbox: whether it is on. */
     val on: Boolean? = null,
+    /** Whether the app takes a press on it directly, without a finger on the screen. */
+    val clickable: Boolean = true,
 ) {
     val x get() = (left + right) / 2
     val y get() = (top + bottom) / 2
@@ -40,6 +42,35 @@ internal object Elements {
     /** Long names are cut in the list, so the start of one counts as the whole. */
     private fun matches(element: Element, wanted: String) =
         name(element.label) == wanted || name(shorten(element.label)) == wanted
+
+    /** Every button with exactly this name. A row that holds a checkbox of the same name counts once. */
+    fun all(all: List<Element>, button: String): List<Element> {
+        val wanted = name(wanted(button))
+        if (wanted.isEmpty()) return emptyList()
+        val same = all.filter { matches(it, wanted) }
+        return same.filter { outer -> same.none { it !== outer && it.clickable && it.area < outer.area && outer.contains(it.x, it.y) } }
+    }
+
+    /**
+     * Buttons that probably are [button], for a screen the model has not seen and had to guess names on:
+     * "Search" also finds "Search, tab 2 of 4", and with [loose] "Search songs".
+     */
+    fun likely(all: List<Element>, button: String, loose: Boolean): List<Element> {
+        all(all, button).ifEmpty { null }?.let { return it }
+        val name = wanted(button)
+        all(all.filter { ',' in it.label }.map { it.copy(label = it.label.substringBefore(',')) }, name)
+            .ifEmpty { null }?.let { found -> return all.filter { e -> found.any { e.copy(label = it.label) == it } } }
+        return if (loose) all.filter { Words.contains(it.label, name) } else emptyList()
+    }
+
+    /** The app called [name] among [apps], as label and package. Null when none or several could be meant. */
+    fun app(apps: List<Pair<String, String>>, name: String): String? {
+        val wanted = Words.tokens(name).let { if (it.size > 1 && it.last() == "app") it.dropLast(1) else it }.joinToString(" ")
+        if (wanted.isEmpty()) return null
+        fun only(found: List<Pair<String, String>>) = found.map { it.second }.distinct().singleOrNull()
+        val same = apps.filter { name(it.first) == wanted }
+        return if (same.isNotEmpty()) only(same) else only(apps.filter { Words.contains(it.first, wanted) })
+    }
 
     /** The button called [button], nearest to ([x], [y]) when there are several. */
     fun find(all: List<Element>, button: String, x: Int, y: Int): Element? {
