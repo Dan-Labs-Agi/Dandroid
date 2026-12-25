@@ -34,6 +34,7 @@ import com.dash.agent.safety.SafetyPolicy
 import com.dash.agent.vault.VaultFill
 import com.dash.agent.voice.LocalVoice
 import com.dash.agent.voice.SpeechFailure
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -108,6 +109,7 @@ class DashForeground : android.app.Service() {
     private var customScope: CoroutineScope? = null
     private var customShown: CustomSession.State? = null
     private var customEndpoint: CustomEndpoint? = null
+    private var speechLocale = Locale.getDefault()
     private var talk: TalkRequest? = null
     private var speechFailure: String? = null
     /** Whether the microphone is open or about to be, so nothing should be read out loud. */
@@ -235,8 +237,9 @@ class DashForeground : android.app.Service() {
         scope.launch {
             customEndpoint = withContext(Dispatchers.IO) { CustomEndpointSettings.load(this@DashForeground) }
                 ?: return@launch end(getString(R.string.custom_task_configure))
+            if (voice) speechLocale = LocalVoice.sessionLocale(this@DashForeground)
             connected(voice = false)
-            steps.add("custom session: ready, voice=$voice")
+            steps.add("custom session: ready, voice=$voice" + if (voice) ", listening in ${speechLocale.toLanguageTag()}" else "")
             follow(if (voice) session.startVoice(SystemClock.elapsedRealtime()) else session.startTask(task))
             if (!voice) return@launch
             val audio = getSystemService(AudioManager::class.java)!!
@@ -296,7 +299,7 @@ class DashForeground : android.app.Service() {
         talk = request
         request.begin { partial, done ->
             val standIn = hear
-            if (standIn != null) standIn(partial, done) else LocalVoice.listenOnDevice(this, partial, done)?.let { it::cancel }
+            if (standIn != null) standIn(partial, done) else LocalVoice.listenOnDevice(this, partial, speechLocale, done)?.let { it::cancel }
         }
     }
 
