@@ -438,7 +438,9 @@ internal class CustomTask(
             "label: {\"action\":\"tap\",\"label\":\"Search\"}. Example: {\"steps\":[{\"action\":\"open_app\",\"name\":\"Spotify\"}," +
             "{\"action\":\"tap\",\"label\":\"Search\"},{\"action\":\"type\",\"text\":\"jazz\"},{\"action\":\"enter\"}]}. " +
             "Plan only labels you are sure of; if one is missing you are asked again with the new screen. " +
-            "Focus a field before typing. To open any app, use open_app with " +
+            "If a control on this screen already names exactly what the task asks for, such as a recent item or a " +
+            "search result, tap it instead of taking a longer way to it, but never an ad or a sponsored suggestion, " +
+            "and still open apps with open_app. Focus a field before typing. To open any app, use open_app with " +
             "its name instead of looking for its icon. Verify results from the next observation. actions_done_so_far lists, in order, the actions already delivered for this task: do not repeat one unless the screen shows it did not work, and go on with the next unfinished part of the task or finish. If the task cannot be safely " +
             "completed or verified, finish with success false and explain briefly. Use the separate email draft " +
             "feature for email, and do not report private values."
