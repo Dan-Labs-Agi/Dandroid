@@ -378,6 +378,14 @@ internal class CustomTask(
 
     companion object {
         private const val MAX_STEPS = 24
+
+        /**
+         * Whether [move] could bring up a keyboard, so the screen is not at rest until one shows. [waiting]: a
+         * field already had focus with no keyboard before the move, as a calculator's display always has; then
+         * only a tap on a field or a new app can bring one.
+         */
+        fun keyboardExpected(move: CustomDecision.Move, waiting: Boolean) =
+            !waiting || move.target?.place == Place.FIELD || move.action is Action.OpenApp
         fun allowed(text: String): Boolean = CloudGate.allowText(text) && !text.contains("{{vault", ignoreCase = true)
 
         private val SEND_VERBS = setOf("send", "submit", "publish", "post", "enviar", "envoyer", "senden", "भेजें")

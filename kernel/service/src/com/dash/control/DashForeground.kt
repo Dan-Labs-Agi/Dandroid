@@ -371,10 +371,13 @@ class DashForeground : android.app.Service() {
                     val began = SystemClock.elapsedRealtime()
                     val input = move.action as? Action.InputText
                     actParts = ""
+                    // A calculator keeps its display focused and never shows a keyboard: no key press there brings one.
+                    val waiting = target?.editor != null && target?.keyboard == null
                     val result = if (input != null && endpoint.containsCredential(input.text))
                         ActResult("Dash will not type the endpoint key", Refusal.SAFETY)
                     else act(move.action, "", "", null, snapshot, move.target, fast)
                     acted = if (result.problem == null) snapshot to move.action else null
+                    keyboardExpected = CustomTask.keyboardExpected(move, waiting)
                     steps.add("custom task: action ${result.refusal?.let { "refused (${it.name.lowercase()})" } ?: "delivered"}, " +
                         "act ${SystemClock.elapsedRealtime() - began} ms${if (fast) " in sequence" else ""} ($actParts)")
                     if (result.problem == null && !delivered) {
@@ -445,7 +448,7 @@ class DashForeground : android.app.Service() {
                 val launching = acted?.second is Action.OpenApp && seen.app == before?.app
                 val blank = seen.texts.isEmpty() && seen.elements.isEmpty()
                 // A field was focused but its keyboard, which counts as a window change, is not up yet.
-                val keyboardDue = target?.editor != null && target?.keyboard == null
+                val keyboardDue = keyboardExpected && target?.editor != null && target?.keyboard == null
                 val still = now - windowSince
                 // The controls must have held still too: a list still scrolling would be stale by the tap.
                 val settled = window >= 0 && !launching && !blank && (quick && now > lastSince ||
@@ -720,6 +723,8 @@ class DashForeground : android.app.Service() {
     private var actParts = ""
     /** Whether the next custom act() is a later tap of a sequence on one screen. */
     private var fast = false
+    /** Whether the last custom action could bring up a keyboard. See [CustomTask.keyboardExpected]. */
+    private var keyboardExpected = true
     /** Whether a text may go to the model. The same keys and labels are judged again at every tap, so the answers are kept. */
     private val allowedText = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
     private fun allowed(text: String): Boolean {

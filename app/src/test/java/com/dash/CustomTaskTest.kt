@@ -165,6 +165,17 @@ class CustomTaskTest {
             .forEach { assertEquals(it, null, ScreenReader.digit(it)) }
     }
 
+    @Test fun aKeyboardIsOnlyAwaitedWhenTheActionCouldBringOne() {
+        val key = CustomDecision.Move(Action.Click(1, 1), Element("7", 0, 0, 100, 100))
+        val box = CustomDecision.Move(Action.Click(1, 1), Element("Search", 0, 0, 100, 100, Place.FIELD))
+        // A calculator: its display has focus and no keyboard ever comes for a key press.
+        assertFalse(CustomTask.keyboardExpected(key, waiting = true))
+        assertTrue(CustomTask.keyboardExpected(box, waiting = true))
+        assertTrue(CustomTask.keyboardExpected(CustomDecision.Move(Action.OpenApp("Notes")), waiting = true))
+        // No field was waiting: any action might focus one.
+        assertTrue(CustomTask.keyboardExpected(key, waiting = false))
+    }
+
     @Test fun badOrAmbiguousResponsesDoNotDispatch() {
         listOf(
             """{"action":"tap","ref":3}""",
