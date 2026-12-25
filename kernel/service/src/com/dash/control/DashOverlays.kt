@@ -24,11 +24,13 @@ internal class DashOverlays(private val ax: DashWindows, announcementMs: Long) :
     private val banner = DashAnnouncement(ax, announcementMs)
     private val ink = DashInk(ax)
     private val pointer = DashPointer(ax)
+    private val crew = DashCrew(ax)
     private val layer = FrameLayout(ax).apply {
         clipChildren = false
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         addView(ink, MATCH_PARENT, MATCH_PARENT)
         addView(pointer, MATCH_PARENT, MATCH_PARENT)
+        addView(crew, MATCH_PARENT, MATCH_PARENT)
         addView(banner, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
             .apply { setMargins(dp(16), topInset + dp(8), dp(16), dp(48)) })
     }
@@ -57,6 +59,18 @@ internal class DashOverlays(private val ax: DashWindows, announcementMs: Long) :
 
     fun point(x: Float, y: Float, press: Boolean, travelMs: Long = 100) {
         pointer.point(x, y, press, travelMs)
+    }
+
+    /** Shows a plan's cursors instead of the usual one. Returns how long they take to arrive. */
+    fun crew(targets: List<Pair<String, PointF>>): Long {
+        pointer.dismissGreeting()
+        pointer.visibility = View.INVISIBLE
+        return crew.point(targets)
+    }
+    fun crewPress(name: String) = crew.press(name)
+    fun crewLeave() {
+        crew.leave()
+        pointer.visibility = View.VISIBLE
     }
 
     fun targetChanged(available: Boolean) {

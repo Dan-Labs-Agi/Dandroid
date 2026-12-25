@@ -20,10 +20,11 @@ class GeminiProtocolTest {
 
     @Test fun everyDeclaredFunctionIsUnderstood() {
         val sample = mapOf("x" to 500, "y" to 250, "from_x" to 1, "from_y" to 2, "to_x" to 3, "to_y" to 4,
-            "direction" to "down", "text" to "hi", "button" to "Post", "note" to "Open", "success" to true, "summary" to "Done")
+            "stages" to org.json.JSONArray("""[{"presses":[{"cursor":"A","button":"Milk","set":"on"}]}]"""),
+            "direction" to "down", "text" to "hi", "button" to "Post", "app" to "Maps", "note" to "Open", "success" to true, "summary" to "Done")
         for (voice in listOf(true, false)) {
             val tools = GeminiProtocol.create(voice).getJSONArray("tools")
-            assertEquals(11, tools.length())
+            assertEquals(13, tools.length())
             for (i in 0 until tools.length()) {
                 val tool = tools.getJSONObject(i)
                 assertEquals("function", tool.getString("type"))
@@ -118,6 +119,30 @@ class GeminiProtocolTest {
         assertFalse("A missing picture is not a failed action", late.getBoolean("is_error"))
         assertEquals("Late", late.getJSONObject("result").getString("screen"))
         assertEquals("Open Maps", GeminiProtocol.withButtons("Open Maps", GeminiProtocol.Shown()))
+    }
+
+    @Test fun aPlanIsReadOrRefusedWhole() {
+        fun plan(stages: String) = (GeminiProtocol.request("run_plan", JSONObject("""{"stages":$stages,"note":"Shop"}""")) as Request.Run).plan
+        val two = plan("""[{"presses":[{"cursor":"Milk","button":"Milk","set":"on"},{"cursor":"Eggs","button":"Eggs","x":5,"y":900}]},
+            {"presses":[{"button":"Next"}],"expect":"Basket"}]""")
+        assertEquals(listOf(2, 1), two.stages.map { it.presses.size })
+        assertEquals(true, two.stages[0].presses[0].on)
+        assertEquals(5 to 900, two.stages[0].presses[1].at)
+        assertEquals("1", two.stages[1].presses[0].cursor)
+        assertEquals("Basket", two.stages[1].expect)
+        val six = (1..6).joinToString { """{"cursor":"$it","button":"$it"}""" }
+        for (bad in listOf("[]", """[{"presses":[]}]""", """[{"presses":[{"cursor":"A"}]}]""", """[{"presses":[$six]}]""",
+            """[{"presses":[{"button":"A","x":5}]}]""", """[{"presses":[{"button":"A","x":5,"y":1001}]}]""",
+            """[{"presses":[{"button":"A","set":"maybe"}]}]""", """[{"presses":[{"cursor":"A","button":"A"},{"cursor":"A","button":"B"}]}]"""))
+            assertThrows(bad, ActionParser.Invalid::class.java) { plan(bad) }
+        refused("run_plan", "{}")
+        val song = plan("""[{"open_app":"Spotify"},{"presses":[{"button":"Search"}],"type_text":"Kesariya","press_enter":true}]""")
+        assertEquals("Spotify", song.stages[0].open)
+        assertTrue(song.stages[0].presses.isEmpty())
+        assertEquals("Kesariya", song.stages[1].type)
+        assertTrue(song.stages[1].enter)
+        assertEquals("Maps", (GeminiProtocol.request("open_app", JSONObject("""{"app":" Maps "}""")) as Request.Run).plan.stages.single().open)
+        refused("open_app", "{}")
     }
 
     @Test fun aTapKeepsTheNameOfItsButton() {

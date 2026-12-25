@@ -102,6 +102,8 @@ node --test tests/*.test.mjs
 ./gradlew connectedDebugAndroidTest  # Set ANDROID_SERIAL first
 ```
 
+With Gemini, one request can run a whole plan in up to 6 stages: open an app, press buttons with up to 5 named cursors, type, and search. The phone starts each stage as soon as its buttons appear, without waiting for Gemini. Anything that needs your OK still happens one tap at a time.
+
 If a Gemini session goes wrong, debug builds keep a short log of each step (button names and results, never typed text):
 
 ```sh
