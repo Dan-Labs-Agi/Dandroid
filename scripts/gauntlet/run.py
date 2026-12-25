@@ -9,6 +9,7 @@ A task passes only when the fixture app's state (or the resumed activity, for st
 its `expect`; what the model said about finishing is recorded but never counts. Each task costs
 model calls, capped by --max-calls (the runner stops the session past the cap). Every adb call names the emulator, never an attached phone.
 """
+import base64
 import argparse
 import json
 import os
@@ -139,6 +140,9 @@ def run(task, stamp, timeout, max_calls, voice=False):
         shell(f"am broadcast -n {RECEIVER} --es voice 1")
         wait_listening()
         time.sleep(1.5)
+    # A scripted task answers in the model's place: no network, no cost, the same replies every time.
+    script = base64.b64encode("\n".join(json.dumps(reply) for reply in task["script"]).encode()).decode() if task.get("script") else "off"
+    shell(f"am broadcast -n {RECEIVER} --es script {script}")
     began = time.time()
     shell(f"am broadcast -n {RECEIVER} --es id {run_id} --es {'say' if voice else 'task'} {shlex.quote(task['task'])}")
     app, stopped = None, None

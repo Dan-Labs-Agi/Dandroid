@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="digit_0" type="id" />
+    <item name="digit_1" type="id" />
+    <item name="digit_2" type="id" />
+    <item name="digit_3" type="id" />
+    <item name="digit_4" type="id" />
+    <item name="digit_5" type="id" />
+    <item name="digit_6" type="id" />
+    <item name="digit_7" type="id" />
+    <item name="digit_8" type="id" />
+    <item name="digit_9" type="id" />
+    <item name="formula" type="id" />
+    <item name="result" type="id" />
+</resources>

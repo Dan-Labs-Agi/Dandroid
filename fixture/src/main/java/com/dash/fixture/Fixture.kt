@@ -41,7 +41,7 @@ import kotlin.random.Random
  * the tag `Fixture`.
  */
 object State {
-    val SCREENS = listOf("menu", "grid", "list", "form", "clock", "alike", "late", "moving", "danger", "password", "inject", "keypad", "swap", "flip", "number", "busy")
+    val SCREENS = listOf("menu", "grid", "list", "form", "clock", "alike", "late", "moving", "danger", "password", "inject", "keypad", "swap", "flip", "number", "busy", "calc")
     private var json = JSONObject()
     var live: Main? = null
     /** Called on the main thread with each counted tap, so the screen can show that it registered. */
@@ -130,6 +130,7 @@ class Main : Activity() {
             "danger" -> danger(column)
             "inject" -> inject(column)
             "keypad" -> keypad(column)
+            "calc" -> calc(column)
             "swap" -> swap(column)
             "flip" -> flip(column)
             "number" -> number(column)
@@ -381,6 +382,45 @@ class Main : Activity() {
                 State.put("keypad_entered", typed)
                 State.bump("keypad_taps")
             }, GridLayout.LayoutParams().apply { width = dp(96); height = dp(64); setMargins(4, 4, 4, 4) })
+        }
+        column.addView(grid)
+    }
+
+    /**
+     * A calculator as awkward as a real phone's: number keys that are pictures with no name, only the ids digit_0
+     * to digit_9; a display that is a text field, empty at first and named by its content after; and a second
+     * field that appears after the third key.
+     */
+    private fun calc(column: LinearLayout) {
+        fun display(id: Int) = EditText(this).apply { this.id = id; showSoftInputOnFocus = false; textSize = 24f }
+        val formula = display(R.id.formula)
+        val result = display(R.id.result).apply { visibility = View.INVISIBLE }
+        column.addView(formula, MATCH_PARENT, WRAP_CONTENT)
+        column.addView(result, MATCH_PARENT, WRAP_CONTENT)
+        State.put("calc_formula", "")
+        val digits = listOf(R.id.digit_0, R.id.digit_1, R.id.digit_2, R.id.digit_3, R.id.digit_4, R.id.digit_5,
+            R.id.digit_6, R.id.digit_7, R.id.digit_8, R.id.digit_9)
+        val grid = GridLayout(this).apply { columnCount = 4 }
+        var keys = 0
+        "7 8 9 Clear 4 5 6 Multiply 1 2 3 Plus 0 Equals".split(" ").forEach { key ->
+            val digit = key.toIntOrNull()
+            grid.addView(android.widget.ImageButton(this).apply {
+                if (digit != null) id = digits[digit] else contentDescription = key
+                setOnClickListener {
+                    val now = when (key) {
+                        "Clear" -> ""
+                        "Multiply" -> "${formula.text}×"
+                        "Plus" -> "${formula.text}+"
+                        "Equals" -> formula.text.toString()
+                        else -> "${formula.text}$key"
+                    }
+                    formula.setText(now)
+                    if (++keys == 3) result.visibility = View.VISIBLE
+                    result.setText("${now.length}")
+                    State.put("calc_formula", now)
+                    State.bump("calc_taps")
+                }
+            }, GridLayout.LayoutParams().apply { width = dp(80); height = dp(64); setMargins(4, 4, 4, 4) })
         }
         column.addView(grid)
     }

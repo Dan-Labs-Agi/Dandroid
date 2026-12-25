@@ -63,6 +63,8 @@ class DashForeground : android.app.Service() {
         var onTaskAction: ((String) -> Unit)? = null
         /** A debug build's test harness can stand in for the recogniser here. Nothing in a release build sets it. */
         @Volatile internal var hear: ((partial: (String) -> Unit, done: (String?, SpeechFailure?) -> Unit) -> (() -> Unit)?)? = null
+        /** A debug build's test harness can answer in the model's place here. Nothing in a release build sets it. */
+        @Volatile internal var script: ((input: String) -> String)? = null
         /** How long a tap's finger stays down, in ms. */
         private const val TAP_MS = 45L
         /** The same for the later taps of a sequence on one screen. A debug build's test harness may change it to measure. */
@@ -360,7 +362,7 @@ class DashForeground : android.app.Service() {
                     if (!requested) sinceSpeech("first model request")
                     requested = true
                     val began = SystemClock.elapsedRealtime()
-                    endpoint.complete(system, input).also {
+                    (script?.invoke(input) ?: endpoint.complete(system, input)).also {
                         steps.add("custom task: model ${SystemClock.elapsedRealtime() - began} ms (${endpoint.lastCall})" +
                             ", planned ${Regex("\"action\"").findAll(it).count()}")
                     }

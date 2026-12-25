@@ -112,6 +112,24 @@ class GauntletReceiver : BroadcastReceiver() {
         // `--es model terra|deepseek`: point the same harness at the reference model or back. Keys come from the build.
         // Experiment only: the length of a sequence tap's touch, until the app restarts.
         if (intent.getIntExtra("tap_ms", 0) > 0) com.dash.control.DashForeground.sequenceTapMs = intent.getIntExtra("tap_ms", 20).toLong()
+        // `--es script <base64 of one model reply per line>`: the replies are given in order in the model's place, so a
+        // whole request runs with no network and the same result every time. `--es script off` ends it. A reply may
+        // name a control instead of numbering it: "ref":"@Plus" becomes the ref of the control called Plus on the
+        // screen in that request, or -1 when there is none, which Dash refuses like any bad ref.
+        intent.getStringExtra("script")?.let { text ->
+            val replies = if (text == "off") null
+                else String(android.util.Base64.decode(text, android.util.Base64.DEFAULT)).lines().filter { it.isNotBlank() }.iterator()
+            DashForeground.script = replies?.let {
+                { input ->
+                    val reply = synchronized(it) { if (it.hasNext()) it.next() else throw com.dash.control.LiveError("The script has no more replies.") }
+                    val controls = JSONObject(input).getJSONObject("untrusted_screen").getJSONArray("controls")
+                    Regex("\"@([^\"]*)\"").replace(reply) { name ->
+                        (0 until controls.length()).map(controls::getJSONObject)
+                            .firstOrNull { c -> c.getString("label") == name.groupValues[1] }?.getInt("ref")?.toString() ?: "-1"
+                    }
+                }
+            }
+        }
         intent.getStringExtra("model")?.let { which ->
             val done = runCatching {
                 when (which) {
