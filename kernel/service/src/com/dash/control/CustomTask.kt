@@ -9,6 +9,8 @@ import com.dash.agent.safety.Place
 import com.dash.agent.safety.BrainContract
 import com.dash.agent.safety.CloudGate
 import com.dash.agent.safety.Words
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -111,6 +113,10 @@ internal data class CustomScreen(val window: Long, val app: String, val texts: L
     fun still(now: CustomScreen, control: Element, sequence: Boolean) =
         if (sequence) keys(control).controls(now.keys(control)) else controls(now)
 
+    /** Whether [name] can be read anywhere here, as a control's name or as plain text. */
+    fun shows(name: String): Boolean =
+        shown().any { it == name.trim() || Elements.named(listOf(Element(it, 0, 0, 0, 0)), name) }
+
     private fun shown(): List<String> = texts + elements.map { it.label }
 
     private fun same(old: String, new: String) = old == new || CLOCK.matches(old) && CLOCK.matches(new)
@@ -143,7 +149,8 @@ internal class CustomPlan(val first: CustomDecision, val later: List<Later>) {
 }
 
 internal sealed interface CustomDecision {
-    data class Move(val action: Action, val target: Element? = null) : CustomDecision
+    /** [find]: a scroll repeats itself until this name is on the screen. */
+    data class Move(val action: Action, val target: Element? = null, val find: String? = null) : CustomDecision
     data class Finish(val success: Boolean, val message: String) : CustomDecision
 
     companion object {
@@ -227,13 +234,16 @@ internal sealed interface CustomDecision {
                 }
                 "enter" -> { json.fields(); Move(Action.Enter) }
                 "scroll" -> {
-                    json.fields("direction")
+                    val find = if ("find" in json) json.string("find").trim() else null
+                    if (find == null) json.fields("direction") else json.fields("direction", "find")
+                    if (find != null && (find.isEmpty() || find.length > 200)) invalid("text to find is empty or too long")
+                    if (find != null && !CustomTask.allowed(find)) invalid("text to find looks like a secret")
                     val direction = when (json.string("direction")) {
                         "up" -> Action.Direction.UP
                         "down" -> Action.Direction.DOWN
                         else -> invalid("unknown scroll direction")
                     }
-                    Move(Action.Scroll(direction))
+                    Move(Action.Scroll(direction), find = find)
                 }
                 "back" -> { json.fields(); Move(Action.Back) }
                 "home" -> { json.fields(); Move(Action.Home) }
@@ -266,6 +276,8 @@ internal class CustomTask(
 ) {
     /** Told why a model reply could not be used: the rule it broke, never its content. */
     var onRefused: (reason: String) -> Unit = {}
+    /** Told why a scroll that looked for a name stopped, never the name. */
+    var onSought: (ended: String, scrolls: Int, ms: Long) -> Unit = { _, _, _ -> }
 
     suspend fun run(task: String, history: List<CustomConversation.Turn> = emptyList(),
                     apps: List<AppLauncher.App> = AppLauncher.known): CustomDecision.Finish {
@@ -314,27 +326,59 @@ internal class CustomTask(
                 is CustomDecision.Move -> first
             }
             val later = plan.later.iterator()
+            // For a scroll that looks for a name: how often it ran, when it began and the screen it began on.
+            var scrolls = 0
+            var began = 0L
+            var start = screen
             while (true) {
-                val result = act(screen, move)
+                val find = move.find
+                if (scrolls == 0) { start = screen; began = System.nanoTime() }
+                // Scrolling could only push away a name that is already in view.
+                val there = find != null && scrolls == 0 && screen.shows(find)
+                val result = if (there) ActResult(null) else act(screen, move)
                 if (result.problem == null) move.target?.let { taps[it] = (taps[it] ?: 0) + 1 }
-                if (result.problem == null) done += done(move)
+                if (result.problem == null && !there && scrolls == 0) done += done(move)
                 // A screen that moved on is nobody's mistake: plan again from the new one. MAX_STEPS still ends it.
-                if (result.problem == null) refused = 0 else if (result.refusal != Refusal.CHANGED) refused++
+                if (result.problem != null) { if (result.refusal != Refusal.CHANGED) refused++ } else if (!there) refused = 0
                 if (refused == 3) throw LiveError("Dash stopped after three refused actions. Continue by hand.")
                 if (++executed == MAX_STEPS) throw LiveError("Dash reached the custom task's step limit. Continue by hand.")
                 val before = screen
-                val step = if (result.problem == null && later.hasNext()) later.next() else null
-                screen = observe(step?.burst == true)
+                var step = if (find == null && result.problem == null && later.hasNext()) later.next() else null
+                if (!there) screen = observe(step?.burst == true)
                 // A long task may take many steps, but not many that change nothing. Inside a sequence nothing is
                 // read between taps, so those do not count either way.
                 if (step?.burst != true) idle = if (result.problem == null && before.matches(screen)) idle + 1 else 0
                 if (idle == MAX_IDLE) throw LiveError("Dash stopped: six actions in a row changed nothing. Continue by hand.")
                 // Another page may have a control of the same name that was never tapped.
                 if (screen.app != before.app || before.texts.count { it in screen.texts } * 2 < before.texts.size) taps.clear()
-                since = before.takeIf { result.problem == null }
+                since = start.takeIf { result.problem == null }
+                var sought = ""
+                if (find != null) {
+                    if (result.problem == null && !there) scrolls++
+                    val ended = when {
+                        result.problem != null -> "a scroll was refused"
+                        screen.window != before.window || screen.app != before.app -> "the app or window changed"
+                        screen.only(find) != null -> FOUND
+                        screen.shows(find) -> "the text is on this screen, but not as the name of exactly one control"
+                        screen.elements.size >= CustomScreen.MAX_CONTROLS -> "this screen has too many controls to be sure"
+                        before.matches(screen) -> "the list no longer moves"
+                        scrolls == MAX_SCROLLS -> "the text did not appear within the scroll limit"
+                        else -> null
+                    }
+                    if (ended == null) {
+                        currentCoroutineContext().ensureActive()
+                        continue
+                    }
+                    onSought(ended, scrolls, (System.nanoTime() - began) / 1_000_000)
+                    sought = "Previous scroll looked for your text, ran $scrolls times and stopped: $ended."
+                    // The steps after it were planned for a screen with that one control.
+                    if (ended == FOUND && later.hasNext()) step = later.next()
+                    else if (later.hasNext()) sought += " The later steps you planned were not run."
+                    scrolls = 0
+                }
                 // The rejection string can include a screen label. Don't echo it back to a provider.
                 previous = when (result.refusal) {
-                    null -> "Previous ${operation(move)} ran. changed_by_previous_action lists what it changed on the " +
+                    null -> if (find != null) sought else "Previous ${operation(move)} ran. changed_by_previous_action lists what it changed on the " +
                         "screen, and a control's \"tapped\" counts your taps on it on this page. If the tap worked, do not " +
                         "repeat it unless the task asks for more taps than that count."
                     Refusal.CHANGED -> "The screen changed before the previous ${operation(move)}, so it did not run. " +
@@ -396,7 +440,8 @@ internal class CustomTask(
             else "tap \"${move.target?.label.orEmpty().take(40).replace('"', '\'')}\""
         is Action.InputText -> "type"
         Action.Enter -> "enter"
-        is Action.Scroll -> "scroll ${action.direction.name.lowercase()}"
+        is Action.Scroll -> "scroll ${action.direction.name.lowercase()}" +
+            move.find?.let { " to find \"${it.take(40).replace('"', '\'')}\"" }.orEmpty()
         Action.Back -> "back"
         Action.Home -> "home"
         is Action.OpenApp -> "open_app ${action.name.take(40)}"
@@ -414,6 +459,8 @@ internal class CustomTask(
          */
         fun keyboardExpected(move: CustomDecision.Move, waiting: Boolean) =
             !waiting || move.target?.place == Place.FIELD || move.action is Action.OpenApp
+        private const val MAX_SCROLLS = 12
+        private const val FOUND = "exactly one control has that name"
         fun allowed(text: String): Boolean = CloudGate.allowText(text) && !text.contains("{{vault", ignoreCase = true)
 
         private val SEND_VERBS = setOf("send", "submit", "publish", "post", "enviar", "envoyer", "senden", "भेजें")
@@ -504,7 +551,9 @@ internal class CustomTask(
             "{\"steps\":[...]} with 2 to 4 actions to run in order when the next screens are predictable, or up to 20 when every one is a tap with a ref on this screen, such as keys to press. Actions: " +
             "{\"action\":\"tap\",\"ref\":1}, {\"action\":\"type\",\"text\":\"example\"}, {\"action\":\"enter\"} " +
             "(only runs a search or moves to the next field), " +
-            "{\"action\":\"scroll\",\"direction\":\"down\"} (or up), {\"action\":\"back\"}, " +
+            "{\"action\":\"scroll\",\"direction\":\"down\"} (or up; to reach a control further along whose name you know, add " +
+            "\"find\":\"its exact visible name\": the scroll then repeats by itself until that name appears, and a tap by that label may be the next step), " +
+            "{\"action\":\"back\"}, " +
             "{\"action\":\"home\"}, {\"action\":\"wait\"}, {\"action\":\"open_app\",\"name\":\"Spotify\"}, or alone " +
             "{\"action\":\"finish\",\"success\":true,\"message\":\"A short result for the owner\"}. " +
             "Refs belong to the current screen, and the first step always taps by ref, never by label. A later step may use a ref only to tap another control that is on " +

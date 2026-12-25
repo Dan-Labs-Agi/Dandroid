@@ -12,6 +12,8 @@ import com.dash.control.CustomScreen
 import com.dash.control.CustomTask
 import com.dash.control.LiveError
 import com.dash.control.Refusal
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -590,6 +592,101 @@ class CustomTaskTest {
         val (moves, _, requests) = burst(burst, listOf(keys)) { ActResult(if (++taps == 2) "Blocked" else null) }
         assertEquals(2, moves.size)
         assertEquals(2, requests.size)
+    }
+
+    private val battery = Element("Battery", 0, 500, 1000, 600)
+    private val seek = """{"action":"scroll","direction":"down","find":"Battery"}"""
+    private val seekAndTap = """{"steps":[$seek,{"action":"tap","label":"Battery"}]}"""
+    private val scroll = CustomDecision.Move(Action.Scroll(Action.Direction.DOWN), find = "Battery")
+    private fun row(at: Int, vararg more: Element) =
+        CustomScreen(1, "fixture.list", listOf("Row $at"), listOf(Element("Row $at", 0, 0, 1000, 100)) + more)
+
+    @Test fun aScrollThatNamesAControlRepeatsUntilItAppearsThenRunsThePlannedTap() {
+        val run = play(listOf(seekAndTap), listOf(row(0), row(1), row(2), row(3, battery), second))
+        // Every scroll is its own act() on the newest screen, so each one passes all of its checks.
+        assertEquals(listOf(row(0) to scroll, row(1) to scroll, row(2) to scroll,
+            row(3, battery) to CustomDecision.Move(Action.Click(500, 550), battery)), run.moves)
+        assertEquals(2, run.requests.size)
+        assertEquals("""["scroll down to find \"Battery\"","tap \"Battery\""]""",
+            run.requests[1].getJSONObject("untrusted_screen").getJSONArray("actions_done_so_far").toString())
+        // Without a planned tap the found screen goes back to the model.
+        val alone = play(listOf(seek), listOf(row(0), row(1), row(2, battery)))
+        assertEquals(2, alone.moves.size)
+        assertTrue(alone.requests[1].getString("previous_result").contains("ran 2 times and stopped: exactly one control"))
+    }
+
+    @Test fun aScrollSearchReportsHowItEndedWithoutTheName() {
+        val screens = listOf(row(0), row(1), row(2, battery))
+        val ended = mutableListOf<Pair<String, Int>>()
+        var seen = 0
+        var asked = 0
+        runBlocking {
+            CustomTask({ _, _ -> if (asked++ == 0) seek else finish }, { screens[minOf(seen++, screens.lastIndex)] },
+                { _, _ -> ActResult(null) }).apply { onSought = { why, scrolls, _ -> ended += why to scrolls } }.run("Find jazz")
+        }
+        assertEquals(listOf("exactly one control has that name" to 2), ended)
+    }
+
+    @Test fun aNameAlreadyInViewIsNotScrolledAway() {
+        val run = play(listOf(seekAndTap), listOf(row(0, battery), second))
+        assertEquals(listOf(battery), run.moves.map { it.second.target })
+    }
+
+    @Test fun aScrollSearchStopsWithoutTheTapWhenItCannotBeSure() {
+        val twin = battery.copy(top = 700, bottom = 800)
+        val full = List(CustomScreen.MAX_CONTROLS) { Element("Item $it", 0, it, 10, it + 1) }.toTypedArray()
+        mapOf(
+            "not as the name of exactly one" to row(1, battery, twin),
+            // A row whose name also holds its summary: the model can read which one is meant.
+            "but not as the name" to row(1, battery.copy(label = "Battery 80%")).copy(texts = listOf("Battery", "80%")),
+            "too many controls" to row(1, *full),
+            "no longer moves" to row(0),
+            "window changed" to row(1, battery).copy(window = 2),
+            "app or window" to row(1, battery).copy(app = "fixture.other"),
+        ).forEach { (why, next) ->
+            val run = play(listOf(seekAndTap), listOf(row(0), next))
+            assertEquals(why, listOf(scroll), run.moves.map { it.second })
+            val told = run.requests[1].getString("previous_result")
+            assertTrue(told, why in told && "were not run" in told)
+        }
+    }
+
+    @Test fun aScrollSearchStopsAtItsLimit() {
+        val run = play(listOf(seekAndTap), List(30) { row(it) })
+        assertEquals(12, run.moves.size)
+        assertTrue(run.requests[1].getString("previous_result").contains("scroll limit"))
+    }
+
+    @Test fun aRefusedScrollEndsTheSearch() {
+        var scrolls = 0
+        val run = play(listOf(seekAndTap), List(30) { row(it) }) {
+            if (++scrolls == 2) ActResult("detail", Refusal.CHANGED) else ActResult(null)
+        }
+        assertEquals(2, run.moves.size)
+        assertTrue(run.requests[1].getString("previous_result").contains("did not run"))
+    }
+
+    @Test fun stopEndsAScrollSearchBeforeTheNextScroll() {
+        var requests = 0
+        var scrolls = 0
+        assertThrows(CancellationException::class.java) {
+            runBlocking {
+                CustomTask({ _, _ -> requests++; seekAndTap }, { row(scrolls) },
+                    { _, _ -> if (++scrolls == 2) this@runBlocking.cancel(); ActResult(null) }).run("Open battery")
+            }
+        }
+        assertEquals(1 to 2, requests to scrolls)
+    }
+
+    @Test fun aPlainScrollStillRunsOnceAndABadNameIsRefused() {
+        val run = play(listOf("""{"action":"scroll","direction":"down"}"""), List(5) { row(it) })
+        assertEquals(listOf(CustomDecision.Move(Action.Scroll(Action.Direction.DOWN))), run.moves.map { it.second })
+        assertTrue(run.requests[1].getString("previous_result").contains("Previous scroll ran."))
+        listOf(" ", "{{vault:pin}}").forEach { name ->
+            assertThrows(LiveError::class.java) {
+                CustomDecision.parse("""{"action":"scroll","direction":"down","find":"$name"}""", first)
+            }
+        }
     }
 
     @Test fun aRefIsOnlyUsableWhileEveryStepBeforeItWasATapOnTheShownScreen() {
