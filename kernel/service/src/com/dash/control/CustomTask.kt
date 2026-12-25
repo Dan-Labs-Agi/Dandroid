@@ -265,7 +265,9 @@ internal class CustomTask(
                 e.reason?.let(onRefused)
                 if (unusable || e.denied) throw e
                 unusable = true
-                previous = "Your previous reply was not a valid Dash action, so nothing ran. Reply with one valid JSON object."
+                // The reason is one of Dash's own fixed phrases, so the model can put right exactly what was wrong.
+                previous = "Your previous reply was not a valid Dash action (${e.reason ?: "no reason"}), so nothing ran. " +
+                    "Controls on this screen are tapped by their ref. Reply with one valid JSON object."
                 continue
             }
             unusable = false

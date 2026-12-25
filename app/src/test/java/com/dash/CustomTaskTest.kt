@@ -196,6 +196,8 @@ class CustomTaskTest {
         val run = play(listOf("not json", """{"action":"tap","ref":1}"""), listOf(home, home))
         assertEquals(1, run.moves.size)
         assertTrue(run.requests[1].getString("previous_result").contains("nothing ran"))
+        // The model is told which rule it broke.
+        assertTrue(run.requests[1].getString("previous_result"), Regex("""\(\w[\w ]+\), so nothing ran""").containsMatchIn(run.requests[1].getString("previous_result")))
         assertThrows(LiveError::class.java) { play(listOf("not json", "still not json"), listOf(home)) }
     }
 
