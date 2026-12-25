@@ -216,6 +216,18 @@ class CustomEndpointTest {
         }
     }
 
+    @Test fun aPictureTravelsBesideTheTextOnlyWhenOneIsGiven() {
+        Server { Reply(body = CHAT_ANSWER) }.use { server ->
+            val endpoint = server.endpoint(CustomApi.OPENAI, "/v1", "fake-test-key")
+            runBlocking { endpoint.complete("instructions", "typed task", byteArrayOf(1, 2, 3)) }
+            val parts = server.requests.remove().body.getJSONArray("messages").getJSONObject(1).getJSONArray("content")
+            assertEquals("typed task", parts.getJSONObject(0).getString("text"))
+            assertEquals("data:image/jpeg;base64,AQID", parts.getJSONObject(1).getJSONObject("image_url").getString("url"))
+            complete(endpoint)
+            assertEquals("typed task", server.requests.remove().body.getJSONArray("messages").getJSONObject(1).getString("content"))
+        }
+    }
+
     @Test fun reportsConnectionReuseAndTheProvidersOwnTime() {
         Server { Reply(body = CHAT_ANSWER, headers = mapOf("fireworks-server-processing-time" to "0.127")) }.use { server ->
             val endpoint = server.endpoint(CustomApi.OPENAI, "/v1", "fake-test-key")

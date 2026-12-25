@@ -90,9 +90,19 @@ internal class CustomEndpoint private constructor(
         }
     }
 
-    suspend fun complete(system: String, input: String): String {
+    /** [jpeg]: a picture of the screen to send beside [input], for a screen that has no readable controls. */
+    suspend fun complete(system: String, input: String, jpeg: ByteArray? = null): String {
         if (containsCredential(input)) throw LiveError("Remove the endpoint key from the message before sending it.")
-        val user = JSONObject().put("role", "user").put("content", input)
+        val content: Any = if (jpeg == null) input else {
+            val data = java.util.Base64.getEncoder().encodeToString(jpeg)
+            JSONArray().put(JSONObject().put("type", "text").put("text", input)).put(when (api) {
+                CustomApi.OPENAI -> JSONObject().put("type", "image_url")
+                    .put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$data"))
+                CustomApi.ANTHROPIC -> JSONObject().put("type", "image")
+                    .put("source", JSONObject().put("type", "base64").put("media_type", "image/jpeg").put("data", data))
+            })
+        }
+        val user = JSONObject().put("role", "user").put("content", content)
         val body = JSONObject().put("model", model).put("stream", false)
         val request = Request.Builder().url(url).header("Accept", "application/json")
         when (api) {

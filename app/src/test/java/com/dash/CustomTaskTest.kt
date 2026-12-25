@@ -171,6 +171,33 @@ class CustomTaskTest {
             .forEach { assertEquals(it, null, ScreenReader.digit(it)) }
     }
 
+    @Test fun aPictureIsOnlyForAnAllowedAppWithNothingToReadAndTheSwitchOn() {
+        val game = first.copy(app = CustomTask.PICTURE_APPS.first(), texts = emptyList(), elements = emptyList())
+        assertTrue(CustomTask.wantsPicture(game, switchedOn = true))
+        assertFalse(CustomTask.wantsPicture(game, switchedOn = false))
+        assertFalse(CustomTask.wantsPicture(game.copy(app = "com.example.bank"), switchedOn = true))
+        assertFalse(CustomTask.wantsPicture(game.copy(texts = listOf("Shop")), switchedOn = true))
+        assertFalse(CustomTask.wantsPicture(game.copy(elements = first.elements), switchedOn = true))
+    }
+
+    @Test fun aPictureIsCheckedBeforeItIsTakenAndAgainBeforeItIsSent() = runBlocking {
+        val jpeg = byteArrayOf(1, 2, 3)
+        var taken = 0
+        suspend fun picture(vararg safe: Boolean): ByteArray? {
+            val answers = safe.iterator()
+            return CustomTask.picture({ answers.next() }) { taken++; jpeg }
+        }
+        assertEquals(jpeg, picture(true, true))
+        assertEquals(1, taken)
+        // Unsafe at the first look: no picture is taken at all.
+        assertEquals(null, picture(false))
+        assertEquals(1, taken)
+        // A private screen came up while it was taken: it is dropped.
+        assertEquals(null, picture(true, false))
+        // Android refused the picture, as for a protected window.
+        assertEquals(null, CustomTask.picture({ true }) { null })
+    }
+
     @Test fun anOpenedAppIsGivenTheFullRestBeforeItsScreenIsRead() {
         assertFalse(CustomTask.restsQuickly(Action.OpenApp("Clock")))
         listOf(Action.Click(1, 1), Action.Back, Action.Enter, null).forEach { assertTrue(CustomTask.restsQuickly(it)) }

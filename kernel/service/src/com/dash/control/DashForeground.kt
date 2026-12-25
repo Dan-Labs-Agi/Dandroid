@@ -65,6 +65,8 @@ class DashForeground : android.app.Service() {
         @Volatile internal var hear: ((partial: (String) -> Unit, done: (String?, SpeechFailure?) -> Unit) -> (() -> Unit)?)? = null
         /** A debug build's test harness can answer in the model's place here. Nothing in a release build sets it. */
         @Volatile internal var script: ((input: String) -> String)? = null
+        /** The settings file that says, app by app, whether a picture of its screen may go to the model. */
+        const val PICTURES = "pictures"
         /** How long a tap's finger stays down, in ms. */
         private const val TAP_MS = 45L
         /** The same for the later taps of a sequence on one screen. A debug build's test harness may change it to measure. */
@@ -358,6 +360,8 @@ class DashForeground : android.app.Service() {
             val history = conversation.transcript(endpoint)
             // The last delivered action and the screen it ran on; null when nothing is known to have run.
             var acted: Pair<CustomScreen, Action>? = null
+            // The screen the next model request describes.
+            var sent: CustomScreen? = null
             val apps = AppLauncher.known
             val local = CustomTask.local(task) != null || CustomTask.opens(task, apps) != null
             val result = withTimeout(CUSTOM_TIMEOUT_MS) {
@@ -365,7 +369,7 @@ class DashForeground : android.app.Service() {
                     if (!requested) sinceSpeech("first model request")
                     requested = true
                     val began = SystemClock.elapsedRealtime()
-                    (script?.invoke(input) ?: endpoint.complete(system, input)).also {
+                    (script?.invoke(input) ?: endpoint.complete(system, input, picture(sent))).also {
                         steps.add("custom task: model ${SystemClock.elapsedRealtime() - began} ms (${endpoint.lastCall})" +
                             ", planned ${Regex("\"action\"").findAll(it).count()}")
                     }
@@ -374,7 +378,7 @@ class DashForeground : android.app.Service() {
                     // itself and checks the window, the control and every safety rule before it taps.
                     val shown = acted?.first
                     fast = quick && shown != null
-                    if (fast) shown!! else observeCustom(acted, idle, quick).also { idle = false }
+                    (if (fast) shown!! else observeCustom(acted, idle, quick).also { idle = false }).also { sent = it }
                 }) { snapshot, move ->
                     val began = SystemClock.elapsedRealtime()
                     val input = move.action as? Action.InputText
@@ -485,6 +489,22 @@ class DashForeground : android.app.Service() {
             if (now - began >= CUSTOM_READ_MAX_MS) throw LiveError(getString(R.string.custom_task_cant_read))
             delay(CUSTOM_POLL_MS)
         }
+    }
+
+    /**
+     * A picture of [screen] for the model, only when it shows nothing readable in an app the owner allowed
+     * pictures for. Checked before the picture is taken and again before it is sent; never stored.
+     */
+    private suspend fun picture(screen: CustomScreen?): ByteArray? {
+        // The owner's yes is kept per app, so a longer list never inherits it.
+        val on = screen != null && getSharedPreferences(PICTURES, MODE_PRIVATE).getBoolean(screen.app, false)
+        if (screen == null || !CustomTask.wantsPicture(screen, on)) return null
+        return CustomTask.picture({
+            observe()
+            val now = read()
+            generation == screen.window && customSensitivity(now.info) == CloudGate.Sensitivity.NOT_SENSITIVE &&
+                CustomTask.wantsPicture(customScreen(screen.window, now), on)
+        }) { ax.jpeg() }.also { steps.add("custom task: picture ${if (it == null) "not sent" else "sent, ${it.size / 1024} KB"}") }
     }
 
     private fun customEnterAllowed(): Boolean {

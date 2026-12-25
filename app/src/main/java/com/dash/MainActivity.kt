@@ -501,6 +501,12 @@ class MainActivity : ComponentActivity() {
             promptConversation()
             true
         }
+        // Off until the owner ticks it: a picture of the screen may then go to the model, in the listed apps only.
+        if (customSelected) getSharedPreferences(DashForeground.PICTURES, MODE_PRIVATE).let { pictures ->
+            val app = CustomTask.PICTURE_APPS.single()
+            options.menu.add(R.string.custom_pictures).setCheckable(true).setChecked(pictures.getBoolean(app, false))
+                .setOnMenuItemClickListener { pictures.edit().putBoolean(app, !it.isChecked).apply(); true }
+        }
         // Still being tested, so nobody can open them from here yet.
         options.menu.add(R.string.glasses_testing).setEnabled(false).setOnMenuItemClickListener {
             openGlasses()

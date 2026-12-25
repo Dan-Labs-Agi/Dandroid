@@ -111,6 +111,31 @@ class DashWindows : AccessibilityService() {
         }
     }
 
+    /**
+     * A small JPEG of the focused app's own window, or null. Only that window: a notification, a call banner or
+     * another app drawn over it is not in the picture. Android 13 can only photograph the whole display, so it
+     * gets no picture; nor does a protected window.
+     */
+    suspend fun jpeg(): ByteArray? = kotlinx.coroutines.suspendCancellableCoroutine { done ->
+        fun end(bytes: ByteArray?) { if (done.isActive) done.resumeWith(Result.success(bytes)) }
+        try {
+            val window = windows.firstOrNull { it.isFocused && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            if (android.os.Build.VERSION.SDK_INT < 34 || window == null) end(null)
+            else takeScreenshotOfWindow(window.id, java.util.concurrent.Executor { kotlinx.coroutines.Dispatchers.Default.dispatch(kotlin.coroutines.EmptyCoroutineContext, it) }, object : TakeScreenshotCallback {
+                override fun onSuccess(shot: ScreenshotResult) = end(runCatching {
+                    val full = android.graphics.Bitmap.wrapHardwareBuffer(shot.hardwareBuffer, shot.colorSpace)!!
+                    val copy = full.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                    val small = android.graphics.Bitmap.createScaledBitmap(copy, 576, 576 * copy.height / copy.width, true)
+                    java.io.ByteArrayOutputStream().also { small.compress(android.graphics.Bitmap.CompressFormat.JPEG, 60, it) }
+                        .toByteArray().also { full.recycle(); copy.recycle(); small.recycle() }
+                }.also { shot.hardwareBuffer.close() }.getOrNull())
+                override fun onFailure(error: Int) = end(null)
+            })
+        } catch (_: RuntimeException) {
+            end(null)
+        }
+    }
+
     data class Target(val id: Int, val app: String, val keyboard: Int?, val editor: AccessibilityNodeInfo?,
                       val input: Binding? = null)
     fun target(): Target? {
