@@ -13,6 +13,9 @@
     <string name="glasses_task_online">Phone tasks from Dan glasses require Online mode. Switch to Online and ask again.</string>
     <string name="replay_setup">Replay setup</string>
     <string name="sign_out">Sign out</string>
+    <string name="clear_learned">Clear what Dash learned</string>
+    <string name="clear_learned_done">Dash forgot the routes it learned.</string>
+    <string name="clear_learned_failed">Dash could not clear what it learned. Try again.</string>
     <string name="widget_name">Start Dash</string>
     <string name="widget_description">Start a Dash session.</string>
     <string name="add_widget">Add Widget to Home</string>

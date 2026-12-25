@@ -381,7 +381,10 @@ class DashForeground : android.app.Service() {
                         sinceSpeech("first action delivered")
                     }
                     result
-                }.apply { onRefused = { steps.add("custom task: reply refused ($it)") } }.run(task, history)
+                }.apply {
+                    onRefused = { steps.add("custom task: reply refused ($it)") }
+                    routes = Routes(this@DashForeground, "${endpoint.baseUrl} ${endpoint.model}")
+                }.run(task, history)
             }
             succeeded = result.success
             if (succeeded) remember(task, result.message)
@@ -759,6 +762,7 @@ class DashForeground : android.app.Service() {
         // Set when only the chosen control was found unchanged while other content had moved on. That is
         // enough for an ordinary tap, never for one the owner must approve.
         var onlyControl = false
+        var approved = false
         // Filtering a screen's text is the slow part of these checks, so this reading is filtered once.
         val shown by lazy { customScreen(custom!!.window, now) }
         fun matchesCustom(reading: ScreenReader.Seen, afterApproval: Boolean = false): Boolean {
@@ -803,6 +807,7 @@ class DashForeground : android.app.Service() {
                 if (onlyControl) return@withContext refuse(CHANGED)
                 val app = target?.app
                 if (!ConfirmActivity.ask(ax, verdict.reason)) return@withContext refuse("The owner said no", Refusal.OWNER_NO)
+                approved = true
                 delay(CONFIRM_SETTLE_MS)
                 if (active !== this@DashForeground) return@withContext refuse("The session ended")
                 observe()
@@ -832,7 +837,7 @@ class DashForeground : android.app.Service() {
             is Action.Click, is Action.DoubleTap, is Action.LongPress -> "click"
             else -> "press_key"
         }) }
-        ActResult(null)
+        ActResult(null, approved = approved)
     }
 
     private suspend fun read() = withContext(Dispatchers.Default) { ScreenReader.look(ax, Rect(screen)) }
