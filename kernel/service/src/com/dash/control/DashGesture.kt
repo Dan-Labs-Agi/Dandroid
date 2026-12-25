@@ -58,6 +58,9 @@ internal class DashGesture(private val ax: DashWindows, private val screen: Rect
         if (!touch.pending) touch.release {}
     }
 
+    /** How long the next tap's finger stays down, in ms. */
+    var tapMs = 45L
+
     private fun at(x: Float, y: Float) = Path().apply { moveTo(x, y) }
 
     fun apply(method: String, p: JSONObject, width: Int, height: Int, done: (Boolean) -> Unit) {
@@ -76,7 +79,7 @@ internal class DashGesture(private val ax: DashWindows, private val screen: Rect
         when (method) {
             "skydive_cursor" -> done(true)
             "click" -> dispatch(StrokeDescription(at(x, y), 0,
-                if (p.optString("mouse_button") == "right") 600 else 45), done)
+                if (p.optString("mouse_button") == "right") 600 else tapMs), done)
             "drag" -> when (phase) {
                 "down" -> {
                     lastId = id

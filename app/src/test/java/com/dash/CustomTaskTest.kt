@@ -309,6 +309,29 @@ class CustomTaskTest {
         assertFalse(run.requests[1].getString("previous_result").contains("Sending blocked"))
     }
 
+    @Test fun aCalculatorsEqualsKeyIsNotASendButSendStillIs() {
+        listOf("=", "equals", "Equals", "equal", "+", "result").forEach { assertFalse(it, CustomTask.sends(it)) }
+        listOf("Send", "send message", "Submit", "Post").forEach { assertTrue(it, CustomTask.sends(it)) }
+    }
+
+    @Test fun aRefusedEnterTellsTheModelToTapTheKeyInstead() {
+        val run = play(listOf("""{"action":"enter"}"""), listOf(music)) { move ->
+            if (move.action == Action.Enter) ActResult("Enter could send or submit something here", Refusal.SEND) else ActResult(null)
+        }
+        val told = run.requests[1].getString("previous_result")
+        assertTrue(told, told.contains("tap its ref"))
+        assertFalse(told, told.contains("owner"))
+    }
+
+    @Test fun aLongPlanMayOnlyBeTapsOnTheScreenTheModelSaw() {
+        val key = Element("1", 0, 0, 100, 100)
+        val keys = music.copy(elements = listOf(key))
+        val taps = List(25) { """{"action":"tap","ref":1}""" }.joinToString(",")
+        assertEquals(19, CustomDecision.parse("""{"steps":[$taps]}""", keys).later.size)
+        val guesses = List(10) { """{"action":"tap","label":"Next"}""" }.joinToString(",")
+        assertEquals(3, CustomDecision.parse("""{"steps":[{"action":"tap","ref":1},$guesses]}""", keys).later.size)
+    }
+
     @Test fun privateScreenMidSequenceStopsBeforeAnyFurtherStepOrRequest() {
         var requests = 0
         var actions = 0

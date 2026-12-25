@@ -100,6 +100,8 @@ class GauntletReceiver : BroadcastReceiver() {
             return
         }
         // `--es model terra|deepseek`: point the same harness at the reference model or back. Keys come from the build.
+        // Experiment only: the length of a sequence tap's touch, until the app restarts.
+        if (intent.getIntExtra("tap_ms", 0) > 0) com.dash.control.DashForeground.sequenceTapMs = intent.getIntExtra("tap_ms", 20).toLong()
         intent.getStringExtra("model")?.let { which ->
             val done = runCatching {
                 when (which) {

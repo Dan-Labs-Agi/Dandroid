@@ -62,6 +62,10 @@ class DashForeground : android.app.Service() {
         var onTaskAction: ((String) -> Unit)? = null
         /** A debug build's test harness can stand in for the recogniser here. Nothing in a release build sets it. */
         @Volatile internal var hear: ((partial: (String) -> Unit, done: (String?, SpeechFailure?) -> Unit) -> (() -> Unit)?)? = null
+        /** How long a tap's finger stays down, in ms. */
+        private const val TAP_MS = 45L
+        /** The same for the later taps of a sequence on one screen. A debug build's test harness may change it to measure. */
+        @Volatile internal var sequenceTapMs = 20L
         private const val CHANGED = "The screen changed. Check the newest picture and try again."
         private const val GONE = "That button is no longer on the screen. Check the newest list and picture."
         private const val CONFIRM_SETTLE_MS = 600L
@@ -357,15 +361,21 @@ class DashForeground : android.app.Service() {
                         steps.add("custom task: model ${SystemClock.elapsedRealtime() - began} ms (${endpoint.lastCall})" +
                             ", planned ${Regex("\"action\"").findAll(it).count()}")
                     }
-                }, { quick -> observeCustom(acted, idle, quick).also { idle = false } }) { snapshot, move ->
+                }, { quick ->
+                    // Between two taps of a sequence on one screen nothing is read here: act() reads the screen
+                    // itself and checks the window, the control and every safety rule before it taps.
+                    val shown = acted?.first
+                    fast = quick && shown != null
+                    if (fast) shown!! else observeCustom(acted, idle, quick).also { idle = false }
+                }) { snapshot, move ->
                     val began = SystemClock.elapsedRealtime()
                     val input = move.action as? Action.InputText
                     val result = if (input != null && endpoint.containsCredential(input.text))
                         ActResult("Dash will not type the endpoint key", Refusal.SAFETY)
-                    else act(move.action, "", "", null, snapshot, move.target)
+                    else act(move.action, "", "", null, snapshot, move.target, fast)
                     acted = if (result.problem == null) snapshot to move.action else null
                     steps.add("custom task: action ${result.refusal?.let { "refused (${it.name.lowercase()})" } ?: "delivered"}, " +
-                        "act ${SystemClock.elapsedRealtime() - began} ms")
+                        "act ${SystemClock.elapsedRealtime() - began} ms${if (fast) " in sequence" else ""} ($actParts)")
                     if (result.problem == null && !delivered) {
                         delivered = true
                         sinceSpeech("first action delivered")
@@ -467,9 +477,9 @@ class DashForeground : android.app.Service() {
     }
 
     private fun customScreen(window: Long, current: ScreenReader.Seen) = CustomScreen(window,
-        current.info.pkg.orEmpty(), current.info.texts.asSequence().filter { CustomTask.allowed(it) }
+        current.info.pkg.orEmpty(), current.info.texts.asSequence().filter(::allowed)
             .distinct().take(40).map { it.take(120) }.toList(),
-        current.elements.asSequence().filter { CustomTask.allowed(it.label) }.distinct()
+        current.elements.asSequence().filter { allowed(it.label) }.distinct()
             .take(CustomScreen.MAX_CONTROLS).toList())
 
     private fun note(title: String, text: String, talk: Boolean = false): Notification {
@@ -702,8 +712,22 @@ class DashForeground : android.app.Service() {
      * [button] the name of what it wants to touch, which beats its guess of where that is.
      * Every rule here comes from the phone's own reading of the screen, never from the model.
      */
+    /** For the step log: where the last act() spent its time. */
+    private var actParts = ""
+    /** Whether the next custom act() is a later tap of a sequence on one screen. */
+    private var fast = false
+    /** Whether a text may go to the model. The same keys and labels are judged again at every tap, so the answers are kept. */
+    private val allowedText = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    private fun allowed(text: String): Boolean {
+        if (allowedText.size > 2_000) allowedText.clear()
+        return allowedText.getOrPut(text) { CustomTask.allowed(text) }
+    }
+
     internal suspend fun act(wanted: Action, note: String, button: String, seen: Picture?,
-                             custom: CustomScreen? = null, selected: Element? = null): ActResult = withContext(Dispatchers.Main) {
+                             custom: CustomScreen? = null, selected: Element? = null,
+                             sequence: Boolean = false): ActResult = withContext(Dispatchers.Main) {
+        val began = SystemClock.elapsedRealtime()
+        actParts = ""
         fun refuse(why: String, kind: Refusal = when (why) {
             CHANGED -> Refusal.CHANGED
             GONE -> Refusal.GONE
@@ -728,20 +752,23 @@ class DashForeground : android.app.Service() {
             return@withContext ActResult(null)
         }
         val now = read()
+        val readAt = SystemClock.elapsedRealtime()
         // Reading takes a moment, and the screen may have moved on.
         if (active !== this@DashForeground) return@withContext refuse("The session ended")
         if ((!leaving || custom != null && wanted == Action.Back) && window != generation) return@withContext refuse(CHANGED)
         // Set when only the chosen control was found unchanged while other content had moved on. That is
         // enough for an ordinary tap, never for one the owner must approve.
         var onlyControl = false
+        // Filtering a screen's text is the slow part of these checks, so this reading is filtered once.
+        val shown by lazy { customScreen(custom!!.window, now) }
         fun matchesCustom(reading: ScreenReader.Seen, afterApproval: Boolean = false): Boolean {
             if (custom == null) return true
             if (generation < 0 || !(afterApproval || generation == custom.window) ||
                 customSensitivity(reading.info) != CloudGate.Sensitivity.NOT_SENSITIVE) return false
-            val fresh = customScreen(custom.window, reading)
+            val fresh = if (reading === now) shown else customScreen(custom.window, reading)
             if (custom.matches(fresh)) return true
             // What the owner approved must be exactly what is tapped, so nothing may differ after an approval.
-            onlyControl = !afterApproval && selected != null && custom.holds(fresh, selected)
+            onlyControl = !afterApproval && selected != null && custom.holds(fresh, selected, sequence)
             return onlyControl
         }
         fun mismatch(reading: ScreenReader.Seen) = refuse(CHANGED,
@@ -756,7 +783,9 @@ class DashForeground : android.app.Service() {
             return Action.Click(x, y)
         }
         var action = resolve(now) ?: return@withContext refuse(GONE)
+        val matchedAt = SystemClock.elapsedRealtime()
         val before = touched(action, custom != null)
+        val touchedAt = SystemClock.elapsedRealtime()
         val name = before?.name
         if (selected != null && (name == null || name != selected.label && !Elements.named(listOf(selected), name)))
             return@withContext refuse(GONE)
@@ -767,7 +796,7 @@ class DashForeground : android.app.Service() {
         if (custom != null && wanted != Action.Home && generation != custom.window) return@withContext refuse(CHANGED)
         // A model on this route gives no reason with its tap, so an "OK" is judged by what the screen says beside it.
         val about = if (custom != null && note.isEmpty())
-            CustomTask.consentContext(before?.label ?: selected?.label, customScreen(custom.window, now)) else note
+            CustomTask.consentContext(before?.label ?: selected?.label, shown) else note
         when (val verdict = SafetyPolicy.check(action, now.info, before?.label, about, before?.place ?: Place.BUTTON)) {
             is SafetyPolicy.Verdict.Deny -> return@withContext refuse(verdict.reason, Refusal.SAFETY)
             is SafetyPolicy.Verdict.Confirm -> {
@@ -792,7 +821,11 @@ class DashForeground : android.app.Service() {
         // Focus may have moved while the checks above ran.
         if (custom != null && action == Action.Enter && !customEnterAllowed()) return@withContext refuse(CHANGED)
         val touch = gesture ?: return@withContext refuse("The session ended")
-        if (!ActionExecutor(ax, touch, screen).execute(action)) return@withContext refuse("The phone refused that action here")
+        val checkedAt = SystemClock.elapsedRealtime()
+        touch.tapMs = if (sequence) sequenceTapMs else TAP_MS
+        val done = ActionExecutor(ax, touch, screen).execute(action)
+        actParts = "read ${readAt - began}, match ${matchedAt - readAt}, hit test ${touchedAt - matchedAt}, safety ${checkedAt - touchedAt}, gesture ${SystemClock.elapsedRealtime() - checkedAt}"
+        if (!done) return@withContext refuse("The phone refused that action here")
         if (taskText.isNotEmpty()) runCatching { onTaskAction?.invoke(when (action) {
             is Action.InputText -> "type_text"
             is Action.Drag, is Action.Scroll -> "drag"
