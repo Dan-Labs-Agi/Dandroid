@@ -1,5 +1,6 @@
 package com.dash
 
+import com.dash.agent.Action
 import com.dash.agent.Element
 import com.dash.agent.safety.Place
 import com.dash.control.ActResult
@@ -242,6 +243,73 @@ class RoutesTest {
         // A failed run of one action, with no hint, has nothing to leave out, so nobody is asked.
         run(lost, five)
         assertEquals(0, review("""{"keep":[1]}""").size)
+    }
+
+    /**
+     * The whole loop with no model and no phone: a scripted planner on a scripted music app. With no hint it
+     * takes a detour through the library. With a hint it does the hinted step. This proves the plumbing (learn,
+     * review, hint, confirm) and that the hashed hint still says enough to follow; it does not prove that a
+     * real model follows a hint. That needs the phone.
+     */
+    @Test fun stepsFallFromTheFirstRunToTheThirdWithAScriptedPlannerAndReviewer() = runBlocking {
+        fun screen(window: Long, app: String, text: String, vararg controls: Element) = CustomScreen(window, app, listOf(text), controls.toList())
+        fun button(label: String, place: Place = Place.BUTTON) = Element(label, 0, 0, 9, 9, place)
+        val screens = mapOf(
+            "home" to screen(1, "launcher", "Home", button("Phone")),
+            "main" to screen(2, "music", "Good evening", button("Search"), button("Library").copy(top = 20, bottom = 29)),
+            "library" to screen(3, "music", "Your library", button("Playlists")),
+            "search" to screen(4, "music", "Search", button("Find songs", Place.FIELD)),
+            "typed" to screen(5, "music", "Searching", button("Find songs", Place.FIELD)),
+            "results" to screen(6, "music", "Results", button("Despacito Luis Fonsi")),
+            "playing" to screen(7, "music", "Now playing", button("Pause")))
+        val detour = listOf("""{"action":"open_app","name":"Music"}""", """{"action":"tap","label":"Library"}""", """{"action":"back"}""",
+            """{"action":"tap","label":"Search"}""", """{"action":"type","text":"despacito"}""", """{"action":"enter"}""", """{"action":"tap","ref":1}""")
+        val actions = mutableListOf<Int>()
+        val calls = mutableListOf<Int>()
+        repeat(3) {
+            var at = "home"
+            var acted = 0
+            var asked = 0
+            val task = CustomTask({ system, input ->
+                asked++
+                val seen = JSONObject(input)
+                if (system.contains("You review")) return@CustomTask """{"keep":[1,4,5,6,7]}"""
+                val done = seen.getJSONObject("untrusted_screen").getJSONArray("actions_done_so_far").length()
+                val hint = seen.getJSONObject("untrusted_screen").optJSONArray("route_that_worked_before")
+                val step = hint?.optString(done).orEmpty()
+                when {
+                    hint == null -> detour.getOrElse(done) { finish }
+                    done >= hint.length() -> finish
+                    step.startsWith("open_app \"") -> """{"action":"open_app","name":"${step.substringAfter('"').dropLast(1)}"}"""
+                    step.startsWith("tap \"") -> """{"action":"tap","label":"${step.substringAfter('"').dropLast(1)}"}"""
+                    step == "tap" -> """{"action":"tap","ref":1}"""
+                    step == "type" -> """{"action":"type","text":"despacito"}"""
+                    else -> """{"action":"$step"}"""
+                }
+            }, { screens.getValue(at) }, { _, move ->
+                acted++
+                at = when (val action = move.action) {
+                    is Action.OpenApp -> "main"
+                    is Action.Click -> mapOf("Library" to "library", "Search" to "search", "Despacito Luis Fonsi" to "playing").getValue(move.target!!.label)
+                    is Action.InputText -> "typed"
+                    Action.Enter -> "results"
+                    Action.Back -> "main"
+                    else -> error("unexpected $action")
+                }
+                ActResult(null)
+            })
+            task.routes = routes
+            assertTrue(task.run("Search for Despacito").success)
+            assertEquals("playing", at)
+            task.review()
+            actions += acted
+            calls += asked
+        }
+        // Run 1 wanders and is reviewed (8 planner calls and 1 review). Runs 2 and 3 take the short way and are not reviewed.
+        assertEquals(listOf(7, 5, 5), actions)
+        assertEquals(listOf(9, 6, 6), calls)
+        for (word in listOf("despacito", "Search", "Library", "Fonsi")) assertFalse(word, file.readText().contains(word, ignoreCase = true))
+        assertFalse(file.readText().contains("\"try\""))
     }
 
     @Test fun twoStrikesRemoveARouteAndAShorterOneReplacesIt() {
