@@ -73,6 +73,45 @@ class CustomTaskTest {
         assertEquals("Rate-limited fixture", failed.message)
     }
 
+    @Test fun aFirstStepMayNameItsControlWhenOnlyOneHasThatName() {
+        val plan = CustomDecision.parse("""{"action":"tap","label":"Bluetooth"}""", first)
+        assertEquals(wanted, (plan.first as CustomDecision.Move).target)
+        val twins = first.copy(elements = listOf(wanted, wanted.copy(top = wanted.top + 500, bottom = wanted.bottom + 500)))
+        assertEquals("label is not one control on this screen",
+            assertThrows(LiveError::class.java) { CustomDecision.parse("""{"action":"tap","label":"Bluetooth"}""", twins) }.reason)
+    }
+
+    @Test fun everyRefusedReplyNamesTheRuleItBrokeAndNothingOfTheReply() {
+        mapOf(
+            "" to "empty reply",
+            "Sure, tapping Bluetooth now" to "not a JSON object",
+            """{"steps":{}}""" to "steps is not a list",
+            """{"steps":[]}""" to "no steps",
+            """{"action":"tap","ref":9}""" to "ref is not on this screen",
+            """{"action":"tap","ref":2,"why":"it opens Bluetooth"}""" to "wrong fields for the action",
+            """{"action":"swipe"}""" to "unknown action",
+            """{"action":"finish","success":true,"message":"${"x".repeat(301)}"}""" to "finish message is empty or too long",
+            """{"steps":[{"action":"finish","success":true,"message":"Done"},{"action":"back"}]}""" to "finish with other steps",
+        ).forEach { (reply, reason) ->
+            assertEquals(reply, reason, assertThrows(LiveError::class.java) { CustomDecision.parse(reply, first) }.reason)
+        }
+        val told = mutableListOf<String>()
+        val task = CustomTask({ _, _ -> """{"action":"swipe","secret":"hunter2"}""" }, { first }, { _, _ -> error("Unexpected input") })
+        task.onRefused = { told += it }
+        assertThrows(LiveError::class.java) { runBlocking { task.run("Show settings") } }
+        assertEquals(listOf("unknown action", "unknown action"), told)
+        assertTrue(told.none { "hunter2" in it })
+    }
+
+    @Test fun eachRequestListsTheActionsAlreadyDoneInOrder() {
+        val run = play(listOf("""{"action":"tap","ref":2}""", """{"action":"type","text":"jazz"}""", """{"action":"back"}"""),
+            listOf(music, field, field, music))
+        fun done(request: Int) = run.requests[request].getJSONObject("untrusted_screen").getJSONArray("actions_done_so_far")
+        assertEquals(0, done(0).length())
+        // What was typed stays out of the list.
+        assertEquals("""["tap \"Search\"","type","back"]""", done(3).toString())
+    }
+
     @Test fun badOrAmbiguousResponsesDoNotDispatch() {
         listOf(
             """{"action":"tap","ref":3}""",
@@ -80,7 +119,7 @@ class CustomTaskTest {
             """{"action":"tap","ref":2,"x":0}""",
             """[{"action":"back"},{"action":"home"}]""",
             """{"steps":[]}""",
-            """{"steps":[{"action":"tap","label":"Bluetooth"}]}""",
+            """{"steps":[{"action":"tap","label":"No such control"}]}""",
             """{"steps":[{"action":"back"}],"action":"home"}""",
             """{"steps":[{"action":"finish","success":true,"message":"Done"},{"action":"back"}]}""",
             """{"action":"back"} {"action":"home"}""",

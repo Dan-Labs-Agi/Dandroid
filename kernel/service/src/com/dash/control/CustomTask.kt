@@ -21,12 +21,15 @@ import org.json.JSONObject
 internal data class CustomScreen(val window: Long, val app: String, val texts: List<String>, val elements: List<Element>) {
     /** [since]: the screen the previous action ran on, when it ran. The model then sees what that action changed. */
     fun input(task: String, previous: String, history: List<CustomConversation.Turn> = emptyList(),
-              since: CustomScreen? = null, taps: Map<Element, Int> = emptyMap()): String = JSONObject()
+              since: CustomScreen? = null, taps: Map<Element, Int> = emptyMap(),
+              done: List<String> = emptyList()): String = JSONObject()
         .put("task", task).put("previous_result", previous)
         .put("prior_conversation", JSONArray().apply {
             history.forEach { put(JSONObject().put("earlier_request", it.user).put("earlier_reply", it.reply)) }
         })
-        .put("untrusted_screen", JSONObject().put("app", app).put("text", JSONArray(texts))
+        // Every action that ran for this request, in order. Tapped labels came from a screen, so it is untrusted too.
+        .put("untrusted_screen", JSONObject().put("actions_done_so_far", JSONArray(done))
+            .put("app", app).put("text", JSONArray(texts))
             .put("controls", JSONArray().apply {
                 elements.forEachIndexed { index, e -> put(JSONObject().put("ref", index + 1)
                     .put("label", e.label).put("on", e.on ?: JSONObject.NULL)
@@ -128,15 +131,16 @@ internal sealed interface CustomDecision {
         fun parse(raw: String, screen: CustomScreen): CustomPlan {
             val text = raw.trim().let { if (it.startsWith("```json\n") && it.endsWith("```"))
                 it.removePrefix("```json\n").removeSuffix("```").trim() else it }
+            if (text.isEmpty()) invalid("empty reply")
             val json = try { Json.parseToJsonElement(text) as? JsonObject } catch (_: IllegalArgumentException) { null }
-                ?: invalid()
-            val all = if (json.keys == setOf("steps")) json["steps"] as? JsonArray ?: invalid() else listOf(json)
+                ?: invalid("not a JSON object")
+            val all = if (json.keys == setOf("steps")) json["steps"] as? JsonArray ?: invalid("steps is not a list") else listOf(json)
             // Nobody can predict the screen behind this one. A plan ends at its first Back or Home, so a second
             // Back is only pressed after the model has seen where the first one led: it could drop a half-filled form.
             val leaves = all.indexOfFirst { step -> (step as? JsonObject)?.get("action").let { it is JsonPrimitive && it.content in setOf("back", "home") } }
             val steps = if (leaves >= 0) all.take(leaves + 1) else all
-            val first = decision(steps.firstOrNull() ?: invalid(), screen)
-            if (first is Finish) return if (steps.size == 1) CustomPlan(first, emptyList()) else invalid()
+            val first = decision(steps.firstOrNull() ?: invalid("no steps"), screen)
+            if (first is Finish) return if (steps.size == 1) CustomPlan(first, emptyList()) else invalid("finish with other steps")
             // Later steps are only predictions. Stop at the first unusable one, such as a ref to a screen that is
             // not there yet or a finish nobody has verified, and let the model decide again from the real screen.
             // A ref in a later step is only good while every step before it was a tap on this same screen.
@@ -148,10 +152,12 @@ internal sealed interface CustomDecision {
                 .withIndex().takeWhile { it.index < MAX_PREDICTED || it.value.burst }.map { it.value })
         }
 
-        private fun invalid(): Nothing = throw LiveError("The custom model did not return one valid Dash action.")
+        /** [reason] goes to the step log. It names the rule a reply broke and never holds any of the reply. */
+        private fun invalid(reason: String): Nothing =
+            throw LiveError("The custom model did not return one valid Dash action.", reason = reason)
 
         private fun later(step: JsonElement, shown: CustomScreen?): CustomPlan.Later? = try {
-            val json = step as? JsonObject ?: invalid()
+            val json = step as? JsonObject ?: invalid("step is not an object")
             if (json.string("action") == "tap" && "ref" in json) {
                 val move = decision(json, shown) as Move
                 val control = move.target
@@ -161,29 +167,34 @@ internal sealed interface CustomDecision {
             } else if (json.string("action") == "tap") {
                 json.fields("label")
                 val label = json.string("label")
-                if (label.isBlank()) invalid()
+                if (label.isBlank()) invalid("blank label")
                 CustomPlan.Later(false) { screen -> screen.only(label)?.let(::tap) }
             } else (decision(json, null) as? Move)?.let { move -> CustomPlan.Later(false) { _ -> move } }
         } catch (_: LiveError) { null }
 
-        private fun JsonObject.fields(vararg values: String) { if (keys != values.toSet() + "action") invalid() }
+        private fun JsonObject.fields(vararg values: String) { if (keys != values.toSet() + "action") invalid("wrong fields for the action") }
         private fun JsonObject.string(key: String) =
-            (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: invalid()
+            (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: invalid("$key is not text")
         private fun tap(element: Element) = Move(Action.Click(element.x, element.y), element)
 
         /** Refs count only on [screen], the one the model was shown. */
         private fun decision(step: JsonElement, screen: CustomScreen?): CustomDecision {
-            val json = step as? JsonObject ?: invalid()
+            val json = step as? JsonObject ?: invalid("step is not an object")
             return when (json.string("action")) {
-                "tap" -> {
+                // A first step may name its control too, when exactly one control on the screen has that name.
+                "tap" -> if ("label" in json) {
+                    json.fields("label")
+                    tap(screen?.only(json.string("label")) ?: invalid("label is not one control on this screen"))
+                } else {
                     json.fields("ref")
-                    val ref = (json["ref"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull ?: invalid()
-                    tap(screen?.elements?.getOrNull(ref - 1) ?: invalid())
+                    val ref = (json["ref"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull ?: invalid("ref is not a number")
+                    tap(screen?.elements?.getOrNull(ref - 1) ?: invalid("ref is not on this screen"))
                 }
                 "type" -> {
                     json.fields("text")
                     val value = json.string("text")
-                    if (value.isBlank() || value.length > 1_000 || !CustomTask.allowed(value)) invalid()
+                    if (value.isBlank() || value.length > 1_000) invalid("text is empty or too long")
+                    if (!CustomTask.allowed(value)) invalid("text looks like a secret")
                     Move(Action.InputText(value))
                 }
                 "enter" -> { json.fields(); Move(Action.Enter) }
@@ -192,7 +203,7 @@ internal sealed interface CustomDecision {
                     val direction = when (json.string("direction")) {
                         "up" -> Action.Direction.UP
                         "down" -> Action.Direction.DOWN
-                        else -> invalid()
+                        else -> invalid("unknown scroll direction")
                     }
                     Move(Action.Scroll(direction))
                 }
@@ -201,18 +212,19 @@ internal sealed interface CustomDecision {
                 "open_app" -> {
                     json.fields("name")
                     val name = json.string("name").trim()
-                    if (name.isEmpty() || name.length > 80) invalid()
+                    if (name.isEmpty() || name.length > 80) invalid("app name is empty or too long")
                     Move(Action.OpenApp(name))
                 }
                 "wait" -> { json.fields(); Move(Action.Wait) }
                 "finish" -> {
                     json.fields("success", "message")
-                    val success = (json["success"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: invalid()
+                    val success = (json["success"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: invalid("success is not true or false")
                     val message = json.string("message").trim()
-                    if (message.isEmpty() || message.length > 300 || !CustomTask.allowed(message)) invalid()
+                    if (message.isEmpty() || message.length > 300) invalid("finish message is empty or too long")
+                    if (!CustomTask.allowed(message)) invalid("finish message looks like a secret")
                     Finish(success, message)
                 }
-                else -> invalid()
+                else -> invalid("unknown action")
             }
         }
     }
@@ -224,6 +236,9 @@ internal class CustomTask(
     private val observe: suspend (quick: Boolean) -> CustomScreen,
     private val act: suspend (CustomScreen, CustomDecision.Move) -> ActResult,
 ) {
+    /** Told why a model reply could not be used: the rule it broke, never its content. */
+    var onRefused: (reason: String) -> Unit = {}
+
     suspend fun run(task: String, history: List<CustomConversation.Turn> = emptyList()): CustomDecision.Finish {
         if (task.isBlank() || task.length > 1_000 || !allowed(task))
             throw LiveError("Use a short request without passwords, codes, payment details or vault entries.")
@@ -241,10 +256,13 @@ internal class CustomTask(
         var unusable = false
         // How often each control was tapped on the page now showing. The model has no other memory of it.
         val taps = mutableMapOf<Element, Int>()
+        // What ran for this request, in order. Without it the model repeats a finished part after a Back or a new page.
+        val done = mutableListOf<String>()
         while (true) {
-            val reply = complete(SYSTEM, screen.input(task, previous, history, since, taps))
+            val reply = complete(SYSTEM, screen.input(task, previous, history, since, taps, done))
             // One reply Dash cannot use costs one more request, not the task. Nothing ran, so nothing is lost.
             val plan = try { CustomDecision.parse(reply, screen) } catch (e: LiveError) {
+                e.reason?.let(onRefused)
                 if (unusable || e.denied) throw e
                 unusable = true
                 previous = "Your previous reply was not a valid Dash action, so nothing ran. Reply with one valid JSON object."
@@ -260,6 +278,7 @@ internal class CustomTask(
             while (true) {
                 val result = act(screen, move)
                 if (result.problem == null) move.target?.let { taps[it] = (taps[it] ?: 0) + 1 }
+                if (result.problem == null) done += done(move)
                 // A screen that moved on is nobody's mistake: plan again from the new one. MAX_STEPS still ends it.
                 if (result.problem == null) refused = 0 else if (result.refusal != Refusal.CHANGED) refused++
                 if (refused == 3) throw LiveError("Dash stopped after three refused actions. Continue by hand.")
@@ -323,6 +342,18 @@ internal class CustomTask(
         Action.Back -> "back action"
         Action.Home -> "home action"
         is Action.OpenApp -> "app launch"
+        else -> "wait"
+    }
+
+    /** One finished action in a few words. Typed text is left out: the screen shows what it became. */
+    private fun done(move: CustomDecision.Move) = when (val action = move.action) {
+        is Action.Click -> "tap \"${move.target?.label.orEmpty().take(40)}\""
+        is Action.InputText -> "type"
+        Action.Enter -> "enter"
+        is Action.Scroll -> "scroll ${action.direction.name.lowercase()}"
+        Action.Back -> "back"
+        Action.Home -> "home"
+        is Action.OpenApp -> "open_app ${action.name.take(40)}"
         else -> "wait"
     }
 
@@ -408,7 +439,7 @@ internal class CustomTask(
             "{\"action\":\"tap\",\"label\":\"Search\"},{\"action\":\"type\",\"text\":\"jazz\"},{\"action\":\"enter\"}]}. " +
             "Plan only labels you are sure of; if one is missing you are asked again with the new screen. " +
             "Focus a field before typing. To open any app, use open_app with " +
-            "its name instead of looking for its icon. Verify results from the next observation. If the task cannot be safely " +
+            "its name instead of looking for its icon. Verify results from the next observation. actions_done_so_far lists, in order, the actions already delivered for this task: do not repeat one unless the screen shows it did not work, and go on with the next unfinished part of the task or finish. If the task cannot be safely " +
             "completed or verified, finish with success false and explain briefly. Use the separate email draft " +
             "feature for email, and do not report private values."
     }

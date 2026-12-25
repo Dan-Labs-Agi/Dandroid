@@ -381,7 +381,7 @@ class DashForeground : android.app.Service() {
                         sinceSpeech("first action delivered")
                     }
                     result
-                }.run(task, history)
+                }.apply { onRefused = { steps.add("custom task: reply refused ($it)") } }.run(task, history)
             }
             succeeded = result.success
             if (succeeded) remember(task, result.message)
