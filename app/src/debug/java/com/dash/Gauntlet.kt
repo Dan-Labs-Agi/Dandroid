@@ -235,6 +235,7 @@ internal object GauntletNodes {
                 text("hint", node.hintText)
                 line.put("id", node.viewIdResourceName).put("important", node.isImportantForAccessibility)
                     .put("visible", node.isVisibleToUser).put("selected", node.isSelected)
+                    .put("editable", node.isEditable).put("clickable", node.isClickable || node.isLongClickable)
                     .put("bounds", Rect().also(node::getBoundsInScreen).toShortString())
                 out.append(line).append('\n')
                 for (i in 0 until node.childCount) node.getChild(i)?.let(pending::addLast)
