@@ -44,6 +44,12 @@ class SafetyPolicyTest {
         assertTrue(check(Action.Enter, summary = "Press enter to send the message") is Verdict.Confirm)
     }
 
+    @Test fun orderingAndThrowingAwayNeedTheOwnersYes() {
+        listOf("Place your order", "Move to trash", "Discard", "Discard draft", "Empty bin").forEach {
+            assertTrue(it, check(tap, label = it) is Verdict.Confirm)
+        }
+    }
+
     @Test fun unlabelledIconFallsBackToTheSummary() {
         assertEquals(Verdict.Allow, check(tap, label = null, summary = "Open the menu"))
         assertTrue(check(tap, label = null, summary = "Tap the trash icon to delete the photo") is Verdict.Confirm)

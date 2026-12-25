@@ -49,7 +49,8 @@ object SafetyLists {
      */
     val riskyVerbs = listOf(
         "send", "publish", "repost", "reply all", "delete", "remove", "erase", "clear data",
-        "factory reset", "reset", "install", "uninstall", "buy", "buy now", "order now", "place order", "purchase",
+        "factory reset", "reset", "install", "uninstall", "buy", "buy now", "order now", "place order", "place your order",
+        "purchase", "trash", "discard", "empty bin",
         "subscribe", "submit", "confirm", "sign out", "log out", "logout", "voice call", "video call", "audio call",
         "bhejo", "bhejein", "bhej do", "hatao", "hata do", "mitao", "delete karo", "kharido", "order karo",
         "भेजें", "भेजो", "हटाएं", "मिटाएं", "खरीदें", "पुष्टि करें", "इंस्टॉल करें",
