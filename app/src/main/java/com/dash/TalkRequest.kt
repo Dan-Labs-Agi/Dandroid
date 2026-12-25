@@ -20,6 +20,13 @@ internal enum class StartStep {
                 else -> if (hasTask) SHARE else VOICE
             }
         }
+
+        /**
+         * Whether Home says that Dash Controls is off. A custom model opens Home without the setup page, and
+         * Android turns the controls off when it force-stops Dash. A session, a pending Start or another message comes first.
+         */
+        fun controlsOff(custom: Boolean, enabled: Boolean, busy: Boolean, message: String) =
+            custom && !enabled && !busy && message.isEmpty()
     }
 }
 
