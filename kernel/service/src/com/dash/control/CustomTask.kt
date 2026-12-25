@@ -447,7 +447,7 @@ internal class CustomTask(
             "{\"action\":\"scroll\",\"direction\":\"down\"} (or up), {\"action\":\"back\"}, " +
             "{\"action\":\"home\"}, {\"action\":\"wait\"}, {\"action\":\"open_app\",\"name\":\"Spotify\"}, or alone " +
             "{\"action\":\"finish\",\"success\":true,\"message\":\"A short result for the owner\"}. " +
-            "Refs belong to the current screen. A later step may use a ref only to tap another control that is on " +
+            "Refs belong to the current screen, and the first step always taps by ref, never by label. A later step may use a ref only to tap another control that is on " +
             "this screen now and stays in place, such as calculator keys, and only straight after other ref taps. " +
             "Otherwise tap later controls by exact visible " +
             "label: {\"action\":\"tap\",\"label\":\"Search\"}. Example: {\"steps\":[{\"action\":\"open_app\",\"name\":\"Spotify\"}," +
