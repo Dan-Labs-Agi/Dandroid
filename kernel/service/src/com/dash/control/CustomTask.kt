@@ -19,7 +19,9 @@ import org.json.JSONObject
 
 /** A fresh, locally checked Android observation. Reference numbers exist only for this response. */
 internal data class CustomScreen(val window: Long, val app: String, val texts: List<String>, val elements: List<Element>) {
-    fun input(task: String, previous: String, history: List<CustomConversation.Turn> = emptyList()): String = JSONObject()
+    /** [since]: the screen the previous action ran on, when it ran. The model then sees what that action changed. */
+    fun input(task: String, previous: String, history: List<CustomConversation.Turn> = emptyList(),
+              since: CustomScreen? = null): String = JSONObject()
         .put("task", task).put("previous_result", previous)
         .put("prior_conversation", JSONArray().apply {
             history.forEach { put(JSONObject().put("earlier_request", it.user).put("earlier_reply", it.reply)) }
@@ -28,7 +30,15 @@ internal data class CustomScreen(val window: Long, val app: String, val texts: L
             .put("controls", JSONArray().apply {
                 elements.forEachIndexed { index, e -> put(JSONObject().put("ref", index + 1)
                     .put("label", e.label).put("on", e.on ?: JSONObject.NULL)) }
-            })).toString()
+            }).apply {
+                if (since != null) {
+                    val before = since.texts + since.elements.map { it.label }
+                    val now = texts + elements.map { it.label }
+                    put("changed_by_previous_action", JSONObject()
+                        .put("appeared", JSONArray((now - before.toSet()).distinct().take(8)))
+                        .put("gone", JSONArray((before - now.toSet()).distinct().take(8))))
+                }
+            }).toString()
 
     /** The one control called [label]. Null when there is none, several, or the list may have been cut short. */
     fun only(label: String): Element? = if (elements.size >= MAX_CONTROLS) null
@@ -160,8 +170,11 @@ internal class CustomTask(
         var refused = 0
         var executed = 0
         var screen = observe()
+        // The screen the last delivered action ran on, until the model has been told what it changed.
+        var since: CustomScreen? = null
         while (true) {
-            val plan = CustomDecision.parse(complete(SYSTEM, screen.input(task, previous, history)), screen)
+            val plan = CustomDecision.parse(complete(SYSTEM, screen.input(task, previous, history, since)), screen)
+            since = null
             var move = when (val first = plan.first) {
                 is CustomDecision.Finish -> return first
                 is CustomDecision.Move -> first
@@ -175,9 +188,11 @@ internal class CustomTask(
                 if (++executed == MAX_STEPS) throw LiveError("Dash reached the custom task's step limit. Continue by hand.")
                 val before = screen
                 screen = observe()
+                since = before.takeIf { result.problem == null }
                 // The rejection string can include a screen label. Don't echo it back to a provider.
                 previous = when (result.refusal) {
-                    null -> "Previous ${operation(move)} ran; verify its effect on this screen."
+                    null -> "Previous ${operation(move)} ran. changed_by_previous_action lists what it changed on the " +
+                        "screen. If that shows it worked, do not repeat it unless the task asks for it more than once."
                     Refusal.CHANGED -> "The screen changed before the previous ${operation(move)}, so it did not run. " +
                         "Decide again from this screen."
                     else -> "Previous ${operation(move)} was refused: ${hint(result.refusal, move)}. Do not repeat it blindly."

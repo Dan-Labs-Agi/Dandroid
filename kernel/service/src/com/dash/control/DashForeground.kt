@@ -130,6 +130,8 @@ class DashForeground : android.app.Service() {
         private set
     /** When [generation] last changed. */
     @Volatile private var generationAt = 0L
+    /** When something inside a window last changed, as Android reported it. */
+    @Volatile internal var contentAt = 0L
     /**
      * True while the phone is locked. The session stays open and the voice conversation keeps
      * going, but phone control is off: [DashWindows.target] refuses the lock screen, so
@@ -405,7 +407,7 @@ class DashForeground : android.app.Service() {
         var window = generation
         var windowSince = if (idle) generationAt else began
         var last: CustomScreen? = null
-        var lastSince = began
+        var lastSince = if (idle) maxOf(generationAt, contentAt) else began
         // For the step log: how many readings it took, how long they ran, and when the screen was first seen changed.
         var reads = 0
         var reading = 0L
@@ -419,7 +421,8 @@ class DashForeground : android.app.Service() {
             reading += SystemClock.elapsedRealtime() - now
             if (generation == window) {
                 val seen = customScreen(window, current)
-                if (seen != last) { last = seen; lastSince = now }
+                // A playing song's clock is not a change. An idle screen's first reading keeps its head start.
+                if (last?.matches(seen) != true) { if (last != null || !idle) lastSince = now; last = seen }
                 val before = acted?.first
                 val changed = before != null && !before.matches(seen)
                 if (changed && changedAt < 0) changedAt = now - began
@@ -428,8 +431,9 @@ class DashForeground : android.app.Service() {
                 // A field was focused but its keyboard, which counts as a window change, is not up yet.
                 val keyboardDue = target?.editor != null && target?.keyboard == null
                 val still = now - windowSince
-                val settled = window >= 0 && !launching && !blank && (still >= SETTLE_MS ||
-                    changed && !keyboardDue && still >= CUSTOM_QUIET_MS && now - lastSince >= CUSTOM_QUIET_MS)
+                // What can be read must have held still too: a list still scrolling would be stale by the tap.
+                val settled = window >= 0 && !launching && !blank && now - lastSince >= CUSTOM_QUIET_MS &&
+                    (still >= SETTLE_MS || changed && !keyboardDue && still >= CUSTOM_QUIET_MS)
                 if (settled || now - began >= SETTLE_MAX_MS) {
                     val safety = customSensitivity(current.info)
                     if (safety == CloudGate.Sensitivity.SENSITIVE)

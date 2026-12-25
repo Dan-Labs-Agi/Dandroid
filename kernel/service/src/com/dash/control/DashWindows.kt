@@ -5,6 +5,7 @@ import android.accessibilityservice.InputMethod
 import android.app.KeyguardManager
 import android.content.Intent
 import android.os.PowerManager
+import android.os.SystemClock
 import android.text.InputType
 import android.view.View
 import android.view.WindowManager
@@ -56,7 +57,10 @@ class DashWindows : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         // Delivery alone has already refreshed the cached tree.
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) return
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            DashForeground.active?.contentAt = SystemClock.elapsedRealtime()
+            return
+        }
         val active = DashForeground.active ?: return
         // Checked from the event too: a payment screen can hide its window contents from target().
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&

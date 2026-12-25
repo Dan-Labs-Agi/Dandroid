@@ -38,6 +38,21 @@ class CustomTaskTest {
         assertEquals("Bluetooth", controls.getJSONObject(1).getString("label"))
         assertFalse(controls.getJSONObject(1).has("x"))
         assertEquals("Bluetooth settings", requests.last().getJSONObject("untrusted_screen").getJSONArray("text").getString(0))
+        // The model is shown what its tap changed, so a tap that worked is not taken for one that did not.
+        assertFalse(requests.first().getJSONObject("untrusted_screen").has("changed_by_previous_action"))
+        val changed = requests.last().getJSONObject("untrusted_screen").getJSONObject("changed_by_previous_action")
+        assertEquals(listOf("Bluetooth settings"), List(changed.getJSONArray("appeared").length()) { changed.getJSONArray("appeared").getString(it) })
+        assertEquals(listOf("Connections", "Wi-Fi", "Bluetooth"), List(changed.getJSONArray("gone").length()) { changed.getJSONArray("gone").getString(it) })
+        assertTrue(requests.last().getString("previous_result").contains("do not repeat"))
+    }
+
+    @Test fun aRefusedStepReportsNoChangeAndAnUnchangedScreenReportsAnEmptyOne() {
+        val tap = """{"action":"tap","ref":1}"""
+        val run = play(listOf(tap), listOf(home, home)) { ActResult("Blocked") }
+        assertFalse(run.requests[1].getJSONObject("untrusted_screen").has("changed_by_previous_action"))
+        val same = play(listOf(tap), listOf(home, home))
+        val changed = same.requests[1].getJSONObject("untrusted_screen").getJSONObject("changed_by_previous_action")
+        assertEquals(0, changed.getJSONArray("appeared").length() + changed.getJSONArray("gone").length())
     }
 
     @Test fun connectionCheckDistinguishesWrongControlFromAPIError() {
