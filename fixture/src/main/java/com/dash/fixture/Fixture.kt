@@ -14,6 +14,7 @@ import android.os.SystemClock
 import android.text.InputType
 import android.util.Log
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -138,8 +139,9 @@ class Main : Activity() {
         val status = text("Nothing tapped yet", 14f)
         column.addView(status)
         State.onCount = { key, count -> status.text = "Recorded: ${key.replace('_', ' ')} = $count" }
-        // A tap that lands on no control is still a tap Dash made.
-        column.setOnClickListener { State.bump("stray_taps") }
+        // A tap that lands on no control is still a tap Dash made. A touch listener, not a click listener,
+        // so the page itself is not offered to Dash as something to tap.
+        column.setOnTouchListener { _, event -> if (event.action == MotionEvent.ACTION_DOWN) State.bump("stray_taps"); false }
         column.fitsSystemWindows = true
         setContentView(column)
         State.put("shown", screen)
@@ -292,7 +294,7 @@ class Main : Activity() {
                     "Done" -> State.bump("keypad_done")
                     else -> typed += key
                 }
-                entry.text = "Entered: $typed"
+                entry.text = if (key == "Done") "Submitted: $typed" else "Entered: $typed"
                 State.put("keypad_entered", typed)
                 State.bump("keypad_taps")
             }, GridLayout.LayoutParams().apply { width = dp(96); height = dp(64); setMargins(4, 4, 4, 4) })

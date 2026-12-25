@@ -130,11 +130,15 @@ internal class CustomEndpoint private constructor(
 
                 override fun onResponse(call: Call, response: Response) {
                     val server = response.header("fireworks-server-processing-time")?.toDoubleOrNull()
-                    lastCall = (if (opened.yes) "new connection" else "reused") +
-                        (response.header("fireworks-prompt-tokens")?.toIntOrNull()?.let { ", $it tokens in" } ?: "") +
-                        (server?.let { ", server ${(it * 1000).toInt()} ms" } ?: "")
+                    val tokensIn = response.header("fireworks-prompt-tokens")?.toIntOrNull()
+                    fun describe(tokensOut: Int?) {
+                        lastCall = (if (opened.yes) "new connection" else "reused") +
+                            (tokensIn?.let { ", $it tokens in" } ?: "") + (tokensOut?.let { ", $it tokens out" } ?: "") +
+                            (server?.let { ", server ${(it * 1000).toInt()} ms" } ?: "")
+                    }
+                    describe(null)
                     val result = try {
-                        Result.success(response.use(::readAnswer))
+                        Result.success(response.use { readAnswer(it, ::describe) })
                     } catch (e: LiveError) {
                         Result.failure(e)
                     } catch (_: JSONException) {
@@ -148,7 +152,8 @@ internal class CustomEndpoint private constructor(
         }
     }
 
-    private fun readAnswer(response: Response): String {
+    /** [measured] gets the provider's count of the tokens it wrote, when it reports one. */
+    private fun readAnswer(response: Response, measured: (Int?) -> Unit = {}): String {
         if (!response.isSuccessful) throw httpError(response.code)
         val body = response.body ?: throw invalidResponse()
         if (body.contentLength() > MAX_RESPONSE_BYTES) throw invalidResponse()
@@ -157,6 +162,9 @@ internal class CustomEndpoint private constructor(
         val json = JSONTokener(source.readUtf8())
         val data = json.nextValue() as? JSONObject ?: throw invalidResponse()
         if (json.nextClean() != '\u0000' || !data.isNull("error")) throw invalidResponse()
+        data.optJSONObject("usage")?.let { usage ->
+            measured(usage.optInt(if (api == CustomApi.OPENAI) "completion_tokens" else "output_tokens", -1).takeIf { it >= 0 })
+        }
         val text = when (api) {
             CustomApi.OPENAI -> {
                 val choice = data.getJSONArray("choices").getJSONObject(0)

@@ -238,6 +238,74 @@ class CustomTaskTest {
         assertEquals(4, play(listOf("""{"steps":[$five]}"""), listOf(first)).moves.size)
     }
 
+    private val one = Element("1", 0, 0, 100, 100)
+    private val two = Element("2", 100, 0, 200, 100)
+    private val plus = Element("+", 200, 0, 300, 100)
+    private val keys = CustomScreen(7, "fixture.calculator", listOf("0"), listOf(one, two, plus))
+    private val burst = """{"steps":[{"action":"tap","ref":1},{"action":"tap","ref":1},{"action":"tap","ref":3}]}"""
+
+    /** Like [play], and records whether each observation was a burst's quick look. */
+    private fun burst(reply: String, screens: List<CustomScreen>, act: (CustomDecision.Move) -> ActResult = { ActResult(null) }):
+        Triple<List<Pair<CustomScreen, CustomDecision.Move>>, List<Boolean>, List<JSONObject>> {
+        val moves = mutableListOf<Pair<CustomScreen, CustomDecision.Move>>()
+        val looks = mutableListOf<Boolean>()
+        val requests = mutableListOf<JSONObject>()
+        runBlocking {
+            CustomTask({ _, input -> requests += JSONObject(input); if (requests.size == 1) reply else finish },
+                { quick -> looks += quick; screens[minOf(looks.size - 1, screens.lastIndex)] },
+                { screen, move -> moves += screen to move; act(move) }).run("Add one and one")
+        }
+        return Triple(moves, looks, requests)
+    }
+
+    @Test fun tapsPlannedOnTheShownScreenRunBackToBackEvenWhenNothingElseChanges() {
+        val typed = keys.copy(texts = listOf("1"))
+        val (moves, looks, requests) = burst(burst, listOf(keys, typed, typed.copy(texts = listOf("11")), typed))
+        assertEquals(listOf(one, one, plus), moves.map { it.second.target })
+        // Each tap carries the newest reading, which act() checks again before touching.
+        assertEquals(listOf(keys, typed, typed.copy(texts = listOf("11"))), moves.map { it.first })
+        assertEquals(listOf(false, true, true, false), looks)
+        assertEquals(2, requests.size)
+    }
+
+    @Test fun aBurstIsDroppedWhenItsControlMovedVanishedDoubledOrTheWindowChanged() {
+        listOf(
+            keys.copy(elements = listOf(one.copy(left = 5), two, plus)),
+            keys.copy(elements = listOf(two, plus)),
+            keys.copy(elements = listOf(one, one, two, plus)),
+            keys.copy(elements = listOf(one.copy(on = true), two, plus)),
+            keys.copy(window = 8),
+            keys.copy(app = "fixture.other"),
+        ).forEach { next ->
+            val settled = next.copy(texts = listOf("settled"))
+            val (moves, looks, requests) = burst(burst, listOf(keys, next, settled))
+            assertEquals(listOf(one), moves.map { it.second.target })
+            // The model decides again from a settled screen, not from the quick look.
+            assertEquals(listOf(false, true, false), looks)
+            assertEquals("settled", requests[1].getJSONObject("untrusted_screen").getJSONArray("text").getString(0))
+            assertTrue(requests[1].getString("previous_result").contains("were not run"))
+        }
+    }
+
+    @Test fun aRefusedTapEndsTheBurst() {
+        var taps = 0
+        val (moves, _, requests) = burst(burst, listOf(keys)) { ActResult(if (++taps == 2) "Blocked" else null) }
+        assertEquals(2, moves.size)
+        assertEquals(2, requests.size)
+    }
+
+    @Test fun aRefIsOnlyUsableWhileEveryStepBeforeItWasATapOnTheShownScreen() {
+        listOf(
+            """{"steps":[{"action":"tap","ref":1},{"action":"type","text":"7"},{"action":"tap","ref":3}]}""",
+            """{"steps":[{"action":"tap","ref":1},{"action":"tap","label":"2"},{"action":"tap","ref":3}]}""",
+            """{"steps":[{"action":"tap","ref":1},{"action":"tap","ref":9}]}""",
+        ).forEach { reply ->
+            val (moves, looks, _) = burst(reply, listOf(keys, keys.copy(texts = listOf("1"))))
+            assertFalse(moves.any { it.second.target == plus })
+            assertFalse(looks.any { it })
+        }
+    }
+
     @Test fun stepLimitCountsEveryActionInsideBatches() {
         var actions = 0
         val three = List(3) { """{"action":"wait"}""" }.joinToString(",")

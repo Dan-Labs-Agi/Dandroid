@@ -355,7 +355,7 @@ class DashForeground : android.app.Service() {
                         steps.add("custom task: model ${SystemClock.elapsedRealtime() - began} ms (${endpoint.lastCall})" +
                             ", planned ${Regex("\"action\"").findAll(it).count()}")
                     }
-                }, { observeCustom(acted, idle).also { idle = false } }) { snapshot, move ->
+                }, { quick -> observeCustom(acted, idle, quick).also { idle = false } }) { snapshot, move ->
                     val began = SystemClock.elapsedRealtime()
                     val input = move.action as? Action.InputText
                     val result = if (input != null && endpoint.containsCredential(input.text))
@@ -400,9 +400,10 @@ class DashForeground : android.app.Service() {
     /**
      * Waits for the effect of [acted] to finish drawing and returns that screen. Until something visibly
      * changes it waits [SETTLE_MS], as other models do, and after a launch it waits for the new app.
-     * An [idle] screen has been waiting since its window last changed, not since this call.
+     * An [idle] screen has been waiting since its window last changed, not since this call. A [quick] look
+     * returns the first reading that the next poll repeats: act() checks it again before the tap.
      */
-    private suspend fun observeCustom(acted: Pair<CustomScreen, Action>?, idle: Boolean = false): CustomScreen {
+    private suspend fun observeCustom(acted: Pair<CustomScreen, Action>?, idle: Boolean = false, quick: Boolean = false): CustomScreen {
         val began = SystemClock.elapsedRealtime()
         var window = generation
         var windowSince = if (idle) generationAt else began
@@ -432,8 +433,8 @@ class DashForeground : android.app.Service() {
                 val keyboardDue = target?.editor != null && target?.keyboard == null
                 val still = now - windowSince
                 // What can be read must have held still too: a list still scrolling would be stale by the tap.
-                val settled = window >= 0 && !launching && !blank && now - lastSince >= CUSTOM_QUIET_MS &&
-                    (still >= SETTLE_MS || changed && !keyboardDue && still >= CUSTOM_QUIET_MS)
+                val settled = window >= 0 && !launching && !blank && (quick && now > lastSince ||
+                    now - lastSince >= CUSTOM_QUIET_MS && (still >= SETTLE_MS || changed && !keyboardDue && still >= CUSTOM_QUIET_MS))
                 if (settled || now - began >= SETTLE_MAX_MS) {
                     val safety = customSensitivity(current.info)
                     if (safety == CloudGate.Sensitivity.SENSITIVE)

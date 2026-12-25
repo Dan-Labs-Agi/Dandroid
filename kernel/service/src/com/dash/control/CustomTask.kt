@@ -71,7 +71,13 @@ internal data class CustomScreen(val window: Long, val app: String, val texts: L
  * One model reply. [first] was chosen from the current screen. Each of [later] was predicted for a screen
  * the model has not seen, so it becomes a move only once a fresh screen has exactly one matching control.
  */
-internal class CustomPlan(val first: CustomDecision, val later: List<(CustomScreen) -> CustomDecision.Move?>)
+internal class CustomPlan(val first: CustomDecision, val later: List<Later>) {
+    /**
+     * A planned step, as a move on the screen it meets. [burst]: it taps a control of the screen the model was
+     * shown, straight after another tap there, so it runs only while that same control is still in place.
+     */
+    class Later(val burst: Boolean, val on: (CustomScreen) -> CustomDecision.Move?)
+}
 
 internal sealed interface CustomDecision {
     data class Move(val action: Action, val target: Element? = null) : CustomDecision
@@ -90,20 +96,29 @@ internal sealed interface CustomDecision {
             if (first is Finish) return if (steps.size == 1) CustomPlan(first, emptyList()) else invalid()
             // Later steps are only predictions. Stop at the first unusable one, such as a ref to a screen that is
             // not there yet or a finish nobody has verified, and let the model decide again from the real screen.
-            return CustomPlan(first, steps.asSequence().drop(1).take(MAX_BATCH - 1).map(::later)
+            // A ref in a later step is only good while every step before it was a tap on this same screen.
+            var shown: CustomScreen? = screen.takeIf { (first as Move).target != null }
+            return CustomPlan(first, steps.asSequence().drop(1).take(MAX_BATCH - 1)
+                .map { step -> later(step, shown).also { if (it?.burst != true) shown = null } }
                 .takeWhile { it != null }.filterNotNull().toList())
         }
 
         private fun invalid(): Nothing = throw LiveError("The custom model did not return one valid Dash action.")
 
-        private fun later(step: JsonElement): ((CustomScreen) -> Move?)? = try {
+        private fun later(step: JsonElement, shown: CustomScreen?): CustomPlan.Later? = try {
             val json = step as? JsonObject ?: invalid()
-            if (json.string("action") == "tap") {
+            if (json.string("action") == "tap" && "ref" in json) {
+                val move = decision(json, shown) as Move
+                val control = move.target
+                CustomPlan.Later(true) { now ->
+                    move.takeIf { now.window == shown?.window && now.app == shown.app && now.elements.count { it == control } == 1 }
+                }
+            } else if (json.string("action") == "tap") {
                 json.fields("label")
                 val label = json.string("label")
                 if (label.isBlank()) invalid()
-                ({ screen -> screen.only(label)?.let(::tap) })
-            } else (decision(json, null) as? Move)?.let { move -> { _ -> move } }
+                CustomPlan.Later(false) { screen -> screen.only(label)?.let(::tap) }
+            } else (decision(json, null) as? Move)?.let { move -> CustomPlan.Later(false) { _ -> move } }
         } catch (_: LiveError) { null }
 
         private fun JsonObject.fields(vararg values: String) { if (keys != values.toSet() + "action") invalid() }
@@ -160,7 +175,8 @@ internal sealed interface CustomDecision {
 
 internal class CustomTask(
     private val complete: suspend (system: String, input: String) -> String,
-    private val observe: suspend () -> CustomScreen,
+    /** [quick]: a burst's look between two taps on one screen, which need not wait for the screen to rest. */
+    private val observe: suspend (quick: Boolean) -> CustomScreen,
     private val act: suspend (CustomScreen, CustomDecision.Move) -> ActResult,
 ) {
     suspend fun run(task: String, history: List<CustomConversation.Turn> = emptyList()): CustomDecision.Finish {
@@ -169,7 +185,7 @@ internal class CustomTask(
         var previous = ""
         var refused = 0
         var executed = 0
-        var screen = observe()
+        var screen = observe(false)
         // The screen the last delivered action ran on, until the model has been told what it changed.
         var since: CustomScreen? = null
         while (true) {
@@ -187,7 +203,8 @@ internal class CustomTask(
                 if (refused == 3) throw LiveError("Dash stopped after three refused actions. Continue by hand.")
                 if (++executed == MAX_STEPS) throw LiveError("Dash reached the custom task's step limit. Continue by hand.")
                 val before = screen
-                screen = observe()
+                val step = if (result.problem == null && later.hasNext()) later.next() else null
+                screen = observe(step?.burst == true)
                 since = before.takeIf { result.problem == null }
                 // The rejection string can include a screen label. Don't echo it back to a provider.
                 previous = when (result.refusal) {
@@ -198,8 +215,10 @@ internal class CustomTask(
                     else -> "Previous ${operation(move)} was refused: ${hint(result.refusal, move)}. Do not repeat it blindly."
                 }
                 // A refused step may still have reached the app, so nothing planned after it can be trusted.
-                if (result.problem != null || !later.hasNext()) break
-                val next = if (arrived(move.action, before, screen)) later.next()(screen) else null
+                if (step == null) break
+                val next = if (step.burst || arrived(move.action, before, screen)) step.on(screen) else null
+                // A dropped burst was seen mid-change, so the model decides again from a rested screen.
+                if (next == null && step.burst) screen = observe(false)
                 if (next == null) {
                     previous += " The later steps you planned did not fit this screen and were not run."
                     break
@@ -281,7 +300,9 @@ internal class CustomTask(
             "{\"action\":\"scroll\",\"direction\":\"down\"} (or up), {\"action\":\"back\"}, " +
             "{\"action\":\"home\"}, {\"action\":\"wait\"}, {\"action\":\"open_app\",\"name\":\"Spotify\"}, or alone " +
             "{\"action\":\"finish\",\"success\":true,\"message\":\"A short result for the owner\"}. " +
-            "Refs belong to the current screen, so only the first step may use one. In later steps tap by exact visible " +
+            "Refs belong to the current screen. A later step may use a ref only to tap another control that is on " +
+            "this screen now and stays in place, such as calculator keys, and only straight after other ref taps. " +
+            "Otherwise tap later controls by exact visible " +
             "label: {\"action\":\"tap\",\"label\":\"Search\"}. Example: {\"steps\":[{\"action\":\"open_app\",\"name\":\"Spotify\"}," +
             "{\"action\":\"tap\",\"label\":\"Search\"},{\"action\":\"type\",\"text\":\"jazz\"},{\"action\":\"enter\"}]}. " +
             "Plan only labels you are sure of; if one is missing you are asked again with the new screen. " +
