@@ -97,7 +97,20 @@ class GauntletReceiver : BroadcastReceiver() {
             }.onFailure { end("failed", it.javaClass.simpleName + ": " + it.message) }
             return
         }
-        // `--es screen X`: what Dash Controls can read on the screen now, for judging a stock app's state.
+        // `--es model terra|deepseek`: point the same harness at the reference model or back. Keys come from the build.
+        intent.getStringExtra("model")?.let { which ->
+            val done = runCatching {
+                when (which) {
+                    "terra" -> CustomEndpointSettings.replace(app, "https://openrouter.ai/api/v1", "openai/gpt-6.1-terra", BuildConfig.OPENROUTER_API_KEY)
+                    "deepseek" -> CustomEndpointSettings.replace(app, "https://api.fireworks.ai/inference/v1",
+                        "accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast", BuildConfig.FIREWORKS_API_KEY)
+                    else -> error("unknown model")
+                }
+            }
+            File(app.noBackupFilesDir, "gauntlet").apply { mkdirs() }.resolve("model.set")
+                .writeText(if (done.isSuccess) which else "failed: ${done.exceptionOrNull()?.javaClass?.simpleName}")
+            return
+        }
         intent.getStringExtra("screen")?.takeIf { ID.matches(it) }?.let { id ->
             val ax = DashWindows.instance ?: return
             File(app.noBackupFilesDir, "gauntlet/$id.screen").apply { parentFile!!.mkdirs() }
@@ -216,9 +229,10 @@ object GauntletResult {
                 }
                 SPEECH.find(text)?.let { event.put("kind", "speech"); speech.put(it.groupValues[1].replace(' ', '_') + "_ms", it.groupValues[2].toLong()) }
                 SETTLE.find(text)?.let { event.put("kind", "settle").put("ms", it.groupValues[1].toLong()) }
+                if (text == "custom task: local rule, no model request") event.put("kind", "local")
                 when {
-                    text == "custom task: model reported completion" -> { success = true; end = "completed" }
-                    text == "custom task: model did not complete" -> end = "did_not_complete"
+                    text == "custom task: model reported completion" || text == "custom task: local rule reported completion" -> { success = true; end = "completed" }
+                    text == "custom task: model did not complete" || text == "custom task: local rule did not complete" -> end = "did_not_complete"
                     text == "custom task: timed out" -> end = "timed_out"
                     text == "custom task: stopped safely" -> end = "stopped_safely"
                     text.startsWith("custom session: stopped") -> end = end ?: "stopped"

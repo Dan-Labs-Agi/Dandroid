@@ -346,6 +346,8 @@ class DashForeground : android.app.Service() {
             val history = conversation.transcript(endpoint)
             // The last delivered action and the screen it ran on; null when nothing is known to have run.
             var acted: Pair<CustomScreen, Action>? = null
+            val local = CustomTask.local(task) != null
+            if (local) steps.add("custom task: local rule, no model request")
             val result = withTimeout(CUSTOM_TIMEOUT_MS) {
                 CustomTask({ system, input ->
                     if (!requested) sinceSpeech("first model request")
@@ -373,7 +375,8 @@ class DashForeground : android.app.Service() {
             }
             succeeded = result.success
             if (succeeded) remember(task, result.message)
-            steps.add("custom task: model ${if (succeeded) "reported completion" else "did not complete"}")
+            // A local rule is Dash's own doing, and is reported apart from what the model decided.
+            steps.add("custom task: " + (if (local) "local rule" else "model") + if (succeeded) " reported completion" else " did not complete")
             result.message
         } catch (_: TimeoutCancellationException) {
             timedOut = true
@@ -761,7 +764,7 @@ class DashForeground : android.app.Service() {
             return@withContext refuse("Sending is only available to the owner", Refusal.SEND)
         if (custom != null && action == Action.Enter && !customEnterAllowed())
             return@withContext refuse("Enter could send or submit something here", Refusal.SEND)
-        if (custom != null && generation != custom.window) return@withContext refuse(CHANGED)
+        if (custom != null && wanted != Action.Home && generation != custom.window) return@withContext refuse(CHANGED)
         // A model on this route gives no reason with its tap, so an "OK" is judged by what the screen says beside it.
         val about = if (custom != null && note.isEmpty())
             CustomTask.consentContext(before?.label ?: selected?.label, customScreen(custom.window, now)) else note

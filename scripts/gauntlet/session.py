@@ -25,7 +25,7 @@ def main():
     stamp = time.strftime("s%H%M%S")
     if r.session_running():
         r.stop_session()
-    for package in ("com.android.settings", "com.google.android.deskclock", "com.google.android.contacts", "com.dash.fixture"):
+    for package in ("com.android.settings", "com.google.android.settings.intelligence", "com.google.android.deskclock", "com.google.android.contacts", "com.dash.fixture"):
         r.shell(f"am force-stop {package}")
     r.shell("input keyevent KEYCODE_HOME")
     r.shell(f"am broadcast -n {r.RECEIVER} --es voice 1")

@@ -363,6 +363,10 @@ internal object CustomEndpointSettings {
         null
     }
 
+    /** For the debug build's test receiver only: run the same harness against another model. */
+    internal fun replace(context: Context, baseUrl: String, model: String, key: String) =
+        save(context, CustomEndpoint(CustomApi.OPENAI, baseUrl, model, key), key)
+
     private fun save(context: Context, endpoint: CustomEndpoint, key: String) {
         val record = JSONObject().put("api", endpoint.api.name).put("baseUrl", endpoint.baseUrl)
             .put("model", endpoint.model)

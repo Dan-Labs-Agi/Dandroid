@@ -188,6 +188,23 @@ class CustomTaskTest {
         assertFalse(alike.getJSONObject(2).has("tapped"))
     }
 
+    @Test fun aPlanEndsAtItsFirstBack() {
+        val plan = CustomDecision.parse("""{"steps":[{"action":"back"},{"action":"back"},{"action":"back"}]}""", CustomScreen(1, "app", emptyList(), emptyList()))
+        assertEquals(CustomDecision.Move(Action.Back), plan.first)
+        assertTrue(plan.later.isEmpty())
+    }
+
+    @Test fun onlyABareGoHomeOrGoBackIsALocalRule() {
+        for (said in listOf("Go home", "go home.", "Please go home", "Hey Dash, go home now", "Go to the home screen", "OK go home please"))
+            assertEquals(said, Action.Home, CustomTask.local(said))
+        for (said in listOf("Go back", "Go back please", "Dash go back", "Go back!"))
+            assertEquals(said, Action.Back, CustomTask.local(said))
+        for (said in listOf("Go back to Settings", "Don't go back", "He said go back", "Go home and open Clock", "Go back twice",
+            "I will go home", "Take me home to the Spotify home tab", "Call home", "Go back?? no wait", "",
+            "मत go back", "不要 go back", "🚫 go back", "Go back 2", "Home", "Back", "Home now", "Back, thanks", "no, go back"))
+            assertEquals(said, null, CustomTask.local(said))
+    }
+
     private fun at(control: Element, place: Element) =
         control.copy(left = place.left, top = place.top, right = place.right, bottom = place.bottom)
 

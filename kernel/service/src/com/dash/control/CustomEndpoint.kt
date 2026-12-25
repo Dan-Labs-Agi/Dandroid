@@ -101,7 +101,7 @@ internal class CustomEndpoint private constructor(
                 body.put("messages", JSONArray().put(instructions).put(user))
                 // OpenAI's current field also budgets reasoning; compatible proxies often only accept max_tokens.
                 if (url.isOfficial("api.openai.com")) body.put("max_completion_tokens", 4096)
-                else body.put("max_tokens", 800)
+                else body.put("max_tokens", 4096)
                 if (url.isOfficial("api.deepseek.com")) body.put("thinking", JSONObject().put("type", "disabled"))
                 if (key.isNotEmpty()) request.header("Authorization", "Bearer $key")
             }

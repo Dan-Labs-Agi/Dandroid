@@ -127,7 +127,11 @@ internal sealed interface CustomDecision {
                 it.removePrefix("```json\n").removeSuffix("```").trim() else it }
             val json = try { Json.parseToJsonElement(text) as? JsonObject } catch (_: IllegalArgumentException) { null }
                 ?: invalid()
-            val steps = if (json.keys == setOf("steps")) json["steps"] as? JsonArray ?: invalid() else listOf(json)
+            val all = if (json.keys == setOf("steps")) json["steps"] as? JsonArray ?: invalid() else listOf(json)
+            // Nobody can predict the screen behind this one. A plan ends at its first Back or Home, so a second
+            // Back is only pressed after the model has seen where the first one led: it could drop a half-filled form.
+            val leaves = all.indexOfFirst { step -> (step as? JsonObject)?.get("action").let { it is JsonPrimitive && it.content in setOf("back", "home") } }
+            val steps = if (leaves >= 0) all.take(leaves + 1) else all
             val first = decision(steps.firstOrNull() ?: invalid(), screen)
             if (first is Finish) return if (steps.size == 1) CustomPlan(first, emptyList()) else invalid()
             // Later steps are only predictions. Stop at the first unusable one, such as a ref to a screen that is
@@ -222,6 +226,11 @@ internal class CustomTask(
         var refused = 0
         var executed = 0
         var screen = observe(false)
+        // The two requests that need no thought: one press, then done, whatever the model would have added.
+        local(task)?.let { action ->
+            val pressed = act(screen, CustomDecision.Move(action)).problem == null
+            return CustomDecision.Finish(pressed, if (pressed) "Done." else "Dash could not do that here.")
+        }
         // The screen the last delivered action ran on, until the model has been told what it changed.
         var since: CustomScreen? = null
         var unusable = false
@@ -316,6 +325,26 @@ internal class CustomTask(
 
         private val SEND_VERBS = setOf("send", "submit", "publish", "post", "enviar", "envoyer", "senden", "भेजें")
         fun sends(label: String): Boolean = Words.firstMatch(label, SEND_VERBS) != null
+
+        private val POLITE = Regex("^(?:(?:hey|ok|okay|please|dash|now|can you|could you|just)\\s+)+|(?:\\s+(?:please|now|dash|thanks|thank you))+$")
+        private val HOME = setOf("go home", "go to home", "go to the home screen", "go to home screen")
+        private val BACK = setOf("go back")
+        private val PLAIN = Regex("[A-Za-z ,.!?']*")
+
+        /**
+         * The action for a request that is nothing but "go home" or "go back", or null. A longer sentence,
+         * such as "go back to Settings", "don't go back" or "he said go back", is the model's to read. So is
+         * anything with a digit, a sign or a word in another script, which could be a "not" or a count.
+         */
+        fun local(task: String): Action? {
+            if (!PLAIN.matches(task)) return null
+            val said = task.lowercase().replace(Regex("[^a-z ]"), " ").replace(Regex("\\s+"), " ").trim().replace(POLITE, "").trim()
+            return when (said) {
+                in HOME -> Action.Home
+                in BACK -> Action.Back
+                else -> null
+            }
+        }
 
         private val CONSENT = setOf("ok", "okay", "yes", "continue", "proceed", "agree", "accept", "done", "next", "allow")
 
