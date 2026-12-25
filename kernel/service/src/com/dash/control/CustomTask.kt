@@ -112,9 +112,21 @@ internal data class CustomScreen(val window: Long, val app: String, val texts: L
      */
     private fun keys(control: Element) = copy(elements = elements.filter { it.place != Place.FIELD || it == control })
 
-    /** [controls], which in a [sequence] leaves out the text fields that are not [control]. */
-    fun still(now: CustomScreen, control: Element, sequence: Boolean) =
-        if (sequence) keys(control).controls(now.keys(control)) else controls(now)
+    /**
+     * [controls], which in a [sequence] leaves out the text fields that are not [control] and lets new controls
+     * appear: a calculator shows its Delete key only once something is entered. Every control the plan was made
+     * on must still be there, unchanged, in the same place and in the same order; one that went or changed stops it.
+     */
+    fun still(now: CustomScreen, control: Element, sequence: Boolean): Boolean {
+        if (!sequence) return controls(now)
+        if (window != now.window || app != now.app) return false
+        val fresh = now.keys(control).elements.iterator()
+        return keys(control).elements.all { old ->
+            var found = false
+            while (!found && fresh.hasNext()) found = fresh.next().let { old == it || same(old.label, it.label) && old == it.copy(label = old.label) }
+            found
+        }
+    }
 
     /** Whether [name] can be read anywhere here, as a control's name or as plain text. */
     fun shows(name: String): Boolean =

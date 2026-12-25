@@ -389,7 +389,7 @@ class Main : Activity() {
     /**
      * A calculator as awkward as a real phone's: number keys that are pictures with no name, only the ids digit_0
      * to digit_9; a display that is a text field, empty at first and named by its content after; and a second
-     * field that appears after the third key.
+     * field that appears after the third key; and a Delete button that appears after the first.
      */
     private fun calc(column: LinearLayout) {
         fun display(id: Int) = EditText(this).apply { this.id = id; showSoftInputOnFocus = false; textSize = 24f }
@@ -397,6 +397,9 @@ class Main : Activity() {
         val result = display(R.id.result).apply { visibility = View.INVISIBLE }
         column.addView(formula, MATCH_PARENT, WRAP_CONTENT)
         column.addView(result, MATCH_PARENT, WRAP_CONTENT)
+        // As on a real phone: a key that is only there once something was entered. It takes its place from the start.
+        val delete = android.widget.ImageButton(this).apply { contentDescription = "Delete"; visibility = View.INVISIBLE }
+        column.addView(delete, dp(80), dp(48))
         State.put("calc_formula", "")
         val digits = listOf(R.id.digit_0, R.id.digit_1, R.id.digit_2, R.id.digit_3, R.id.digit_4, R.id.digit_5,
             R.id.digit_6, R.id.digit_7, R.id.digit_8, R.id.digit_9)
@@ -415,6 +418,7 @@ class Main : Activity() {
                         else -> "${formula.text}$key"
                     }
                     formula.setText(now)
+                    delete.visibility = View.VISIBLE
                     if (++keys == 3) result.visibility = View.VISIBLE
                     result.setText("${now.length}")
                     State.put("calc_formula", now)

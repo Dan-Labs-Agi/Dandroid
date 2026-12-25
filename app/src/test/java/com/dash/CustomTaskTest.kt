@@ -219,8 +219,20 @@ class CustomTaskTest {
         val box = Element("1", 0, 0, 1000, 100, Place.FIELD)
         assertFalse(pad("1").holds(pad("12"), box, sequence = true))
         assertTrue(pad("1", "4").holds(pad("1", "46"), box, sequence = true))
-        // A field appearing does not excuse a button that came, went, or became a field.
-        assertFalse(pad("1").holds(pad("12", "46", keys = listOf(seven, plus, plus.copy(left = 200, right = 300))), seven, sequence = true))
+        // A new button may appear, anywhere in the list, while every planned one is as it was.
+        val delete = Element("Delete", 200, 500, 300, 600)
+        assertTrue(pad("1").holds(pad("12", "46", keys = listOf(seven, plus, delete)), seven, sequence = true))
+        assertTrue(pad("1").holds(pad("12", keys = listOf(delete, seven, plus)), seven, sequence = true))
+        assertFalse(pad("1").holds(pad("12", keys = listOf(seven, plus, delete)), seven))
+        // But not one that went, moved, swapped places, or shows money; and never a second copy of the target.
+        assertFalse(pad("1").holds(pad("12", keys = listOf(delete, seven)), seven, sequence = true))
+        assertFalse(pad("1").holds(pad("12", keys = listOf(plus, seven, delete)), seven, sequence = true))
+        assertFalse(pad("1").holds(pad("12", keys = listOf(seven, plus, Element("Pay", 200, 500, 300, 600))), seven, sequence = true))
+        assertFalse(pad("1").holds(pad("12", keys = listOf(seven, plus, seven.copy())), seven, sequence = true))
+        // Nor in another window, nor past a switch that flipped.
+        assertFalse(pad("1").holds(pad("12", keys = listOf(seven, plus, delete)).copy(window = first.window + 1), seven, sequence = true))
+        val toggle = Element("Sound", 300, 500, 400, 600, on = false)
+        assertFalse(pad("1", keys = listOf(seven, toggle)).holds(pad("12", keys = listOf(seven, toggle.copy(on = true), delete)), seven, sequence = true))
         assertFalse(pad("1").holds(pad("12", "46", keys = listOf(seven)), seven, sequence = true))
         assertFalse(pad("1").holds(pad("12", keys = listOf(seven, plus.copy(place = Place.FIELD))), seven, sequence = true))
     }
