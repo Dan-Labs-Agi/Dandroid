@@ -3,6 +3,13 @@ package com.dash
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.graphics.Rect
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
+import com.dash.agent.ScreenReader
+import com.dash.agent.safety.CloudGate
+import com.dash.agent.safety.ScreenInfo
+import com.dash.agent.vault.VaultFill
 import com.dash.control.CustomConversation
 import com.dash.control.CustomTask
 import com.dash.control.DashForeground
@@ -29,6 +36,9 @@ import java.io.File
  *     adb -s emulator-5554 shell run-as com.dandroid.debug cat no_backup/gauntlet/t1.json
  *
  * `--es stop 1` ends a running session, as the Stop button does.
+ *
+ * `--es nodes n1` writes the front window's raw nodes to n1.nodes, as Android has them cached and then again
+ * with each one refreshed. Send it during a session: outside one, Android does not keep the cache up to date.
  *
  * A voice session with a stand-in recogniser, for timing follow-up requests:
  * `--es voice 1` starts it, `--es id t2 --es say "open settings" [--ei final_ms 600]` speaks (the words
@@ -121,6 +131,14 @@ class GauntletReceiver : BroadcastReceiver() {
                 .writeText(runCatching { com.dash.agent.ScreenReader.read(ax).texts.joinToString("\n") }.getOrDefault(""))
             return
         }
+        intent.getStringExtra("nodes")?.takeIf { ID.matches(it) }?.let { id ->
+            val out = File(app.noBackupFilesDir, "gauntlet/$id.nodes").apply { parentFile!!.mkdirs(); delete() }
+            val ax = DashWindows.instance ?: return out.writeText("Dash Controls is off")
+            scope.launch(Dispatchers.Default) {
+                out.writeText(runCatching { GauntletNodes.dump(ax) }.getOrElse { "failed: ${it.javaClass.simpleName}" })
+            }
+            return
+        }
         intent.getStringExtra("result")?.takeIf { ID.matches(it) }?.let { id ->
             val lines = runCatching { File(app.noBackupFilesDir, "steps.log").readLines() }.getOrDefault(emptyList())
             File(app.noBackupFilesDir, "gauntlet/$id.json").apply { parentFile!!.mkdirs() }
@@ -189,6 +207,52 @@ class GauntletReceiver : BroadcastReceiver() {
         /** The open microphone of a stand-in voice session: where partial and final words go. */
         var listening: Pair<(String) -> Unit, (String?, com.dash.agent.voice.SpeechFailure?) -> Unit>? = null
     }
+}
+
+/** The front window's raw nodes, for finding out why a text on the screen is missing from what Dash reads. */
+internal object GauntletNodes {
+    private const val MAX_NODES = 1500
+
+    suspend fun dump(ax: DashWindows): String {
+        val out = StringBuilder("session running: ${DashForeground.active != null}\n")
+        for (refresh in listOf(false, true)) {
+            out.append(if (refresh) "== refreshed\n" else "== normal\n")
+            val root = ScreenReader.root(ax) ?: return REFUSED
+            val texts = ArrayList<String>()
+            var secret = false
+            val pending = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
+            var seen = 0
+            while (pending.isNotEmpty() && seen++ < MAX_NODES) {
+                val node = pending.removeFirst()
+                val line = JSONObject()
+                if (refresh) line.put("refreshed", node.refresh())
+                if (ScreenReader.secret(node)) secret = true
+                fun text(key: String, value: CharSequence?) { value?.toString()?.let { line.put(key, it); texts += it } }
+                line.put("class", node.className?.toString())
+                text("text", node.text)
+                text("desc", node.contentDescription)
+                text("state", node.stateDescription)
+                text("hint", node.hintText)
+                line.put("id", node.viewIdResourceName).put("important", node.isImportantForAccessibility)
+                    .put("visible", node.isVisibleToUser).put("selected", node.isSelected)
+                    .put("bounds", Rect().also(node::getBoundsInScreen).toShortString())
+                out.append(line).append('\n')
+                for (i in 0 until node.childCount) node.getChild(i)?.let(pending::addLast)
+            }
+            val dumped = ScreenInfo(root.packageName?.toString(), texts, secretVisible = secret, readable = pending.isEmpty())
+            if (!allowed(ScreenReader.read(ax), dumped, SystemClock.elapsedRealtime(), VaultFill.lastFillAt)) return REFUSED
+        }
+        return out.toString()
+    }
+
+    /**
+     * The rule for sending a screen to the model, for both what the reader sees and what was [dumped]: that also
+     * holds nodes the reader skips and text newer than the reader's.
+     */
+    suspend fun allowed(read: ScreenInfo, dumped: ScreenInfo, now: Long, lastFill: Long?) = read.pkg == dumped.pkg &&
+        listOf(read, dumped).all { CloudGate.judge(now, lastFill) { it } == CloudGate.Sensitivity.NOT_SENSITIVE }
+
+    private const val REFUSED = "refused: this screen is private or could not be read in full"
 }
 
 /** Turns the step-log lines of one run into numbers a script can compare. */

@@ -71,7 +71,7 @@ internal object ScreenReader {
     }
 
     // Fetching nodes in batches keeps a busy screen quick to read.
-    private fun root(ax: DashWindows) = ax.windows.firstOrNull { it.isFocused }
+    fun root(ax: DashWindows) = ax.windows.firstOrNull { it.isFocused }
         ?.getRoot(AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_BREADTH_FIRST)
 
     private fun home(ax: DashWindows): String? = ax.packageManager
@@ -94,6 +94,7 @@ internal object ScreenReader {
         fun across(px: Int) = (px - screen.left) * 1000 / screen.width()
         fun down(py: Int) = (py - screen.top) * 1000 / screen.height()
         return Element(label, across(at.left), down(at.top), across(at.right), down(at.bottom), place(node, home), state(node))
+            .apply { selected = node.isSelected }
     }
 
     private fun label(node: AccessibilityNodeInfo) =
@@ -170,7 +171,7 @@ internal object ScreenReader {
         return if (touchable(node)) listOf(node) else null
     }
 
-    private fun secret(node: AccessibilityNodeInfo) = node.isPassword || DashEditor.sensitive(node.inputType)
+    fun secret(node: AccessibilityNodeInfo) = node.isPassword || DashEditor.sensitive(node.inputType)
 
     private fun own(node: AccessibilityNodeInfo) =
         (node.text ?: node.contentDescription)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_TEXT)

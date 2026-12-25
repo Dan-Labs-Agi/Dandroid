@@ -10,6 +10,8 @@ internal data class Element(
     /** For a switch or checkbox: whether it is on. */
     val on: Boolean? = null,
 ) {
+    /** The open tab, for example. Only told to the model: outside the constructor, so it never decides whether two are equal. */
+    var selected = false
     val x get() = (left + right) / 2
     val y get() = (top + bottom) / 2
     val area get() = (right - left) * (bottom - top)

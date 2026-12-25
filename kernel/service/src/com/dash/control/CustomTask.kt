@@ -33,6 +33,7 @@ internal data class CustomScreen(val window: Long, val app: String, val texts: L
             .put("controls", JSONArray().apply {
                 elements.forEachIndexed { index, e -> put(JSONObject().put("ref", index + 1)
                     .put("label", e.label).put("on", e.on ?: JSONObject.NULL)
+                    .apply { if (e.selected) put("selected", true) }
                     .apply { tapped(e, taps)?.let { put("tapped", it) } }) }
             }).apply {
                 if (since != null) {

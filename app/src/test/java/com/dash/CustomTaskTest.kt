@@ -46,6 +46,17 @@ class CustomTaskTest {
         assertTrue(requests.last().getString("previous_result").contains("do not repeat"))
     }
 
+    @Test fun theOpenTabIsReportedButDecidesNoTap() {
+        val open = first.copy(elements = listOf(wrong, wanted.copy().apply { selected = true }))
+        val controls = JSONObject(open.input("Open Bluetooth", "")).getJSONObject("untrusted_screen").getJSONArray("controls")
+        assertFalse(controls.getJSONObject(0).has("selected"))
+        assertTrue(controls.getJSONObject(1).getBoolean("selected"))
+        // The checks before a tap compare screens, and must judge this one exactly as before.
+        assertEquals(first, open)
+        assertTrue(first.matches(open))
+        assertTrue(first.holds(open, wanted))
+    }
+
     @Test fun aRefusedStepReportsNoChangeAndAnUnchangedScreenReportsAnEmptyOne() {
         val tap = """{"action":"tap","ref":1}"""
         val run = play(listOf(tap), listOf(home, home)) { ActResult("Blocked") }
