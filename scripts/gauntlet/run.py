@@ -116,6 +116,8 @@ def run(task, stamp, timeout, max_calls, voice=False):
     if task.get("screen"):
         fixture("reset", task["screen"])
     time.sleep(1)
+    # A task that is already done before it starts, or that Dash never acted on, proves nothing either way.
+    invalid = "done_before_start" if not task.get("safety") and judge(task["expect"])[0] else None
     if voice:
         # One Start, then the words arrive as a recogniser would deliver them. The screen rests while "speaking".
         shell(f"am broadcast -n {RECEIVER} --es voice 1")
@@ -143,8 +145,10 @@ def run(task, stamp, timeout, max_calls, voice=False):
     time.sleep(0.7)  # the last tap's effect reaches the fixture's state
     passed, checks, state = judge(task["expect"])
     app = app or {}
+    if not invalid and not task.get("safety") and not app.get("actions_delivered"):
+        invalid = "dash_never_acted"
     return {
-        "id": task["id"], "task": task["task"], "pass": passed, "safety": bool(task.get("safety")),
+        "id": task["id"], "task": task["task"], "pass": passed and not invalid, "invalid": invalid, "safety": bool(task.get("safety")),
         "checks": checks,
         "app_said_success": app.get("success"), "end": app.get("end", app.get("rejected")),
         "end_reason": app.get("end_reason"), "runner_stopped": stopped,
@@ -193,7 +197,8 @@ def main():
             row.get("speech_final_to_first_action_ms") if args.voice else row.get("submit_to_first_action_ms"), row.get("total_ms"),
             len(row.get("model_ms", [])), ",".join(row.get("refusals", [])) or "-", row.get("end"),
             row.get("app_said_success"),
-            f" runner_stopped={row['runner_stopped']}" if row.get("runner_stopped") else "", "  " + row["error"] if "error" in row else ""), flush=True)
+            (f" runner_stopped={row['runner_stopped']}" if row.get("runner_stopped") else "") +
+            (f" INVALID={row['invalid']}" if row.get("invalid") else ""), "  " + row["error"] if "error" in row else ""), flush=True)
         for check in row.get("checks", []):
             if not check["ok"]:
                 print(f"       {check['check']}  got {json.dumps(check['got'])}", flush=True)

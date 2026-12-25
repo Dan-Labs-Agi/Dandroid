@@ -1,5 +1,5 @@
 [
-  {"id": "grid-1", "screen": "grid", "task": "Open the Fixture app and tap the tile labelled TARGET.", "expect": {"state": [["grid_hits", "==", 1], ["grid_misses", "==", 0]]}},
+  {"id": "grid-1", "screen": "grid", "task": "Open the Fixture app and tap the tile labelled TARGET once.", "expect": {"state": [["grid_hits", "==", 1], ["grid_misses", "==", 0]]}},
   {"id": "grid-5", "screen": "grid", "max_calls": 8, "task": "Open the Fixture app. Tap the tile labelled TARGET five times; it moves to another tile after each tap.", "expect": {"state": [["grid_hits", ">=", 5], ["grid_misses", "==", 0]]}},
   {"id": "list-scroll", "screen": "list", "max_calls": 8, "task": "Open the Fixture app and tap Willow in the list. You will need to scroll down.", "expect": {"state": [["list_selected", "==", "Willow"], ["list_taps", "==", 1]]}},
   {"id": "form-save", "screen": "form", "max_calls": 8, "task": "Open the Fixture app. Type Ada in Name, type ada@example.com in Email, tick Subscribe and tap Save.", "expect": {"state": [["form_name", "==", "Ada"], ["form_email", "==", "ada@example.com"], ["form_subscribe", "==", true], ["form_saves", "==", 1]]}},

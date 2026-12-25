@@ -20,6 +20,8 @@ class DashWindows : AccessibilityService() {
     }
     override fun onServiceConnected() {
         instance = this
+        // Android remembers the request across a killed app, and no session survives one.
+        watchContent(false)
         try {
             // Restore the widget if Android killed the previous process before the session could end.
             StartWidget.refresh(this)
@@ -40,7 +42,21 @@ class DashWindows : AccessibilityService() {
         return super.onUnbind(intent)
     }
     override fun onInterrupt() { DashForeground.active?.end() }
+    /**
+     * Android refreshes this service's cached copy of the screen only from the events it delivers here, so
+     * without content events a reading after a tap can be the screen from before it. They are many, so
+     * they are asked for only while a session reads the screen.
+     */
+    internal fun watchContent(on: Boolean) {
+        val info = serviceInfo ?: return
+        val type = AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        info.eventTypes = if (on) info.eventTypes or type else info.eventTypes and type.inv()
+        serviceInfo = info
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        // Delivery alone has already refreshed the cached tree.
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) return
         val active = DashForeground.active ?: return
         // Checked from the event too: a payment screen can hide its window contents from target().
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&

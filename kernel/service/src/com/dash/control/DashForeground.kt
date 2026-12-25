@@ -224,6 +224,7 @@ class DashForeground : android.app.Service() {
 
     private fun startCustom(task: String, voice: Boolean) {
         val session = CustomSession(voice).also { custom = it }
+        ax.watchContent(true)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main).also { customScope = it }
         scope.launch {
             customEndpoint = withContext(Dispatchers.IO) { CustomEndpointSettings.load(this@DashForeground) }
@@ -818,6 +819,7 @@ class DashForeground : android.app.Service() {
         val why = reason ?: if (custom != null && summary == null && DashWindows.instance == null)
             getString(R.string.custom_session_no_controls) else null
         ax.clearBinding()
+        ax.watchContent(false)
         generation = -1
         main.removeCallbacksAndMessages(null)
         gesture?.cancel()
