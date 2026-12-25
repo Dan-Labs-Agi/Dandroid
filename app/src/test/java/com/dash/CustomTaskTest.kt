@@ -153,6 +153,13 @@ class CustomTaskTest {
     private val searchSteps = """{"steps":[{"action":"open_app","name":"Music"},{"action":"tap","label":"Search"},
         {"action":"type","text":"jazz"}]}"""
 
+    @Test fun oneUnusableReplyIsAskedAgainAndTwoInARowEndTheTask() {
+        val run = play(listOf("not json", """{"action":"tap","ref":1}"""), listOf(home, home))
+        assertEquals(1, run.moves.size)
+        assertTrue(run.requests[1].getString("previous_result").contains("nothing ran"))
+        assertThrows(LiveError::class.java) { play(listOf("not json", "still not json"), listOf(home)) }
+    }
+
     private class Run(val moves: List<Pair<CustomScreen, CustomDecision.Move>>, val requests: List<JSONObject>)
 
     /** Replies in order, then finishes. The last screen repeats. */

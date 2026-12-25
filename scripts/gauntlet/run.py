@@ -73,9 +73,13 @@ def stop_session():
 
 
 def resumed_block():
-    """The `dumpsys activity top` section of the activity in front: its name and its fragments."""
-    blocks = re.split(r"(?m)^TASK ", shell("dumpsys activity top"))
-    return next((b for b in blocks if "mResumed=true" in b), "")
+    """The dump of the activity in front: its name and its fragments. Only that activity is asked, because
+    `dumpsys activity top` also asks background apps, and a frozen one uses up the whole dump's time."""
+    front = re.search(r"topResumedActivity=\S+ \S+ (\S+)", shell("dumpsys activity activities"))
+    if not front:
+        return ""
+    block = shell(f"dumpsys activity {shlex.quote(front[1])}")
+    return block if "mResumed=true" in block else ""
 
 
 def judge(expect):
@@ -88,6 +92,11 @@ def judge(expect):
             checks.append({"check": f"{key} {op} {json.dumps(want)}", "got": got, "ok": bool(OPS[op](got, want))})
     if "resumed" in expect or "top" in expect:
         block = resumed_block()
+        for _ in range(5):  # the dump can miss the front activity for a moment after a page opens
+            if block:
+                break
+            time.sleep(0.7)
+            block = resumed_block()
         front = (re.search(r"ACTIVITY (\S+)", block) or [None, ""])[1]
         if "resumed" in expect:
             checks.append({"check": f"resumed ~ {expect['resumed']}", "got": front,

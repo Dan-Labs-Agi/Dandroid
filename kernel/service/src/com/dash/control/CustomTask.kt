@@ -188,8 +188,17 @@ internal class CustomTask(
         var screen = observe(false)
         // The screen the last delivered action ran on, until the model has been told what it changed.
         var since: CustomScreen? = null
+        var unusable = false
         while (true) {
-            val plan = CustomDecision.parse(complete(SYSTEM, screen.input(task, previous, history, since)), screen)
+            val reply = complete(SYSTEM, screen.input(task, previous, history, since))
+            // One reply Dash cannot use costs one more request, not the task. Nothing ran, so nothing is lost.
+            val plan = try { CustomDecision.parse(reply, screen) } catch (e: LiveError) {
+                if (unusable || e.denied) throw e
+                unusable = true
+                previous = "Your previous reply was not a valid Dash action, so nothing ran. Reply with one valid JSON object."
+                continue
+            }
+            unusable = false
             since = null
             var move = when (val first = plan.first) {
                 is CustomDecision.Finish -> return first
