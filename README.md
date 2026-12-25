@@ -146,4 +146,8 @@ GitHub Actions builds every release. Get the latest APK from [Releases](https://
 
 Release APKs never contain API keys.
 
+## Credits
+
+Dash began as a copy of [Joyride](https://github.com/fundotinc/joyride) by Thomas Dimson and contributors. Its MIT licence is in [`LICENSE-joyride.txt`](LICENSE-joyride.txt).
+
 ---
