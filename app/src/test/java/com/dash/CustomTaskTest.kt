@@ -191,6 +191,45 @@ class CustomTaskTest {
     private fun at(control: Element, place: Element) =
         control.copy(left = place.left, top = place.top, right = place.right, bottom = place.bottom)
 
+    @Test fun aScreenWhoseTextKeepsChangingStillHoldsItsControls() {
+        val ticking = first.copy(texts = listOf("00:12.3"))
+        assertFalse(first.matches(ticking))
+        assertTrue(first.controls(ticking))
+        val running = first.copy(texts = listOf("00:12.3"))
+        assertTrue(running.holds(first.copy(texts = listOf("00:12.9")), first.elements[1]))
+        // Words beside a button can change what it does, so they must not have changed.
+        assertFalse(first.holds(ticking, first.elements[1]))
+        assertFalse(first.copy(texts = listOf("Delete 1 item")).holds(first.copy(texts = listOf("Delete all items")), first.elements[1]))
+        assertFalse(first.copy(texts = listOf("Total 49")).holds(first.copy(texts = listOf("Total 59")), first.elements[1]))
+        // An OK says nothing by itself: the short text beside it says what it agrees to.
+        val deleting = first.copy(texts = listOf("Delete all items", "Reset", first.elements[1].label),
+            elements = first.elements + first.elements[1].copy(label = "Reset", top = 900, bottom = 950))
+        assertEquals("Delete all items", CustomTask.consentContext("OK", deleting))
+        assertEquals("", CustomTask.consentContext("Archive", deleting))
+        assertEquals("", CustomTask.consentContext(null, deleting))
+        assertEquals(com.dash.agent.safety.RiskClassifier.Level.CONFIRM,
+            com.dash.agent.safety.RiskClassifier.classify("OK", CustomTask.consentContext("OK", deleting)).level)
+        assertEquals(com.dash.agent.safety.RiskClassifier.Level.PAYMENT,
+            com.dash.agent.safety.RiskClassifier.classify("Continue", CustomTask.consentContext("Continue", first.copy(texts = listOf("Pay 500 to Asha")))).level)
+        assertEquals(com.dash.agent.safety.RiskClassifier.Level.NONE,
+            com.dash.agent.safety.RiskClassifier.classify("OK", CustomTask.consentContext("OK", first.copy(texts = listOf("Saved")))).level)
+        // A bare number may be a price, so it may never differ, however often it was seen changing.
+        val five = first.copy(texts = listOf("500"))
+        assertFalse(five.holds(first.copy(texts = listOf("5000")), first.elements[1]))
+        assertFalse(first.copy(texts = listOf("1250")).holds(first.copy(texts = listOf("5000")), first.elements[1]))
+        // Nothing may differ where money is mentioned, even a running time.
+        for (money in listOf("₹", "Payment", "Fare", "Subtotal", "Rs500", "AED", "Checkout", "Paid", "Bid", "₩", "Fees", "भुगतान"))
+            assertFalse(money, first.copy(texts = listOf(money, "00:12.3")).holds(first.copy(texts = listOf(money, "00:12.9")), first.elements[1]))
+        // Another control that moved or changed state can change what this one does.
+        assertFalse(running.holds(running.copy(elements = listOf(first.elements[0].copy(top = first.elements[0].top + 5), first.elements[1])), first.elements[1]))
+        assertFalse(running.holds(first.copy(texts = listOf("00:12.9", "Are you sure?")), first.elements[1]))
+        val moved = first.copy(elements = listOf(first.elements[0], at(first.elements[1], first.elements[0])))
+        assertFalse(first.controls(moved))
+        assertFalse(first.holds(moved, first.elements[1]))
+        assertFalse(first.holds(first.copy(elements = first.elements + first.elements[1]), first.elements[1]))
+        assertFalse(first.holds(first.copy(window = first.window + 1), first.elements[1]))
+    }
+
     private class Run(val moves: List<Pair<CustomScreen, CustomDecision.Move>>, val requests: List<JSONObject>)
 
     /** Replies in order, then finishes. The last screen repeats. */

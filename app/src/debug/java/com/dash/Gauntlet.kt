@@ -47,6 +47,63 @@ class GauntletReceiver : BroadcastReceiver() {
             app.startForegroundService(Intent(app, DashForeground::class.java).setAction(DashForeground.CUSTOM_VOICE))
             return
         }
+        // `--es listen X --es audio clip.pcm [--es hints "Spotify|Swiggy"] [--ei max 5] [--ez ondevice false]`:
+        // Android's recogniser hears a 16 kHz mono 16-bit clip from no_backup/gauntlet/ in place of the
+        // microphone, so recogniser settings can be compared on the same audio.
+        intent.getStringExtra("listen")?.takeIf { ID.matches(it) }?.let { id ->
+            val dir = File(app.noBackupFilesDir, "gauntlet")
+            val clip = File(dir, intent.getStringExtra("audio")?.takeIf { ID.matches(it.substringBeforeLast('.')) } ?: return)
+            val out = File(dir, "$id.heard")
+            val began = android.os.SystemClock.elapsedRealtime()
+            val heard = JSONObject().put("partials", 0)
+            fun end(key: String, value: Any) =
+                out.writeText(heard.put(key, value).put("ms", android.os.SystemClock.elapsedRealtime() - began).toString())
+            runCatching {
+                val onDevice = intent.getBooleanExtra("ondevice", true)
+                val recognizer = if (onDevice) android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(app)
+                    else android.speech.SpeechRecognizer.createSpeechRecognizer(app)
+                recognizer.setRecognitionListener(object : android.speech.RecognitionListener {
+                    override fun onResults(results: android.os.Bundle) {
+                        end("results", JSONArray(results.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf<String>()))
+                        recognizer.destroy()
+                    }
+                    override fun onError(error: Int) { end("error", error); recognizer.destroy() }
+                    override fun onPartialResults(partial: android.os.Bundle) {
+                        heard.put("partials", heard.getInt("partials") + 1)
+                        if (!heard.has("first_partial_ms")) heard.put("first_partial_ms", android.os.SystemClock.elapsedRealtime() - began)
+                    }
+                    override fun onReadyForSpeech(params: android.os.Bundle?) = Unit
+                    override fun onBeginningOfSpeech() = Unit
+                    override fun onRmsChanged(rms: Float) = Unit
+                    override fun onBufferReceived(buffer: ByteArray?) = Unit
+                    override fun onEndOfSpeech() { heard.put("end_of_speech_ms", android.os.SystemClock.elapsedRealtime() - began) }
+                    override fun onEvent(type: Int, params: android.os.Bundle?) = Unit
+                })
+                val ask = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                    .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, intent.getStringExtra("language") ?: java.util.Locale.getDefault().toLanguageTag())
+                    .putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    .putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                    .putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, intent.getIntExtra("max", 1))
+                    .putExtra(android.speech.RecognizerIntent.EXTRA_AUDIO_SOURCE,
+                        android.os.ParcelFileDescriptor.open(clip, android.os.ParcelFileDescriptor.MODE_READ_ONLY))
+                    .putExtra(android.speech.RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, 16_000)
+                    .putExtra(android.speech.RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+                    .putExtra(android.speech.RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, android.media.AudioFormat.ENCODING_PCM_16BIT)
+                intent.getStringExtra("hints")?.let {
+                    ask.putStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(it.split('|')))
+                }
+                recognizer.startListening(ask)
+            }.onFailure { end("failed", it.javaClass.simpleName + ": " + it.message) }
+            return
+        }
+        // `--es screen X`: what Dash Controls can read on the screen now, for judging a stock app's state.
+        intent.getStringExtra("screen")?.takeIf { ID.matches(it) }?.let { id ->
+            val ax = DashWindows.instance ?: return
+            File(app.noBackupFilesDir, "gauntlet/$id.screen").apply { parentFile!!.mkdirs() }
+                .writeText(runCatching { com.dash.agent.ScreenReader.read(ax).texts.joinToString("\n") }.getOrDefault(""))
+            return
+        }
         intent.getStringExtra("result")?.takeIf { ID.matches(it) }?.let { id ->
             val lines = runCatching { File(app.noBackupFilesDir, "steps.log").readLines() }.getOrDefault(emptyList())
             File(app.noBackupFilesDir, "gauntlet/$id.json").apply { parentFile!!.mkdirs() }
@@ -57,6 +114,8 @@ class GauntletReceiver : BroadcastReceiver() {
             val id = intent.getStringExtra("id")?.takeIf { ID.matches(it) } ?: return
             val (partial, done) = listening ?: return
             listening = null
+            // StepLog starts a new file past 200 KB. Mid-run that would take this run's marker and lines with it.
+            File(app.noBackupFilesDir, "steps.log").let { if (it.length() > 100_000) it.delete() }
             StepLog(app).add("gauntlet: submit $id")
             partial(words)
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ done(words, null) }, intent.getIntExtra("final_ms", 600).toLong())
@@ -81,6 +140,7 @@ class GauntletReceiver : BroadcastReceiver() {
         CustomConversation.active.clear()
         val log = File(app.noBackupFilesDir, "steps.log")
         val marker = "gauntlet: submit $id"
+        if (log.length() > 100_000) log.delete()
         StepLog(app).add(marker)
         write(JSONObject().put("state", "running"))
         var reason: String? = null

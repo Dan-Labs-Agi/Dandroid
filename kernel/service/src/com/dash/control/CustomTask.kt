@@ -58,13 +58,34 @@ internal data class CustomScreen(val window: Long, val app: String, val texts: L
      * Whether [now] is still this screen. Everything must match except the text of a playback clock, which
      * ticks every second and would otherwise make every action on a playing song or video look stale.
      */
-    fun matches(now: CustomScreen): Boolean = window == now.window && app == now.app &&
-        texts.size == now.texts.size && texts.indices.all { same(texts[it], now.texts[it]) } &&
+    fun matches(now: CustomScreen): Boolean = controls(now) &&
+        texts.size == now.texts.size && texts.indices.all { same(texts[it], now.texts[it]) }
+
+    /**
+     * Whether everything that can be tapped is where and what it was. Other text may differ: a stopwatch, a
+     * score or a progress line keeps changing on a screen whose buttons hold still.
+     */
+    fun controls(now: CustomScreen): Boolean = window == now.window && app == now.app &&
         elements.size == now.elements.size && elements.indices.all {
             val old = elements[it]
             val new = now.elements[it]
             old == new || same(old.label, new.label) && old == new.copy(label = old.label)
         }
+
+    /**
+     * Whether a tap on [control], chosen on this screen, still means on [now] what it meant: every control is
+     * where and what it was, [control] is there once, and the text is the same except for a stopwatch's
+     * running time. Words beside a button can say what it will do, and so can a number, since a price may
+     * be shown bare; so no other text may differ, and on a screen that mentions money nothing may.
+     */
+    fun holds(now: CustomScreen, control: Element): Boolean =
+        controls(now) && now.elements.count { it == control } == 1 &&
+            (shown() + now.shown()).none(MONEY::containsMatchIn) &&
+            texts.size == now.texts.size && texts.indices.all {
+                same(texts[it], now.texts[it]) || STOPWATCH.matches(texts[it]) && STOPWATCH.matches(now.texts[it])
+            }
+
+    private fun shown(): List<String> = texts + elements.map { it.label }
 
     private fun same(old: String, new: String) = old == new || CLOCK.matches(old) && CLOCK.matches(new)
 
@@ -73,6 +94,11 @@ internal data class CustomScreen(val window: Long, val app: String, val texts: L
         private const val TIME = "[-−]?\\d{1,3}(?::\\d{2}){1,2}"
         private const val SPOKEN = "(?:\\d+ (?:hours?|minutes?|seconds?)(?:, | and | )?)+"
         /** `1:05`, `1:05 / 3:40`, or `1 minute 5 seconds of 3 minutes 40 seconds`, and nothing else. */
+        private val STOPWATCH = Regex("\\d{1,2}(?::\\d{2}){1,2}(?:[.,]\\d{1,3})?")
+        private val MONEY = Regex("\\p{Sc}|\\brs\\.?\\s?\\d|\\b(?:rs|inr|usd|eur|gbp|aed|sub ?totals?|totals?|amounts?|pay\\w*|paid|" +
+            "pric\\w+|balance|fees?|fares?|costs?|bills?|billing|due|bids?|charges?|tips?|deposits?|transfer\\w*|checkout|" +
+            "buy|purchase\\w*|orders?|rupees?|dollars?|refund\\w*|wallet|upi|emi|cart)\\b|भुगतान|रुपये|रुपए|कुल|राशि",
+            RegexOption.IGNORE_CASE)
         private val CLOCK = Regex("$TIME(?: ?(?:/|of) ?$TIME)?|$SPOKEN(?:of $SPOKEN)?")
     }
 }
@@ -290,6 +316,20 @@ internal class CustomTask(
 
         private val SEND_VERBS = setOf("send", "submit", "publish", "post", "enviar", "envoyer", "senden", "भेजें")
         fun sends(label: String): Boolean = Words.firstMatch(label, SEND_VERBS) != null
+
+        private val CONSENT = setOf("ok", "okay", "yes", "continue", "proceed", "agree", "accept", "done", "next", "allow")
+
+        /**
+         * What a button that only says yes is saying yes to: the short lines of text on [screen] that are
+         * not themselves buttons, such as "Delete all items" above an OK. Empty for any other [label],
+         * which says what it does by itself.
+         */
+        fun consentContext(label: String?, screen: CustomScreen): String {
+            val words = Words.tokens(label ?: return "")
+            if (words.isEmpty() || words.size > 2 || words.none { it in CONSENT }) return ""
+            val buttons = screen.elements.map { it.label }.toSet()
+            return screen.texts.filter { it !in buttons && Words.tokens(it).size <= 8 }.joinToString(". ")
+        }
 
         /**
          * Enter can send a message or submit a form. Allow it only where the focused editor itself declares

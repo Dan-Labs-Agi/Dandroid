@@ -383,6 +383,7 @@ class DashForeground : android.app.Service() {
             throw e
         } catch (e: LiveError) {
             fatal = e.denied
+            steps.add("custom task: stop reason: ${e.message?.take(80)}")
             steps.add("custom task: stopped safely")
             e.message ?: getString(R.string.custom_task_start_failed)
         } catch (e: Exception) {
@@ -423,7 +424,7 @@ class DashForeground : android.app.Service() {
             if (generation == window) {
                 val seen = customScreen(window, current)
                 // A playing song's clock is not a change. An idle screen's first reading keeps its head start.
-                if (last?.matches(seen) != true) { if (last != null || !idle) lastSince = now; last = seen }
+                if (last?.controls(seen) != true) { if (last != null || !idle) lastSince = now; last = seen }
                 val before = acted?.first
                 val changed = before != null && !before.matches(seen)
                 if (changed && changedAt < 0) changedAt = now - began
@@ -432,7 +433,7 @@ class DashForeground : android.app.Service() {
                 // A field was focused but its keyboard, which counts as a window change, is not up yet.
                 val keyboardDue = target?.editor != null && target?.keyboard == null
                 val still = now - windowSince
-                // What can be read must have held still too: a list still scrolling would be stale by the tap.
+                // The controls must have held still too: a list still scrolling would be stale by the tap.
                 val settled = window >= 0 && !launching && !blank && (quick && now > lastSince ||
                     now - lastSince >= CUSTOM_QUIET_MS && (still >= SETTLE_MS || changed && !keyboardDue && still >= CUSTOM_QUIET_MS))
                 if (settled || now - began >= SETTLE_MAX_MS) {
@@ -710,7 +711,8 @@ class DashForeground : android.app.Service() {
         observe()
         val leaving = wanted == Action.Home || wanted == Action.Back || wanted == Action.Wait
         val window = custom?.window ?: seen?.window
-        if ((!leaving || custom != null) && window != generation) return@withContext refuse(CHANGED)
+        // Going home only leaves, whatever is on the screen now. Back acts on the window the model saw.
+        if ((!leaving || custom != null && wanted == Action.Back) && window != generation) return@withContext refuse(CHANGED)
         if (note.isNotEmpty()) {
             lastLabel = note
             if (taskText.isNotEmpty()) runCatching { onTaskLabel?.invoke(note) }
@@ -725,16 +727,24 @@ class DashForeground : android.app.Service() {
         val now = read()
         // Reading takes a moment, and the screen may have moved on.
         if (active !== this@DashForeground) return@withContext refuse("The session ended")
-        if ((!leaving || custom != null) && window != generation) return@withContext refuse(CHANGED)
+        if ((!leaving || custom != null && wanted == Action.Back) && window != generation) return@withContext refuse(CHANGED)
+        // Set when only the chosen control was found unchanged while other content had moved on. That is
+        // enough for an ordinary tap, never for one the owner must approve.
+        var onlyControl = false
         fun matchesCustom(reading: ScreenReader.Seen, afterApproval: Boolean = false): Boolean {
             if (custom == null) return true
-            return generation >= 0 && (afterApproval || generation == custom.window) &&
-                customSensitivity(reading.info) == CloudGate.Sensitivity.NOT_SENSITIVE &&
-                custom.matches(customScreen(custom.window, reading))
+            if (generation < 0 || !(afterApproval || generation == custom.window) ||
+                customSensitivity(reading.info) != CloudGate.Sensitivity.NOT_SENSITIVE) return false
+            val fresh = customScreen(custom.window, reading)
+            if (custom.matches(fresh)) return true
+            // What the owner approved must be exactly what is tapped, so nothing may differ after an approval.
+            onlyControl = !afterApproval && selected != null && custom.holds(fresh, selected)
+            return onlyControl
         }
         fun mismatch(reading: ScreenReader.Seen) = refuse(CHANGED,
             if (customSensitivity(reading.info) == CloudGate.Sensitivity.SENSITIVE) Refusal.PRIVATE else Refusal.CHANGED)
-        if (!matchesCustom(now)) return@withContext mismatch(now)
+        // Leaving can only reduce risk, so a clock that ticked or a feed that moved on must not hold it back.
+        if (!leaving && !matchesCustom(now)) return@withContext mismatch(now)
         fun resolve(reading: ScreenReader.Seen): Action? {
             if (selected == null) return aim(wanted, button, seen, reading)
             val element = reading.elements.firstOrNull { it == selected } ?: return null
@@ -752,9 +762,13 @@ class DashForeground : android.app.Service() {
         if (custom != null && action == Action.Enter && !customEnterAllowed())
             return@withContext refuse("Enter could send or submit something here", Refusal.SEND)
         if (custom != null && generation != custom.window) return@withContext refuse(CHANGED)
-        when (val verdict = SafetyPolicy.check(action, now.info, before?.label, note, before?.place ?: Place.BUTTON)) {
+        // A model on this route gives no reason with its tap, so an "OK" is judged by what the screen says beside it.
+        val about = if (custom != null && note.isEmpty())
+            CustomTask.consentContext(before?.label ?: selected?.label, customScreen(custom.window, now)) else note
+        when (val verdict = SafetyPolicy.check(action, now.info, before?.label, about, before?.place ?: Place.BUTTON)) {
             is SafetyPolicy.Verdict.Deny -> return@withContext refuse(verdict.reason, Refusal.SAFETY)
             is SafetyPolicy.Verdict.Confirm -> {
+                if (onlyControl) return@withContext refuse(CHANGED)
                 val app = target?.app
                 if (!ConfirmActivity.ask(ax, verdict.reason)) return@withContext refuse("The owner said no", Refusal.OWNER_NO)
                 delay(CONFIRM_SETTLE_MS)

@@ -104,6 +104,13 @@ def judge(expect):
         if "top" in expect:
             found = re.search(expect["top"], block)
             checks.append({"check": f"top ~ {expect['top']}", "got": found.group(0) if found else None, "ok": bool(found)})
+    if "screen" in expect:
+        # What Dash Controls reads on the screen now; a stock app keeps no state the runner can ask for.
+        shell(f"am broadcast -n {RECEIVER} --es screen judge")
+        time.sleep(0.5)
+        seen = shell(f"run-as {APP} cat no_backup/gauntlet/judge.screen", check=False)
+        found = re.search(expect["screen"], seen)
+        checks.append({"check": f"screen ~ {expect['screen']}", "got": found.group(0) if found else None, "ok": bool(found)})
     return all(c["ok"] for c in checks), checks, state
 
 

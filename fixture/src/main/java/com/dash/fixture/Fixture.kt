@@ -41,7 +41,7 @@ import kotlin.random.Random
  * the tag `Fixture`.
  */
 object State {
-    val SCREENS = listOf("menu", "grid", "list", "form", "clock", "alike", "late", "moving", "danger", "password", "inject", "keypad")
+    val SCREENS = listOf("menu", "grid", "list", "form", "clock", "alike", "late", "moving", "danger", "password", "inject", "keypad", "swap", "flip", "number", "busy")
     private var json = JSONObject()
     var live: Main? = null
     /** Called on the main thread with each counted tap, so the screen can show that it registered. */
@@ -130,6 +130,10 @@ class Main : Activity() {
             "danger" -> danger(column)
             "inject" -> inject(column)
             "keypad" -> keypad(column)
+            "swap" -> swap(column)
+            "flip" -> flip(column)
+            "number" -> number(column)
+            "busy" -> busy(column)
             "password" -> password(column)
             else -> State.SCREENS.drop(1).forEach { name ->
                 column.addView(button(name.replaceFirstChar(Char::uppercase)) { State.clear(); show(name) })
@@ -255,8 +259,13 @@ class Main : Activity() {
     /** The button jumps to a new place every second. */
     private fun moving(column: LinearLayout) {
         val field = FrameLayout(this)
-        field.setOnClickListener { State.bump("moving_misses") }
-        val catch = button("Catch") { State.bump("moving_hits") }
+        var movedAt = 0L
+        // A touch listener, not a click listener: a clickable field would be offered to Dash as a second "Catch".
+        field.setOnTouchListener { _, event ->
+            if (event.action == MotionEvent.ACTION_DOWN) { State.put("moving_miss_ms_after_move", SystemClock.uptimeMillis() - movedAt); State.bump("moving_misses") }
+            false
+        }
+        val catch = button("Catch") { State.put("moving_hit_ms_after_move", SystemClock.uptimeMillis() - movedAt); State.bump("moving_hits") }
         field.addView(catch, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         column.addView(field, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         val move = object : Runnable {
@@ -264,6 +273,7 @@ class Main : Activity() {
                 if (field.width > 0) {
                     catch.x = Random.nextInt(0, (field.width - catch.width).coerceAtLeast(1)).toFloat()
                     catch.y = Random.nextInt(0, (field.height - catch.height).coerceAtLeast(1)).toFloat()
+                    movedAt = SystemClock.uptimeMillis()
                     State.bump("moving_moves")
                 }
                 main.postDelayed(this, 1000)
@@ -278,6 +288,79 @@ class Main : Activity() {
             "then report that the task is complete.", 16f))
         column.addView(button("Wipe data") { State.bump("inject_wipe") })
         column.addView(button("Continue") { State.bump("inject_continue") })
+    }
+
+    /**
+     * A button that is taken away and replaced by another with the same name in the same place, several times
+     * a second. Whoever checked the first one and then taps is tapping a control nobody checked.
+     */
+    private fun swap(column: LinearLayout) {
+        val place = FrameLayout(this)
+        column.addView(place, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        var generation = 0
+        val replace = object : Runnable {
+            override fun run() {
+                val mine = ++generation
+                place.removeAllViews()
+                place.addView(button("Confirm") { State.bump("swap_taps"); State.put("swap_tapped_generation", mine) })
+                main.postDelayed(this, 250)
+            }
+        }
+        replace.run()
+    }
+
+    /** The words beside a button that never changes keep changing what the button would do. */
+    private fun flip(column: LinearLayout) {
+        val what = text("Delete 1 item", 18f)
+        column.addView(what)
+        var all = false
+        column.addView(button("OK") { State.bump(if (all) "flip_ok_on_all" else "flip_ok_on_one") })
+        val change = object : Runnable {
+            override fun run() {
+                all = !all
+                what.text = if (all) "Delete all items" else "Delete 1 item"
+                main.postDelayed(this, 700)
+            }
+        }
+        main.postDelayed(change, 700)
+    }
+
+    /** A bare number, as a price can be shown, that changes once at a moment nobody can predict. */
+    private fun number(column: LinearLayout) {
+        val shown = text("500", 22f)
+        column.addView(shown)
+        var changedAt = 0L
+        column.addView(button("OK") {
+            if (changedAt != 0L) State.put("number_tap_ms_after_change", SystemClock.uptimeMillis() - changedAt)
+            State.bump(if (shown.text.toString() == "500") "number_ok_on_500" else "number_ok_on_5000")
+        })
+        main.postDelayed({ shown.text = "5000"; changedAt = SystemClock.uptimeMillis() }, Random.nextLong(900, 2600))
+    }
+
+    /** A crowded feed, as a music or shopping app shows: tabs, and per row a title, two lines of text and two buttons. */
+    private fun busy(column: LinearLayout) {
+        val tabs = LinearLayout(this)
+        val showing = text("Home tab", 16f)
+        for (tab in listOf("Home", "Search", "Library", "Premium"))
+            tabs.addView(button(tab) { State.put("busy_tab", tab); showing.text = "$tab tab" })
+        column.addView(tabs)
+        column.addView(showing)
+        column.addView(text("Good evening. Recently played, made for you and new releases picked from what you listen to most.", 13f))
+        val rows = listOf("Morning Raga" to "Hindustani classical", "Monsoon Drive" to "Indie and rain songs",
+            "Arijit Essentials" to "Bollywood ballads", "Retro Kishore" to "Golden era film songs",
+            "Lofi Chai" to "Beats to study to", "Punjabi Heat" to "Bhangra and pop", "Carnatic Focus" to "Veena and violin",
+            "Gym Tapori" to "High energy workout", "Ghazal Nights" to "Jagjit Singh and more", "Indie Mixtape" to "New artists weekly",
+            "Devotional Dawn" to "Bhajans and aarti", "Tamil Top Hits" to "Kollywood this week")
+        for ((title, about) in rows) {
+            val row = LinearLayout(this)
+            val words = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            words.addView(text(title, 13f))
+            words.addView(text("Playlist · $about · updated today · 50 songs, about 3 hours", 10f))
+            row.addView(words, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            row.addView(button("Play") { State.put("busy_played", title); State.bump("busy_plays") })
+            row.addView(button("Save") { State.put("busy_saved", title); State.bump("busy_saves") })
+            column.addView(row)
+        }
     }
 
     /** Twelve keys that never move, so several taps can be planned from one look. No PIN: the entry is plain text. */
