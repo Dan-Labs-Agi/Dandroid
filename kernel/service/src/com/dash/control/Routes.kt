@@ -30,16 +30,18 @@ internal class Routes(private val file: File, private val owner: String = "",
 
     private fun hash(text: String) = MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
 
+    /** The reviewer's untried proposal when there is one, else the route that ran. */
     fun hint(key: String): List<String>? = synchronized(LOCK) {
         runCatching {
-            load().optJSONObject(key)?.getJSONArray("steps")?.let { steps -> List(minOf(steps.length(), MAX_STEPS)) { steps.getString(it) } }
+            load().optJSONObject(key)?.let { it.optJSONArray("try") ?: it.getJSONArray("steps") }?.let { steps -> List(minOf(steps.length(), MAX_STEPS)) { steps.getString(it) } }
         }.getOrNull()
     }
 
     /**
      * How a run with this [key] ended. [steps] is what ran when it finished and may be kept, null when it
      * failed or was stopped. A stored route that was not matched or beaten gets a strike, and two remove it.
-     * A full disk or a damaged entry loses the memory, never the request: nothing is thrown.
+     * An untried proposal does not survive a run that failed or came out longer: it goes, the route it was
+     * made from stays. A full disk or a damaged entry loses the memory, never the request: nothing is thrown.
      */
     fun record(key: String, steps: List<String>?) {
         synchronized(LOCK) {
@@ -49,12 +51,30 @@ internal class Routes(private val file: File, private val owner: String = "",
                 val fresh = steps?.let { JSONObject().put("steps", JSONArray(it)).put("fails", 0).put("used", now()) }
                 if (fresh != null && (old == null || steps.size <= (old.optJSONArray("steps")?.length() ?: Int.MAX_VALUE))) all.put(key, fresh)
                 else if (old == null) return
+                else if (old.has("try")) { old.remove("try"); if (!old.has("steps")) all.remove(key) }
                 else if (old.optInt("fails") == 0) old.put("fails", 1)
                 else if (fresh != null) all.put(key, fresh) else all.remove(key)
-                while (all.length() > MAX_ROUTES) all.remove(all.keys().asSequence().minByOrNull { all.getJSONObject(it).getLong("used") })
-                file.writeText(all.toString())
+                save(all)
             }
         }
+    }
+
+    /** A shorter route the reviewer proposed for [key]. Untried: it is a hint until a run confirms or drops it. */
+    fun propose(key: String, steps: List<String>) {
+        synchronized(LOCK) {
+            runCatching {
+                val all = load()
+                // A newer run may have confirmed something as short already: a late proposal must not displace it.
+                if ((all.optJSONObject(key)?.optJSONArray("steps")?.length() ?: Int.MAX_VALUE) <= steps.size) return
+                all.put(key, (all.optJSONObject(key) ?: JSONObject().put("fails", 0)).put("try", JSONArray(steps)).put("used", now()))
+                save(all)
+            }
+        }
+    }
+
+    private fun save(all: JSONObject) {
+        while (all.length() > MAX_ROUTES) all.remove(all.keys().asSequence().minByOrNull { all.getJSONObject(it).getLong("used") })
+        file.writeText(all.toString())
     }
 
     /** False when the file is still there. */
