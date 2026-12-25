@@ -638,6 +638,13 @@ internal class CustomTask(
          * field already had focus with no keyboard before the move, as a calculator's display always has; then
          * only a tap on a field or a new app can bring one.
          */
+        /**
+         * Whether the screen after [action] may be taken as rested once it has changed and held still for a moment.
+         * Not after an app was opened: its first frame holds still too, and then its real screen arrives while the
+         * model is already deciding on the wrong one.
+         */
+        fun restsQuickly(action: Action?) = action !is Action.OpenApp
+
         fun keyboardExpected(move: CustomDecision.Move, waiting: Boolean) =
             !waiting || move.target?.place == Place.FIELD || move.action is Action.OpenApp
         private const val MAX_SCROLLS = 12

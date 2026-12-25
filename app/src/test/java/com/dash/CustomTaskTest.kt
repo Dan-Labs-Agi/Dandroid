@@ -171,6 +171,11 @@ class CustomTaskTest {
             .forEach { assertEquals(it, null, ScreenReader.digit(it)) }
     }
 
+    @Test fun anOpenedAppIsGivenTheFullRestBeforeItsScreenIsRead() {
+        assertFalse(CustomTask.restsQuickly(Action.OpenApp("Clock")))
+        listOf(Action.Click(1, 1), Action.Back, Action.Enter, null).forEach { assertTrue(CustomTask.restsQuickly(it)) }
+    }
+
     @Test fun aKeyboardIsOnlyAwaitedWhenTheActionCouldBringOne() {
         val key = CustomDecision.Move(Action.Click(1, 1), Element("7", 0, 0, 100, 100))
         val box = CustomDecision.Move(Action.Click(1, 1), Element("Search", 0, 0, 100, 100, Place.FIELD))

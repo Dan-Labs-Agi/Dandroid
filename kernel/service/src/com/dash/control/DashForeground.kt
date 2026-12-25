@@ -466,7 +466,8 @@ class DashForeground : android.app.Service() {
                 val still = now - windowSince
                 // The controls must have held still too: a list still scrolling would be stale by the tap.
                 val settled = window >= 0 && !launching && !blank && (quick && now > lastSince ||
-                    now - lastSince >= CUSTOM_QUIET_MS && (still >= SETTLE_MS || changed && !keyboardDue && still >= CUSTOM_QUIET_MS))
+                    now - lastSince >= CUSTOM_QUIET_MS && (still >= SETTLE_MS ||
+                        changed && !keyboardDue && CustomTask.restsQuickly(acted?.second) && still >= CUSTOM_QUIET_MS))
                 // At the cap, a screen whose controls are still moving would be refused by act() a moment later.
                 // Wait for a short stillness, but only so long: some screens never rest.
                 if (settled || now - began >= SETTLE_MAX_MS && now - lastSince >= CUSTOM_QUIET_MS ||
