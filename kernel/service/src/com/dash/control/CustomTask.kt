@@ -259,6 +259,8 @@ internal class CustomTask(
         var previous = ""
         var refused = 0
         var executed = 0
+        // Delivered actions in a row after which a fresh look showed the same screen.
+        var idle = 0
         var screen = observe(false)
         // The two requests that need no thought: one press, then done, whatever the model would have added.
         local(task)?.let { action ->
@@ -302,6 +304,10 @@ internal class CustomTask(
                 val before = screen
                 val step = if (result.problem == null && later.hasNext()) later.next() else null
                 screen = observe(step?.burst == true)
+                // A long task may take many steps, but not many that change nothing. Inside a sequence nothing is
+                // read between taps, so those do not count either way.
+                if (step?.burst != true) idle = if (result.problem == null && before.matches(screen)) idle + 1 else 0
+                if (idle == MAX_IDLE) throw LiveError("Dash stopped: six actions in a row changed nothing. Continue by hand.")
                 // Another page may have a control of the same name that was never tapped.
                 if (screen.app != before.app || before.texts.count { it in screen.texts } * 2 < before.texts.size) taps.clear()
                 since = before.takeIf { result.problem == null }
@@ -377,7 +383,8 @@ internal class CustomTask(
     }
 
     companion object {
-        private const val MAX_STEPS = 24
+        private const val MAX_STEPS = 60
+        private const val MAX_IDLE = 6
 
         /**
          * Whether [move] could bring up a keyboard, so the screen is not at rest until one shows. [waiting]: a

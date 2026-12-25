@@ -176,6 +176,15 @@ class CustomTaskTest {
         assertTrue(CustomTask.keyboardExpected(key, waiting = false))
     }
 
+    @Test fun aTaskStopsAfterSixActionsThatChangeNothingButMayRunLongWhenTheScreenMoves() {
+        val tap = """{"action":"tap","ref":1}"""
+        val stuck = assertThrows(LiveError::class.java) { play(List(30) { tap }, listOf(music)) }
+        assertTrue(stuck.message!!.contains("changed nothing"))
+        // Thirty taps, each on a screen that differs from the one before: all run.
+        val pages = List(31) { music.copy(texts = listOf("Page $it")) }
+        assertEquals(30, play(List(30) { tap }, pages).moves.size)
+    }
+
     @Test fun badOrAmbiguousResponsesDoNotDispatch() {
         listOf(
             """{"action":"tap","ref":3}""",
@@ -228,7 +237,7 @@ class CustomTaskTest {
         val task = CustomTask({ _, _ -> """{"action":"tap","ref":2}""" }, { first },
             { _, _ -> stuck++; ActResult("detail", Refusal.CHANGED) })
         assertThrows(LiveError::class.java) { runBlocking { task.run("Show settings") } }
-        assertEquals(24, stuck)
+        assertEquals(60, stuck)
     }
 
     @Test fun onlyATickingPlaybackClockMayDifferFromTheObservedScreen() {
@@ -534,7 +543,7 @@ class CustomTaskTest {
         val task = CustomTask({ _, _ -> """{"steps":[{"action":"back"},$three]}""" },
             { first.copy(window = actions.toLong()) }, { _, _ -> actions++; ActResult(null) })
         assertThrows(LiveError::class.java) { runBlocking { task.run("Show settings") } }
-        assertEquals(24, actions)
+        assertEquals(60, actions)
     }
 
     @Test fun enterRunsOnlyWhereTheEditorDeclaresSearchOrNavigation() {
