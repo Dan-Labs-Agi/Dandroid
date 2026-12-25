@@ -101,6 +101,14 @@ class CustomTaskTest {
         assertThrows(LiveError::class.java) { runBlocking { task.run("Show settings") } }
         assertEquals(listOf("unknown action", "unknown action"), told)
         assertTrue(told.none { "hunter2" in it })
+        // Safe because: what goes back to the model after a refusal is Dash's own fixed wording, never the reply.
+        val requests = mutableListOf<String>()
+        val retried = CustomTask({ _, input -> requests += input; """{"action":"swipe","secret":"hunter2"}""" }, { first },
+            { _, _ -> error("Unexpected input") })
+        assertThrows(LiveError::class.java) { runBlocking { retried.run("Show settings") } }
+        assertEquals("Your previous reply was not a valid Dash action (unknown action), so nothing ran. Controls on " +
+            "this screen are tapped by their ref. Reply with one valid JSON object.", JSONObject(requests[1]).getString("previous_result"))
+        assertTrue(requests.none { "hunter2" in it })
     }
 
     @Test fun eachRequestListsTheActionsAlreadyDoneInOrder() {
