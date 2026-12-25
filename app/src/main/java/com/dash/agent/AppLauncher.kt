@@ -8,7 +8,8 @@ internal object AppLauncher {
     data class App(val label: String, val pkg: String)
 
     /** Reading every app's label takes about a second, so sessions read them once up front. */
-    @Volatile private var known: List<App> = emptyList()
+    @Volatile var known: List<App> = emptyList()
+        private set
 
     fun load(context: Context): List<App> {
         val manager = context.packageManager
@@ -41,6 +42,15 @@ internal object AppLauncher {
         return sequenceOf<(String) -> Boolean>({ it == wanted }, { it.startsWith(wanted) }, { it.contains(wanted) })
             .map { fits -> unique.filter { fits(key(it.label)) } }
             .firstOrNull { it.isNotEmpty() }.orEmpty()
+    }
+
+    /**
+     * The one app whose whole name is [name], or null. Nothing is guessed from part of a name, and a package
+     * with two names, such as Phone and Contacts, is left alone: only one of them opens by package.
+     */
+    fun exact(name: String, apps: List<App>): App? = key(name).let { wanted ->
+        apps.distinct().singleOrNull { key(it.label) == wanted }
+            ?.takeIf { app -> apps.all { it.pkg != app.pkg || it.label == app.label } }
     }
 
     private fun key(text: String) = text.lowercase().filter { it.isLetterOrDigit() }

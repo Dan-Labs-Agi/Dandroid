@@ -2,6 +2,7 @@ package com.dash
 
 import android.view.inputmethod.EditorInfo
 import com.dash.agent.Action
+import com.dash.agent.AppLauncher.App
 import com.dash.agent.Element
 import com.dash.agent.safety.Place
 import com.dash.agent.ScreenReader
@@ -317,6 +318,43 @@ class CustomTaskTest {
             "I will go home", "Take me home to the Spotify home tab", "Call home", "Go back?? no wait", "",
             "मत go back", "不要 go back", "🚫 go back", "Go back 2", "Home", "Back", "Home now", "Back, thanks", "no, go back"))
             assertEquals(said, null, CustomTask.local(said))
+    }
+
+    private val installed = listOf("Settings", "Spotify", "Clock", "Calculator", "YouTube", "YouTube Music", "Maps", "Chrome",
+        "WhatsApp", "Camera", "Photos", "Gmail", "Play Store", "Files", "Phone", "Messages", "Calendar", "1Password", "McDonald's",
+        "Weather").map { App(it, "pkg.$it") } + listOf(App("Notes", "pkg.notes.a"), App("Notes", "pkg.notes.b"),
+        App("Weather Now", "pkg.now"), App("Dialer", "pkg.contacts"), App("Contacts", "pkg.contacts"), App("कैमरा", "pkg.hi"))
+
+    @Test fun onlyOpenAndOneWholeAppNameIsALocalRule() {
+        for (app in installed.take(20)) assertEquals(app, CustomTask.opens("Open ${app.label}", installed))
+        for ((said, label) in listOf("open spotify.", "Launch Clock", "Start calculator please", "Hey Dash, open you tube now",
+            "Could you open Play Store?", "open mcdonalds", "Open Weather please", "Open Clock now, thank you").zip(listOf("Spotify", "Clock",
+            "Calculator", "YouTube", "Play Store", "McDonald's", "Weather", "Clock")))
+            assertEquals(said, label, CustomTask.opens(said, installed)?.label)
+        for (said in listOf("Open the door", "Open the window please", "Start the car", "Launch the rocket", "Open up", "Open",
+            "Don't open Spotify", "Do not open Clock", "Never open Camera", "He said open Maps", "Open Spotify and play jazz",
+            "Open Clock and set a timer", "Open Settings then Wi-Fi", "Open Chrome, no wait", "Open Spotify not Clock",
+            "Open Maps or Chrome", "Open Clock twice", "Open Clock 2", "Open the Clock app", "Open my Photos", "Open You",
+            "Open Music", "Open Play", "Open Notes", "Reopen Clock", "Close Spotify", "Open Spotify मत", "मत open Spotify",
+            "🚫 open Spotify", "Open Spotify + Clock", "Open \"Clock\"", "Start a timer in Clock", "Spotify", "Open Tube", "",
+            "Open कमरा", "Open कैमरा", "Open Clock ²", "Open Dialer", "Open Contacts",
+            "Open Weather Now", "Open Weather Now please", "Open now"))
+            assertEquals(said, null, CustomTask.opens(said, installed))
+    }
+
+    @Test fun openingAnAppAsksNoModelAndFinishesOnlyWithThatAppInFront() = runBlocking {
+        val clock = first.copy(app = "pkg.Clock")
+        fun open(after: CustomScreen): Pair<CustomDecision.Finish, List<CustomDecision.Move>> {
+            val screens = listOf(first, after).iterator()
+            val moves = mutableListOf<CustomDecision.Move>()
+            var asked = 0
+            val result = runBlocking { CustomTask({ _, _ -> asked++; """{"action":"finish","success":false,"message":"Model"}""" },
+                { screens.next() }, { _, move -> moves += move; ActResult(null) }).run("Open Clock", apps = installed) }
+            assertEquals(if (after === clock) 0 else 1, asked)
+            return result to moves
+        }
+        assertEquals(CustomDecision.Finish(true, "Done.") to listOf(CustomDecision.Move(Action.OpenApp("Clock"))), open(clock))
+        assertEquals("Model", open(second).first.message)
     }
 
     private fun at(control: Element, place: Element) =

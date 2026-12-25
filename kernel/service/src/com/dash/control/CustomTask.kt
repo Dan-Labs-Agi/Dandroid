@@ -2,6 +2,7 @@ package com.dash.control
 
 import android.view.inputmethod.EditorInfo
 import com.dash.agent.Action
+import com.dash.agent.AppLauncher
 import com.dash.agent.Element
 import com.dash.agent.Elements
 import com.dash.agent.safety.Place
@@ -253,7 +254,8 @@ internal class CustomTask(
     /** Told why a model reply could not be used: the rule it broke, never its content. */
     var onRefused: (reason: String) -> Unit = {}
 
-    suspend fun run(task: String, history: List<CustomConversation.Turn> = emptyList()): CustomDecision.Finish {
+    suspend fun run(task: String, history: List<CustomConversation.Turn> = emptyList(),
+                    apps: List<AppLauncher.App> = AppLauncher.known): CustomDecision.Finish {
         if (task.isBlank() || task.length > 1_000 || !allowed(task))
             throw LiveError("Use a short request without passwords, codes, payment details or vault entries.")
         var previous = ""
@@ -266,6 +268,12 @@ internal class CustomTask(
         local(task)?.let { action ->
             val pressed = act(screen, CustomDecision.Move(action)).problem == null
             return CustomDecision.Finish(pressed, if (pressed) "Done." else "Dash could not do that here.")
+        }
+        // "Open Clock" and nothing more is done once Clock is in front. If it is not, the model takes over.
+        opens(task, apps)?.let { app ->
+            if (screen.app != app.pkg && act(screen, CustomDecision.Move(Action.OpenApp(app.label))).problem == null)
+                screen = observe(false)
+            if (screen.app == app.pkg) return CustomDecision.Finish(true, "Done.")
         }
         // The screen the last delivered action ran on, until the model has been told what it changed.
         var since: CustomScreen? = null
@@ -398,7 +406,8 @@ internal class CustomTask(
         private val SEND_VERBS = setOf("send", "submit", "publish", "post", "enviar", "envoyer", "senden", "भेजें")
         fun sends(label: String): Boolean = Words.firstMatch(label, SEND_VERBS) != null
 
-        private val POLITE = Regex("^(?:(?:hey|ok|okay|please|dash|now|can you|could you|just)\\s+)+|(?:\\s+(?:please|now|dash|thanks|thank you))+$")
+        private const val TAIL = "\\s+(?:please|now|dash|thanks|thank you)"
+        private val POLITE = Regex("^(?:(?:hey|ok|okay|please|dash|now|can you|could you|just)\\s+)+|(?:$TAIL)+$")
         private val HOME = setOf("go home", "go to home", "go to the home screen", "go to home screen")
         private val BACK = setOf("go back")
         private val PLAIN = Regex("[A-Za-z ,.!?']*")
@@ -416,6 +425,25 @@ internal class CustomTask(
                 in BACK -> Action.Back
                 else -> null
             }
+        }
+
+        private val NAMED = Regex("[A-Za-z0-9 ,.!?']*")
+        private val OPEN = Regex("(?:open|launch|start) (.+)")
+
+        /**
+         * The app for a request that is nothing but open, launch or start and the whole name of one installed
+         * app, or null. "Open the door", "don't open Clock" and "open Clock and set a timer" are the model's,
+         * and so is a name in another script, which is not compared letter for letter.
+         */
+        fun opens(task: String, apps: List<AppLauncher.App>): AppLauncher.App? {
+            if (!NAMED.matches(task)) return null
+            val heard = task.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+            val said = heard.replace(POLITE, "").trim()
+            if (!OPEN.matches(said)) return null
+            // "Weather Now" may be an app, or Weather and a polite "now". Two readings that differ are the model's.
+            val full = heard.substring(heard.indexOf(said)).substringAfter(' ')
+            return generateSequence(full) { it.replace(Regex("$TAIL$"), "").takeIf { shorter -> shorter != it } }
+                .mapNotNull { AppLauncher.exact(it, apps) }.distinct().singleOrNull()
         }
 
         private val CONSENT = setOf("ok", "okay", "yes", "continue", "proceed", "agree", "accept", "done", "next", "allow")

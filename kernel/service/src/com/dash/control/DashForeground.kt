@@ -350,8 +350,8 @@ class DashForeground : android.app.Service() {
             val history = conversation.transcript(endpoint)
             // The last delivered action and the screen it ran on; null when nothing is known to have run.
             var acted: Pair<CustomScreen, Action>? = null
-            val local = CustomTask.local(task) != null
-            if (local) steps.add("custom task: local rule, no model request")
+            val apps = AppLauncher.known
+            val local = CustomTask.local(task) != null || CustomTask.opens(task, apps) != null
             val result = withTimeout(CUSTOM_TIMEOUT_MS) {
                 CustomTask({ system, input ->
                     if (!requested) sinceSpeech("first model request")
@@ -385,12 +385,15 @@ class DashForeground : android.app.Service() {
                         sinceSpeech("first action delivered")
                     }
                     result
-                }.apply { onRefused = { steps.add("custom task: reply refused ($it)") } }.run(task, history)
+                }.apply { onRefused = { steps.add("custom task: reply refused ($it)") } }.run(task, history, apps)
             }
             succeeded = result.success
             if (succeeded) remember(task, result.message)
-            // A local rule is Dash's own doing, and is reported apart from what the model decided.
-            steps.add("custom task: " + (if (local) "local rule" else "model") + if (succeeded) " reported completion" else " did not complete")
+            // A local rule is Dash's own doing, and is reported apart from what the model decided. An "open X"
+            // whose app did not come to the front went to the model after all.
+            val byRule = local && !requested
+            if (byRule) steps.add("custom task: local rule, no model request")
+            steps.add("custom task: " + (if (byRule) "local rule" else "model") + if (succeeded) " reported completion" else " did not complete")
             result.message
         } catch (_: TimeoutCancellationException) {
             timedOut = true
