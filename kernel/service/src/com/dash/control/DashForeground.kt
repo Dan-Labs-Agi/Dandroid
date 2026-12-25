@@ -79,8 +79,11 @@ class DashForeground : android.app.Service() {
         internal const val CUSTOM_VOICE = "com.dash.control.CUSTOM_VOICE"
         private const val TALK = "talk"
         private const val CUSTOM_TICK_MS = 250L
-        /** One request. A voice session goes on after it. */
-        private const val CUSTOM_TIMEOUT_MS = 180_000L
+        /**
+         * One request. A voice session goes on after it. A backstop only: CustomTask ends a request at its own
+         * time limit, three minutes for a short one.
+         */
+        private const val CUSTOM_TIMEOUT_MS = CustomTask.LONG_MS + 30_000L
         /**
          * How long the window and its readable tree must both hold still once an action has visibly changed
          * them. Android batches view changes into accessibility updates up to 100 ms apart, so this spans a

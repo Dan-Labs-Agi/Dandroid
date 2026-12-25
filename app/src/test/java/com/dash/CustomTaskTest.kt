@@ -14,6 +14,9 @@ import com.dash.control.LiveError
 import com.dash.control.Refusal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
+import com.dash.control.TaskRecord
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -720,5 +723,163 @@ class CustomTaskTest {
         }
         val run = play(listOf("""{"action":"enter"}"""), listOf(field))
         assertEquals(listOf<Action>(Action.Enter), run.moves.map { it.second.action })
+    }
+    /** A phone with apps of numbered pages. "Next" turns the page, "Dead" does nothing, and Mail interrupts once. */
+    private class Phone {
+        var app = "Launcher"; var page = 0; var asking = false
+        val moves = mutableListOf<Action>()
+        fun screen() = if (asking) CustomScreen(-1, app, listOf("Rate this app"), listOf(Element("Not now", 0, 0, 500, 100)))
+            else CustomScreen(app.hashCode() * 31L + page, app, listOfNotNull("$app page $page", "K7Q9".takeIf { app == "Mail" && page == 2 }),
+                listOf(Element("Next", 0, 0, 500, 100), Element("Dead", 0, 100, 500, 200)))
+        fun act(move: CustomDecision.Move): ActResult {
+            moves += move.action
+            when {
+                move.action is Action.OpenApp -> { app = (move.action as Action.OpenApp).name; page = 0 }
+                move.target?.label == "Not now" -> asking = false
+                move.target?.label == "Next" -> { page++; asking = app == "Mail" && page == 2 }
+            }
+            return ActResult(null)
+        }
+    }
+
+    private val goals = listOf("Open Mail", "Mail first page", "Mail second page", "Read the code", "Open Shop", "Shop first page",
+        "Use the dead control", "Shop second page", "Open Maps", "Maps first page", "Maps second page", "Maps third page")
+    private fun next(record: String = "") = """{"action":"tap","ref":1$record}"""
+    private fun done(vararg seen: String) = ""","record":{"done":[${seen.joinToString { "\"$it\"" }}]}"""
+    private val dead = """{"action":"tap","ref":2}"""
+    private fun record(request: JSONObject) = request.getJSONObject("untrusted_screen").getJSONObject("task_record")
+
+    @Test fun aTwelveGoalRequestKeepsItsPlaceThroughADetourABadReplyAndAStuckGoal() = runBlocking {
+        val replies = listOf(
+            """{"action":"open_app","name":"Mail","record":{"goals":[${goals.joinToString { "\"$it\"" }}]}}""",
+            next(done("Mail page 0")), next(done("Mail page 1")),
+            next(),                                               // 3: the detour, "Not now"
+            "I think the next step is",                           // 4: a bad reply
+            """{"action":"wait","record":{"done":["Mail page 2","K7Q9"]}}""", // 5: two quotes settle one goal, not two
+            """{"action":"open_app","name":"Shop","record":{"done":"K7Q9","facts":["code: K7Q9","made up: 42"]}}""",
+            next(done("Shop page 0")),
+            """{"action":"tap","ref":2${done("Shop page 1")}}""", dead, dead, dead, dead, dead,   // 8-13: one route, six taps that change nothing
+            dead, dead, dead, dead, dead, dead,                   // 14-19: the same again, so the goal is given up
+            next(),                                               // 20
+            """{"action":"open_app","name":"Maps"${done("Shop page 2")}}""",
+            next(done("Maps page 0")),
+            """{"action":"wait"${done("Maps page 9")}}""",        // 23: evidence that is not on the screen
+            next(done("Maps page 1")), next(done("Maps page 2")),
+            finish,                                               // 26: "finished" with a goal still open
+            """{"action":"finish","success":true,"message":"All done"${done("Maps page 3")}}""")
+        val phone = Phone()
+        val requests = mutableListOf<JSONObject>()
+        val result = CustomTask({ _, input -> requests += JSONObject(input); replies[requests.size - 1] },
+            { phone.screen() }, { _, move -> phone.act(move) }).run("Do the twelve things")
+
+        assertEquals(replies.size, requests.size) // the record rides in the replies: no call was added
+        // The detour and the bad reply cost nothing that was reached.
+        assertEquals("3. Mail second page", record(requests[3]).getString("current"))
+        assertEquals(2, record(requests[5]).getJSONArray("settled").length())
+        assertEquals("4. Read the code", record(requests[6]).getString("current"))
+        assertTrue(requests[5].getString("previous_result").contains("not a valid Dash action"))
+        // A fact read in Mail is there in Shop. One that was on no screen is not.
+        assertEquals("Shop", requests[7].getJSONObject("untrusted_screen").getString("app"))
+        assertEquals("""["code: K7Q9"]""", record(requests[7]).getJSONArray("facts").toString())
+        // No progress: another route first, then the goal is given up and the next one goes on.
+        assertTrue(requests[14].getString("previous_result").startsWith("Goal 7 made no progress this way"))
+        assertTrue(requests[20].getString("previous_result").contains("given up. Go on with goal 8"))
+        assertEquals("8. Shop second page", record(requests[20]).getString("current"))
+        // Done needs evidence from the screen, and finish needs every goal settled.
+        assertTrue(requests[24].getString("previous_result").contains("record.done was refused"))
+        assertEquals("10. Maps first page", record(requests[24]).getString("current"))
+        assertTrue(requests[27].getString("previous_result").startsWith("Not finished"))
+        assertEquals(CustomDecision.Finish(false, "Not done: Use the dead control (failed: no progress on two routes). Done: " +
+            (goals - "Use the dead control").joinToString("; ") + "."), result)
+        // Only the current goal keeps its actions, so the last request is no longer than an early one.
+        assertEquals(1, requests[27].getJSONObject("untrusted_screen").getJSONArray("actions_done_so_far").length())
+        assertTrue(requests[27].toString().length < requests[1].toString().length + 12 * 80)
+    }
+
+    @Test fun stopEndsALongRequestAtOnce() = runBlocking {
+        val phone = Phone()
+        var asked = 0
+        val job = launch {
+            CustomTask({ _, _ -> if (++asked == 3) awaitCancellation(); if (asked == 1) """{"action":"open_app","name":"Mail","record":{"goals":["a","b"]}}""" else next() },
+                { phone.screen() }, { _, move -> phone.act(move) }).run("Do two things")
+        }
+        while (asked < 3) kotlinx.coroutines.yield()
+        job.cancel()
+        job.join()
+        assertTrue(job.isCancelled)
+        assertEquals(2, phone.moves.size)
+        assertEquals(3, asked)
+    }
+
+    @Test fun aLongRequestStopsOnTimeAndSaysWhatWasReached() {
+        fun stoppedAfter(first: String): Pair<Int, String?> {
+            val phone = Phone()
+            var asked = 0
+            val task = CustomTask({ _, _ -> if (++asked == 1) first else next() }, { phone.screen() }, { _, move -> phone.act(move) })
+            task.now = { asked * 60_000L }
+            val stopped = assertThrows(Exception::class.java) { runBlocking { task.run("Keep turning pages") } }
+            return asked to stopped.message.takeIf { stopped is LiveError }
+        }
+        assertEquals(3 to null, stoppedAfter(next())) // a short request times out as before, with the coroutine timeout
+        assertEquals(15 to "Dash stopped at its time limit. Not done: a; b. Done: nothing.", stoppedAfter("""{"action":"wait","record":{"goals":["a","b"]}}"""))
+    }
+
+    @Test fun whatWasReachedSurvivesTwoBadRepliesAndTwoGoalsFailedInARow() {
+        fun stops(vararg after: String): String? {
+            val phone = Phone()
+            val replies = listOf("""{"action":"open_app","name":"Mail","record":{"goals":["a","b","c"]}}""",
+                // The whole list again, after the first goal is settled: it is not opened a second time.
+                """{"action":"tap","ref":1,"record":{"done":"Mail page 0","goals":["a","b","c"]}}""") + after
+            var asked = 0
+            return assertThrows(LiveError::class.java) { runBlocking {
+                CustomTask({ _, _ -> replies[asked++] }, { phone.screen() }, { _, move -> phone.act(move) }).run("Do three things")
+            } }.message
+        }
+        assertEquals("The custom model did not return one valid Dash action. Not done: b; c. Done: a.", stops("no", "no"))
+        // A finish that says no is believed at once, and its reason comes first.
+        val phone = Phone()
+        val refusal = listOf("""{"action":"wait","record":{"goals":["a","b"]}}""", """{"action":"finish","success":false,"message":"That needs a payment."}""")
+        var asked = 0
+        assertEquals(CustomDecision.Finish(false, "That needs a payment. Not done: a; b. Done: nothing."), runBlocking {
+            CustomTask({ _, _ -> refusal[asked++] }, { phone.screen() }, { _, move -> phone.act(move) }).run("Do two things") })
+        val gaveUp = """{"action":"wait","record":{"failed":"not there"}}"""
+        assertEquals("Dash stopped: 2 goals in a row could not be reached. Not done: b (failed: not there); c (failed: not there). Done: a.",
+            stops(gaveUp, gaveUp))
+    }
+
+    @Test fun aOneGoalRequestCarriesNoRecordAndNothingTypedIsKept() {
+        assertFalse(play(emptyList(), listOf(first)).requests[0].getJSONObject("untrusted_screen").has("task_record"))
+        // A model that sends a list of one all the same pays nothing for it: two calls, and its own finish stands.
+        val one = play(listOf("""{"action":"wait","record":{"goals":["Find jazz"]}}"""), listOf(first))
+        assertEquals(2, one.requests.size)
+        assertFalse(one.requests[1].getJSONObject("untrusted_screen").has("task_record"))
+        val record = TaskRecord()
+        val shown = first.copy(texts = listOf("Connections", "jazz playlist", "smooth jazz tonight"))
+        fun note(json: String) = record.update(kotlinx.serialization.json.Json.parseToJsonElement(json) as kotlinx.serialization.json.JsonObject, shown, listOf("jazz", "smooth jazz tonight"))
+        assertEquals("", note("""{"goals":["Find the playlist","Play it"]}"""))
+        // A placeholder "failed", or one beside an accepted "done", gives no goal up.
+        assertEquals("", note("""{"failed":""}"""))
+        assertEquals("", note("""{"done":"jazz playlist","failed":"not needed"}"""))
+        // A later list cannot drop the goal that is still open. It only adds.
+        assertEquals("", note("""{"goals":["Share it"]}"""))
+        assertEquals("2. Play it", record.json()!!.getString("current"))
+        assertEquals("""["Share it"]""", record.json()!!.getJSONArray("later").toString())
+        assertTrue(note("""{"facts":["name: jazz playlist"]}""").contains("fact was refused"))
+        assertTrue(note("""{"facts":["said: jazz tonight"]}""").contains("fact was refused")) // part of what was typed
+        assertEquals("""["1. Find the playlist: done"]""", record.json()!!.getJSONArray("settled").toString())
+        assertEquals("[]", record.json()!!.getJSONArray("facts").toString())
+        // A goal added later cannot carry typed text on either.
+        assertTrue(note("""{"goals":["Send smooth jazz tonight to Asha"]}""").contains("goal was refused"))
+        assertEquals("""["Share it"]""", record.json()!!.getJSONArray("later").toString())
+    }
+
+    @Test fun textDashTriedToTypeStaysOutOfTheRecordEvenWhenTheTypingWasRefused() {
+        val shown = first.copy(texts = listOf("Connections", "meet at noon"))
+        val run = play(listOf("""{"action":"wait","record":{"goals":["Open the chat","Write the note"]}}""",
+            """{"action":"type","text":"meet at noon"}""",
+            """{"action":"wait","record":{"done":"meet at noon"}}"""), listOf(shown)) {
+            if (it.action is Action.InputText) ActResult("The screen changed.", Refusal.CHANGED) else ActResult(null)
+        }
+        assertFalse(run.requests.last().getJSONObject("untrusted_screen").getJSONObject("task_record").toString().contains("meet at noon"))
     }
 }
