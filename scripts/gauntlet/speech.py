@@ -47,14 +47,16 @@ def main():
             except ValueError:
                 pass
         heard = heard or {"error": "no result in 30 s"}
-        got = (heard.get("results") or [""])
+        # This recogniser can end a file with an empty final list after giving the words as partial results.
+        got = (heard.get("results") or [heard.get("last_partial", "")])
         e = errors(words(ref), words(got[0]))
         results.append({"n": n, "ref": ref, "heard": got, "word_errors": e, "ref_words": len(words(ref)), "audio_ms": audio_ms,
                         "after_audio_ms": heard.get("ms", 0) - audio_ms if "ms" in heard else None, "raw": heard})
         print(f"{n:2} err={e}/{len(words(ref))} after_audio={results[-1]['after_audio_ms']} | {ref} -> {got[0] if got else None} {heard.get('error', heard.get('failed', ''))}", flush=True)
     json.dump(results, open(out, "w"), indent=1)
     total = sum(x["ref_words"] for x in results); wrong = sum(x["word_errors"] for x in results)
-    answered = [x for x in results if x["raw"].get("results")]
+    answered = [x for x in results if x["heard"][0]]
+    print(f"finals that carried text: {sum(1 for x in results if x['raw'].get('results'))}/{len(results)}")
     after = sorted(x["after_audio_ms"] for x in answered if x["after_audio_ms"] is not None)
     print(f"clips answered {len(answered)}/{len(results)}; word errors {wrong}/{total}; exact {sum(1 for x in results if x['word_errors'] == 0)}/{len(results)}; "
           f"after-audio median {after[len(after)//2] if after else None} ms")

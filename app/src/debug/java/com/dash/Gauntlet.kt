@@ -70,6 +70,8 @@ class GauntletReceiver : BroadcastReceiver() {
                     override fun onError(error: Int) { end("error", error); recognizer.destroy() }
                     override fun onPartialResults(partial: android.os.Bundle) {
                         heard.put("partials", heard.getInt("partials") + 1)
+                        partial.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                            ?.let { heard.put("last_partial", it) }
                         if (!heard.has("first_partial_ms")) heard.put("first_partial_ms", android.os.SystemClock.elapsedRealtime() - began)
                     }
                     override fun onReadyForSpeech(params: android.os.Bundle?) = Unit
