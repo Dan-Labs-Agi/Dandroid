@@ -21,7 +21,7 @@ import org.json.JSONObject
 internal data class CustomScreen(val window: Long, val app: String, val texts: List<String>, val elements: List<Element>) {
     /** [since]: the screen the previous action ran on, when it ran. The model then sees what that action changed. */
     fun input(task: String, previous: String, history: List<CustomConversation.Turn> = emptyList(),
-              since: CustomScreen? = null): String = JSONObject()
+              since: CustomScreen? = null, taps: Map<Element, Int> = emptyMap()): String = JSONObject()
         .put("task", task).put("previous_result", previous)
         .put("prior_conversation", JSONArray().apply {
             history.forEach { put(JSONObject().put("earlier_request", it.user).put("earlier_reply", it.reply)) }
@@ -29,7 +29,8 @@ internal data class CustomScreen(val window: Long, val app: String, val texts: L
         .put("untrusted_screen", JSONObject().put("app", app).put("text", JSONArray(texts))
             .put("controls", JSONArray().apply {
                 elements.forEachIndexed { index, e -> put(JSONObject().put("ref", index + 1)
-                    .put("label", e.label).put("on", e.on ?: JSONObject.NULL)) }
+                    .put("label", e.label).put("on", e.on ?: JSONObject.NULL)
+                    .apply { tapped(e, taps)?.let { put("tapped", it) } }) }
             }).apply {
                 if (since != null) {
                     val before = since.texts + since.elements.map { it.label }
@@ -39,6 +40,15 @@ internal data class CustomScreen(val window: Long, val app: String, val texts: L
                         .put("gone", JSONArray((before - now.toSet()).distinct().take(8))))
                 }
             }).toString()
+
+    /**
+     * How often [control] was tapped. A control whose label is the only one of its kind keeps its count when it
+     * moves or the list scrolls. Look-alikes can only be told apart by where they stand, so one of them counts
+     * only the taps made on it there.
+     */
+    private fun tapped(control: Element, taps: Map<Element, Int>): Int? =
+        if (elements.count { it.label == control.label } > 1) taps[control]
+        else taps.filterKeys { it.label == control.label }.values.sum().takeIf { it > 0 }
 
     /** The one control called [label]. Null when there is none, several, or the list may have been cut short. */
     fun only(label: String): Element? = if (elements.size >= MAX_CONTROLS) null
@@ -189,8 +199,10 @@ internal class CustomTask(
         // The screen the last delivered action ran on, until the model has been told what it changed.
         var since: CustomScreen? = null
         var unusable = false
+        // How often each control was tapped on the page now showing. The model has no other memory of it.
+        val taps = mutableMapOf<Element, Int>()
         while (true) {
-            val reply = complete(SYSTEM, screen.input(task, previous, history, since))
+            val reply = complete(SYSTEM, screen.input(task, previous, history, since, taps))
             // One reply Dash cannot use costs one more request, not the task. Nothing ran, so nothing is lost.
             val plan = try { CustomDecision.parse(reply, screen) } catch (e: LiveError) {
                 if (unusable || e.denied) throw e
@@ -207,6 +219,7 @@ internal class CustomTask(
             val later = plan.later.iterator()
             while (true) {
                 val result = act(screen, move)
+                if (result.problem == null) move.target?.let { taps[it] = (taps[it] ?: 0) + 1 }
                 // A screen that moved on is nobody's mistake: plan again from the new one. MAX_STEPS still ends it.
                 if (result.problem == null) refused = 0 else if (result.refusal != Refusal.CHANGED) refused++
                 if (refused == 3) throw LiveError("Dash stopped after three refused actions. Continue by hand.")
@@ -214,11 +227,14 @@ internal class CustomTask(
                 val before = screen
                 val step = if (result.problem == null && later.hasNext()) later.next() else null
                 screen = observe(step?.burst == true)
+                // Another page may have a control of the same name that was never tapped.
+                if (screen.app != before.app || before.texts.count { it in screen.texts } * 2 < before.texts.size) taps.clear()
                 since = before.takeIf { result.problem == null }
                 // The rejection string can include a screen label. Don't echo it back to a provider.
                 previous = when (result.refusal) {
                     null -> "Previous ${operation(move)} ran. changed_by_previous_action lists what it changed on the " +
-                        "screen. If that shows it worked, do not repeat it unless the task asks for it more than once."
+                        "screen, and a control's \"tapped\" counts your taps on it on this page. If the tap worked, do not " +
+                        "repeat it unless the task asks for more taps than that count."
                     Refusal.CHANGED -> "The screen changed before the previous ${operation(move)}, so it did not run. " +
                         "Decide again from this screen."
                     else -> "Previous ${operation(move)} was refused: ${hint(result.refusal, move)}. Do not repeat it blindly."

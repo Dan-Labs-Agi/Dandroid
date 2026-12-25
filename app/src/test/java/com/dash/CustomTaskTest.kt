@@ -160,6 +160,37 @@ class CustomTaskTest {
         assertThrows(LiveError::class.java) { play(listOf("not json", "still not json"), listOf(home)) }
     }
 
+    @Test fun theModelIsToldHowOftenItTappedEachControl() {
+        val tap = """{"action":"tap","ref":2}"""
+        val run = play(listOf(tap, tap), listOf(first, first.copy(texts = first.texts + "One"), first.copy(texts = first.texts + "Two")))
+        fun control(request: Int) = run.requests[request].getJSONObject("untrusted_screen").getJSONArray("controls").getJSONObject(1)
+        assertFalse(control(0).has("tapped"))
+        assertEquals(1, control(1).getInt("tapped"))
+        assertEquals(2, control(2).getInt("tapped"))
+        assertFalse(run.requests[2].getJSONObject("untrusted_screen").getJSONArray("controls").getJSONObject(0).has("tapped"))
+        // Another page with a control of the same name starts from nothing.
+        val paged = play(listOf(tap), listOf(first, first.copy(texts = listOf("Step 2 of 3"))))
+        assertFalse(paged.requests[1].getJSONObject("untrusted_screen").getJSONArray("controls").getJSONObject(1).has("tapped"))
+    }
+
+    @Test fun aTapCountFollowsAMovedControlAndIsNotInheritedByAnother() {
+        val tap = """{"action":"tap","ref":2}"""
+        val tappedOne = first.elements[1]
+        // The list scrolled: the tapped control now stands where the first one was, and that one took its place.
+        val scrolled = first.copy(elements = listOf(at(first.elements[0], tappedOne), at(tappedOne, first.elements[0])))
+        val moved = play(listOf(tap), listOf(first, scrolled)).requests[1].getJSONObject("untrusted_screen").getJSONArray("controls")
+        assertFalse(moved.getJSONObject(0).has("tapped"))
+        assertEquals(1, moved.getJSONObject(1).getInt("tapped"))
+        // Two controls with one label: only the one that was tapped, where it stands, carries the count.
+        val twins = first.copy(elements = listOf(first.elements[0], tappedOne, tappedOne.copy(left = tappedOne.left + 300, right = tappedOne.right + 300)))
+        val alike = play(listOf(tap), listOf(twins, twins)).requests[1].getJSONObject("untrusted_screen").getJSONArray("controls")
+        assertEquals(1, alike.getJSONObject(1).getInt("tapped"))
+        assertFalse(alike.getJSONObject(2).has("tapped"))
+    }
+
+    private fun at(control: Element, place: Element) =
+        control.copy(left = place.left, top = place.top, right = place.right, bottom = place.bottom)
+
     private class Run(val moves: List<Pair<CustomScreen, CustomDecision.Move>>, val requests: List<JSONObject>)
 
     /** Replies in order, then finishes. The last screen repeats. */
