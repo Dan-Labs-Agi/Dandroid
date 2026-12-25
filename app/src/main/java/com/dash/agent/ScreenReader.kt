@@ -193,7 +193,8 @@ internal object ScreenReader {
         var seen = 0
         while (pending.isNotEmpty() && seen++ < 30 && found.size < 3) {
             val next = pending.removeFirst()
-            if (next !== node) own(next)?.let { found += it }
+            // A settings row's title and its switch often say the same thing: once is its name.
+            if (next !== node) own(next)?.takeIf { it !in found }?.let { found += it }
             for (i in 0 until next.childCount) next.getChild(i)?.let(pending::addLast)
         }
         return found.joinToString(" ").takeIf { it.isNotEmpty() }
