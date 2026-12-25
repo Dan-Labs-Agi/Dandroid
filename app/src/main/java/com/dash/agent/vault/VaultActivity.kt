@@ -28,9 +28,9 @@ class VaultActivity : Activity() {
         val label = EditText(this).apply { hint = getString(R.string.vault_label_hint); setSingleLine() }
         val kinds = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
         Vault.Kind.entries.forEachIndexed { i, kind ->
-            kinds.addView(RadioButton(this).apply { id = i + 1; text = kind.name.lowercase().replaceFirstChar(Char::uppercase) })
+            // Checked before it is added, so the group starts on the first kind.
+            kinds.addView(RadioButton(this).apply { id = i + 1; isChecked = i == 0; text = kind.name.lowercase().replaceFirstChar(Char::uppercase) })
         }
-        kinds.check(1)
         val secret = EditText(this).apply {
             hint = getString(R.string.vault_value_hint)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD

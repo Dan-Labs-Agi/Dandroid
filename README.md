@@ -5,10 +5,18 @@
 ## How to use
 
 1. Open Dash and tap **Next**.
-2. Sign in.
+2. Choose **Custom model** and enter your endpoint (see [Use your own endpoint](#use-your-own-endpoint)), or sign in. Google sign-in only works in a build that has a Clerk key (see [Choose a model](#choose-a-model)).
 3. Tap **Enable app access**, then turn on **Dash Controls** in Android’s Accessibility settings.
 4. Tap **Start**.
 
+If you installed the APK yourself, Android 13 and later may grey out **Dash Controls** and say the setting is restricted. To allow it:
+
+1. Tap **Dash Controls** once, so Android shows the restricted setting message. Tap **OK**.
+2. Open **Settings → Apps → Dash** (the App info page). In Dash, **Open App info** takes you there.
+3. Tap **⋮** in the top right corner and choose **Allow restricted settings**. Confirm with your screen lock.
+4. Go back to **Settings → Accessibility → Dash Controls** and turn it on.
+
+The **⋮** menu only appears after step 1. An install with `adb install` is not restricted, so you can skip these steps.
 
 
 To add a home screen widget, open the **•••** menu and choose **Add Widget to Home**. Tap the Dash mascot in the widget to start a session. The widget stays empty until the session ends and the mascot returns.
@@ -19,16 +27,20 @@ During a session, Dash shares your screen and microphone audio with OpenAI. Retu
 
 Dash can run voice sessions with **ChatGPT** (**Sign in with OpenAI**, requires Skydive access) or **Gemini Live** (**Sign in**, with a Google account). **Custom model** can chat, draft email, and run phone tasks without either account. Switch when no session is running under **••• → Model**.
 
-Google sign-in uses [Clerk](https://clerk.com/docs/android/getting-started/quickstart). Set these in the gitignored `.env`, then rebuild:
+Google sign-in uses [Clerk](https://clerk.com/docs/android/getting-started/quickstart). The build reads these from a `.env` file at the repository root, or from environment variables of the same name. The file is gitignored and there is no example file: create it yourself, one `NAME=value` per line. All of them are optional. The build succeeds without `.env`, and a missing key only turns off its feature. Rebuild after a change.
 
-- `CLERK_PUBLISHABLE_KEY`: the development key (`pk_test_…`), required for **Sign in** in debug builds. Release builds use the production instance, `clerk.danlab.dev`, set in `app/build.gradle.kts`.
-- `GEMINI_API_KEY`: runs Gemini straight from Google over WebRTC, and is used first.
-- `OPENROUTER_API_KEY`: runs the same model, `google/gemini-live-1`, through [OpenRouter](https://openrouter.ai/docs/guides/overview/multimodal/realtime), which is WebSocket only and bills your credit.
-- `IOS_WAITLIST_URL`: the page **Join the iOS waitlist** opens.
+| Name | Needed for | Required |
+|---|---|---|
+| `CLERK_PUBLISHABLE_KEY` | **Sign in** with Google in debug builds. Use the development key (`pk_test_…`). Without it, sign-in says it isn’t set up. Release builds ignore it and use the production instance, `clerk.danlab.dev`, set in `app/build.gradle.kts`. | Optional |
+| `GEMINI_API_KEY` | Gemini straight from Google over WebRTC. It is used first. | Optional |
+| `OPENROUTER_API_KEY` | The same model, `google/gemini-live-1`, through [OpenRouter](https://openrouter.ai/docs/guides/overview/multimodal/realtime), which is WebSocket only and bills your credit. | Optional |
+| `FIREWORKS_API_KEY` | On first launch, a debug build saves a Fireworks DeepSeek endpoint and selects **Custom model**, so there is nothing to type. Without it, set up Custom model by hand. | Optional |
+| `FISHAUDIO_API_KEY` | Fish Audio speech for the glasses. Without it, that speech is off. | Optional |
+| `IOS_WAITLIST_URL` | The page **Join the iOS waitlist** opens. Read by debug and release builds. | Optional |
 
 In the Clerk dashboard, turn on the Native API and the Google connection for each instance. Under **Native applications**, register `com.dandroid.debug` with your debug certificate in development, and `com.dandroid` with the release certificate in production.
 
-Only debug builds carry the two API keys. Signing in doesn’t protect them: anyone with the APK can extract them, so don’t share one. A public release needs a server that checks the Clerk session and hands out short-lived Gemini tokens.
+Only debug builds carry the four API keys (Gemini, OpenRouter, Fireworks and Fish Audio). Signing in doesn’t protect them: anyone with the APK can extract them, so don’t share one. A public release needs a server that checks the Clerk session and hands out short-lived Gemini tokens.
 
 With Gemini, your voice and pictures of your screen go to Google. On the free tier, Google may use them to improve its products. Dash doesn’t send screens that look like they show a payment, password or code, and asks you before Gemini taps things like Send or Delete.
 
@@ -63,7 +75,7 @@ Use HTTPS on a real network. For Free DuckDuck on this Mac, use the debug APK, k
 
 > Glasses are in testing, and **Connect Dan glasses** is turned off in the app for now.
 
-Install **`dash.apk`** on your phone. Bluetooth, speaker and microphone tests and “Hey Dani” standby work locally. You don’t need a computer, sign-in, phone microphone, Accessibility or screen sharing for these checks.
+Install the Dash APK on your phone. Bluetooth, speaker and microphone tests and “Hey Dani” standby work locally. You don’t need a computer, sign-in, phone microphone, Accessibility or screen sharing for these checks.
 
 1. Turn on the glasses and disconnect them from other phones. Don’t pair them as a headset.
 2. Open Dash, tap **Next**, then select **Connect Dan glasses** on the **Sign in** screen. Already signed in? Open **More options** on the home screen instead.
@@ -75,7 +87,7 @@ Install **`dash.apk`** on your phone. Bluetooth, speaker and microphone tests an
 
 Turn off hands-free to stop local listening, or tap **Disconnect** to close Bluetooth. Anyone nearby can trigger the wake phrase. It isn’t speaker authentication.
 
-The glasses must support the [Dani-mobile BLE protocol](https://github.com/Dan-Labs-Agi/Dani-mobile/blob/18a035a943e57d3570695e25fc27a2dd6f00a863/apps/mobile/modules/glasses/BLE-PROTOCOL.md) with CTRL, MIC and SPK channels and MTU ≥168. A `Dani-` or `DAN-` name alone doesn’t establish compatibility. The original firmware doesn’t bond; use your own hardware in a trusted setting.
+The glasses must support the Dani-mobile BLE protocol with CTRL, MIC and SPK channels and MTU ≥168. A `Dani-` or `DAN-` name alone doesn’t establish compatibility. The original firmware doesn’t bond; use your own hardware in a trusted setting.
 
 ### Talk through the glasses
 
@@ -112,14 +124,50 @@ Use JDK 21, Android SDK 37, Build Tools 37.0.0 or 36.0.0, and Node 24+. Set `JAV
 
 Gradle downloads and verifies the Vosk wake model on the first build. To cache it before building offline, run `./gradlew :app:fetchWakeModel` while online. The archive stays in `.gradle/voice/`; the APK includes the model.
 
-For a clean checkout on Windows, open PowerShell at the repository root with JDK 21 and Android SDK 37 configured. Build the debug APK:
+### Build and install
 
-```powershell
-.\gradlew.bat :app:assembleDebug
-```
+You need an ARM64 phone with Android 13 or later, USB debugging turned on, and `adb` from the Android SDK Platform-Tools.
 
-On macOS or Linux, use `./gradlew` instead of `.\gradlew.bat`. Install `app/build/outputs/apk/debug/app-debug.apk` on an ARM64 Android 13+ phone. No API key is required at build time.
-Look for **Dash Dev** and **Dash Controls (Dev)** when testing alongside the release app.
+1. Install JDK 21 and the Android SDK (Platform 37, Build Tools 37.0.0 or 36.0.0, Platform-Tools). Accept the SDK licences, in Android Studio’s SDK Manager or with `sdkmanager --licenses`.
+2. Set `JAVA_HOME` to the JDK and `ANDROID_HOME` to the SDK.
+3. Clone the repository and open a terminal at its root. On Windows, use PowerShell.
+
+   ```sh
+   git clone https://github.com/Dan-Labs-Agi/Dandroid.git
+   cd Dandroid
+   ```
+
+4. Optional: create `.env` with the keys from [Choose a model](#choose-a-model). No API key is required at build time.
+5. Build the debug APK. The first build downloads Gradle, the dependencies and the wake model, and can take 15 minutes.
+
+   macOS or Linux:
+
+   ```sh
+   ./gradlew :app:assembleDebug
+   ```
+
+   Windows:
+
+   ```powershell
+   .\gradlew.bat :app:assembleDebug
+   ```
+
+6. Connect the phone over USB and install the APK. The command is the same on every system.
+
+   ```sh
+   adb install -r app/build/outputs/apk/debug/app-debug.apk
+   ```
+
+7. Open **Dash Dev** on the phone and tap **Next**.
+8. Choose **Custom model** and enter your endpoint, or sign in if you set `CLERK_PUBLISHABLE_KEY`.
+9. Tap **Enable app access** and turn on **Dash Controls (Dev)**. If Android says the setting is restricted, follow the steps in [How to use](#how-to-use).
+10. Tap **Start**.
+
+The debug app installs as **Dash Dev** with **Dash Controls (Dev)**, next to the release app. On macOS or Linux, `scripts/install-dev.sh` runs steps 5 and 6, turns on Dash Controls (Dev) through `adb` and opens the app.
+
+Some phones, vivo among them, force-stop background apps, and that turns Dash Controls off. Turn it on again if **Start** asks for it.
+
+### Test
 
 ```sh
 ./gradlew testDebugUnitTest lintRelease
@@ -137,7 +185,7 @@ The [device benchmark](docs/benchmark.md) runs locally without a ChatGPT account
 
 ## Release
 
-GitHub Actions builds every release. Get the latest APK from [Releases](https://github.com/rajarshidattapy/Dandroid/releases/latest).
+GitHub Actions builds every release. Get the latest APK, named `Dash-v0.2.<versionCode>.apk`, from [Releases](https://github.com/Dan-Labs-Agi/Dandroid/releases/latest).
 
 - **CI** (`.github/workflows/ci.yml`) runs on every push and pull request. It runs the runtime tests, builds the debug APK and runs the unit tests.
 - **Release** (`.github/workflows/release.yml`) runs on pushes to `master`. Every 3 pushes since the last `v*` tag (`RELEASE_EVERY`), it builds a signed release APK, tags it `v0.2.<versionCode>` and publishes it with release notes. To release right away, use **Actions → Release → Run workflow**.
