@@ -34,20 +34,16 @@ class RoutesTest {
     private val stored = listOf("tap #" + routes.mark(key, "Bluetooth"))
     private val finish = """{"action":"finish","success":true,"message":"Opened."}"""
 
-    /** Asks the reviewer about the request [run] just ran, answering it with the given reply. Returns what it was sent. */
-    private var review: (String?) -> List<JSONObject> = { emptyList() }
-
     /** One request: [replies] in order over [screens] in order. Returns what the model was sent. */
     private fun run(replies: List<String>, screens: List<CustomScreen> = listOf(first, second),
                     act: (CustomDecision.Move) -> ActResult = { ActResult(null) }): List<JSONObject> = runBlocking {
         val requests = mutableListOf<JSONObject>()
-        var answers = replies.iterator()
+        val answers = replies.iterator()
         val shown = screens.iterator()
         var last = screens.first()
         val task = CustomTask({ _, input -> requests += JSONObject(input); answers.next() },
             { if (shown.hasNext()) last = shown.next(); last }, { _, move -> act(move) })
         task.routes = routes
-        review = { reply -> answers = listOfNotNull(reply).iterator(); requests.clear(); runBlocking { task.review() }; requests.toList() }
         runCatching { task.run("Show Bluetooth settings") }.exceptionOrNull()?.let { if (it !is com.dash.control.LiveError) throw it }
         requests
     }
@@ -65,12 +61,12 @@ class RoutesTest {
     @Test fun aFinishedRouteComesBackAsAnUntrustedHintForTheSameRequestOnly() {
         assertFalse(run(listOf(tap, finish)).first().getJSONObject("untrusted_screen").has("route_that_worked_before"))
         val requests = run(listOf(tap, finish))
-        val again = requests.first()
+        val again = run(listOf(finish), listOf(first, first)) { ActResult("moved", Refusal.CHANGED) }.first()
         assertEquals(stored, routes.hint(key))
         assertFalse(file.readText().contains("Bluetooth"))
         // The label comes back from the screen in front, and only while exactly one control there carries it.
         assertEquals("tap \"Bluetooth\"", again.getJSONObject("untrusted_screen").getJSONArray("route_that_worked_before").getString(0))
-        assertEquals("tap", requests.last().getJSONObject("untrusted_screen").getJSONArray("route_that_worked_before").getString(0))
+        assertEquals("tap", requests.first().getJSONObject("untrusted_screen").getJSONArray("route_that_worked_before").getString(0))
         val twins = first.copy(elements = first.elements + bluetooth.copy(top = 400, bottom = 500))
         assertEquals("tap", run(listOf(finish), listOf(twins)).first().getJSONObject("untrusted_screen").getJSONArray("route_that_worked_before").getString(0))
         assertFalse(again.has("route_that_worked_before"))
@@ -138,14 +134,32 @@ class RoutesTest {
         file.delete()
     }
 
-    /** The fact part 2 is safe because of: a route is only words inside untrusted_screen. It runs nothing. */
-    @Test fun aHintNeverActsByItselfAndWithoutRoutesNothingIsReadOrWritten() {
-        routes.record(key, listOf("tap \"Bluetooth\"", "back", "home"))
+    @Test fun aLearnedRouteRunsWithoutTheModelOnlyWhereEachStepIsPlainlyThere() {
+        run(listOf(tap, finish))
+        // The second time the tap needs no request: the one request is the model saying the task is done.
+        val moves = mutableListOf<CustomDecision.Move>()
+        val second = run(listOf(finish)) { moves += it; ActResult(null) }
+        assertEquals(1, second.size)
+        assertEquals("Bluetooth", moves.single().target?.label)
+        // Not when the control is gone, when two share its name, or when it is a switch a tap would turn back off.
+        for (controls in listOf(listOf(first.elements[0]), listOf(bluetooth, bluetooth.copy(top = 400, bottom = 500)),
+                listOf(first.elements[0], bluetooth.copy(on = true)))) {
+            routes.clear(); run(listOf(tap, finish))
+            var acted = 0
+            assertEquals(1, run(listOf(finish), listOf(first.copy(elements = controls))) { acted++; ActResult(null) }.size)
+            assertEquals(0, acted)
+        }
+        // A step that is refused ends the replay, and the model takes over.
+        routes.clear()
+        routes.record(key, listOf(stored.single(), "back", "home"))
         var acted = 0
-        val requests = run(listOf(finish)) { acted++; ActResult(null) }
-        assertEquals(0, acted)
+        val requests = run(listOf(finish), listOf(first, first)) { acted++; ActResult("no", Refusal.GONE) }
+        assertEquals(1, acted)
         assertEquals(1, requests.size)
-        assertEquals(3, requests[0].getJSONObject("untrusted_screen").getJSONArray("route_that_worked_before").length())
+    }
+
+    @Test fun withoutRoutesNothingIsReadOrWritten() {
+        run(listOf(tap, finish))
         val before = file.readText()
         runBlocking {
             val replies = listOf(tap, finish).iterator()
@@ -156,169 +170,11 @@ class RoutesTest {
         assertEquals(before, file.readText())
     }
 
-    private val one = """{"action":"tap","ref":1}"""
-    private fun page(window: Long, label: String = "Next") =
-        CustomScreen(window, "fixture.settings", listOf("page $window"), listOf(Element(label, 0, 0, 9, 9)))
-    private val five = listOf(page(1, "Battery"), page(2, "Usage"), page(3, "Battery"), page(4, "Usage"), page(5, "Display"), page(6))
-    private fun hashed(label: String) = "tap #" + routes.mark(key, label)
-
-    @Test fun theReviewerShortensALongRouteByNumbersOnlyAndARunConfirmsOrDropsIt() {
-        run(List(5) { one } + finish, five)
-        val asked = review("""{"keep":[1,5]}""").single()
-        assertEquals("1. tap \"Battery\"", asked.getJSONArray("untrusted_actions").getString(0))
-        assertEquals(5, asked.getJSONArray("untrusted_actions").length())
-        // The proposal is the hint now, made only of steps that ran. The file still holds the route that ran.
-        assertEquals(listOf(hashed("Battery"), hashed("Display")), routes.hint(key))
-        assertTrue(file.readText().contains("\"steps\""))
-        // A run that finishes but comes out longer drops the proposal too, and the route that ran keeps its place.
-        run(List(6) { one } + finish, listOf(page(0, "Start")) + five)
-        assertEquals(5, routes.hint(key)!!.size)
-        assertFalse(file.readText().contains("\"try\"") || file.readText().contains("\"fails\":1"))
-        routes.propose(key, listOf(hashed("Battery"), hashed("Display")))
-        // A run that fails drops the untried proposal and falls back to the route that ran, with no strike.
-        // It had a hint, so it is not reviewed: the next failure is a strike on the route itself.
-        val lost = listOf(one, one, """{"action":"finish","success":false,"message":"No."}""")
-        run(lost, five)
-        assertEquals(5, routes.hint(key)!!.size)
-        assertTrue(file.readText().contains("\"fails\":0"))
-        assertEquals(0, review("""{"keep":[1]}""").size)
-        run(lost, five)
-        assertTrue(file.readText().contains("\"fails\":1"))
-        // A proposal that is no shorter than what a newer run already confirmed is not taken.
-        routes.propose(key, List(5) { "tap" })
-        assertFalse(file.readText().contains("\"try\""))
-        // A run that follows a proposal and finishes confirms it: the short route is now the route that ran.
-        routes.propose(key, listOf(hashed("Battery"), hashed("Display")))
-        run(listOf(one, one, finish), listOf(page(1, "Battery"), page(5, "Display"), page(6)))
-        assertEquals(listOf(hashed("Battery"), hashed("Display")), routes.hint(key))
-        assertFalse(file.readText().contains("\"try\""))
-        // A run that had a hint and finished is not reviewed again.
-        run(List(5) { one } + finish, five)
-        assertEquals(0, review("""{"keep":[1]}""").size)
-    }
-
-    /** The fact part 3 is safe because of: the reviewer's answer is step numbers, so it can only leave steps out. */
-    @Test fun theReviewerCannotAddReorderOrInventAStepAndIsNotAskedWhenItShouldNotBe() {
-        run(List(5) { one } + finish, five)
-        val before = file.readText()
-        for (reply in listOf("""{"keep":[1,2,3,4,5]}""", """{"keep":[5,1]}""", """{"keep":[1,1]}""", """{"keep":[0,2]}""", """{"keep":[2,6]}""",
-            """{"keep":[]}""", """{"keep":["1"]}""", """{"keep":[1],"steps":["tap \"Pay\""]}""".replace("[1]", "[1.5]"),
-            """{"route":["open_app \"Bank\"","tap \"Send\""]}""", "tap Send", "")) {
-            assertEquals(reply, 1, review(reply).size)
-            assertEquals(reply, before, file.readText())
-        }
-        // The reviewer's own call fails: nothing is stored. (The caller ignores the failure.)
-        assertThrows(NoSuchElementException::class.java) { review(null) }
-        assertEquals(before, file.readText())
-        routes.clear()
-        // Not asked: a short run, a run that saw money or a refusal, a stopped run, and a run with no memory at all.
-        run(List(4) { one } + finish, five)
-        assertEquals(4, routes.hint(key)!!.size)
-        assertEquals(0, review("""{"keep":[1]}""").size)
-        routes.clear()
-        run(List(5) { one } + finish, five.dropLast(1) + page(6).copy(texts = listOf("Total ₹500")))
-        assertEquals(0, review("""{"keep":[1]}""").size)
-        routes.clear()
-        var calls = 0
-        run(List(6) { one } + finish, listOf(five[0]) + five) { if (calls++ == 0) ActResult("no", Refusal.SAFETY) else ActResult(null) }
-        assertEquals(0, review("""{"keep":[1]}""").size)
-        calls = 0
-        assertThrows(CancellationException::class.java) {
-            run(List(5) { one }, five) { if (calls++ < 2) ActResult(null) else throw CancellationException("stop") }
-        }
-        assertEquals(0, review("""{"keep":[1]}""").size)
-        assertNull(routes.hint(key))
-        runBlocking {
-            val replies = (List(5) { one } + finish).iterator()
-            val screens = five.iterator()
-            var asked = 0
-            val task = CustomTask({ _, _ -> asked++; replies.next() }, { screens.next() }, { _, _ -> ActResult(null) })
-            task.run("Show Bluetooth settings")
-            task.review()
-            assertEquals(6, asked)
-        }
-    }
-
-    @Test fun aFailedRunIsReviewedAndItsProposalIsOnlyEverAHint() {
-        run(listOf(one, one, one, """{"action":"finish","success":false,"message":"Lost."}"""), five)
-        assertNull(routes.hint(key))
-        assertFalse(review("""{"keep":[1]}""").single().getBoolean("succeeded"))
-
-        assertEquals(listOf(hashed("Battery")), routes.hint(key))
-        // One failure with it and it is gone: nothing that ran stands behind it.
-        val lost = listOf(one, """{"action":"finish","success":false,"message":"Lost."}""")
-        run(lost, five)
-        assertNull(routes.hint(key))
-        // A failed run of one action, with no hint, has nothing to leave out, so nobody is asked.
-        run(lost, five)
-        assertEquals(0, review("""{"keep":[1]}""").size)
-    }
-
-    /**
-     * The whole loop with no model and no phone: a scripted planner on a scripted music app. With no hint it
-     * takes a detour through the library. With a hint it does the hinted step. This proves the plumbing (learn,
-     * review, hint, confirm) and that the hashed hint still says enough to follow; it does not prove that a
-     * real model follows a hint. That needs the phone.
-     */
-    @Test fun stepsFallFromTheFirstRunToTheThirdWithAScriptedPlannerAndReviewer() = runBlocking {
-        fun screen(window: Long, app: String, text: String, vararg controls: Element) = CustomScreen(window, app, listOf(text), controls.toList())
-        fun button(label: String, place: Place = Place.BUTTON) = Element(label, 0, 0, 9, 9, place)
-        val screens = mapOf(
-            "home" to screen(1, "launcher", "Home", button("Phone")),
-            "main" to screen(2, "music", "Good evening", button("Search"), button("Library").copy(top = 20, bottom = 29)),
-            "library" to screen(3, "music", "Your library", button("Playlists")),
-            "search" to screen(4, "music", "Search", button("Find songs", Place.FIELD)),
-            "typed" to screen(5, "music", "Searching", button("Find songs", Place.FIELD)),
-            "results" to screen(6, "music", "Results", button("Despacito Luis Fonsi")),
-            "playing" to screen(7, "music", "Now playing", button("Pause")))
-        val detour = listOf("""{"action":"open_app","name":"Music"}""", """{"action":"tap","label":"Library"}""", """{"action":"back"}""",
-            """{"action":"tap","label":"Search"}""", """{"action":"type","text":"despacito"}""", """{"action":"enter"}""", """{"action":"tap","ref":1}""")
-        val actions = mutableListOf<Int>()
-        val calls = mutableListOf<Int>()
-        repeat(3) {
-            var at = "home"
-            var acted = 0
-            var asked = 0
-            val task = CustomTask({ system, input ->
-                asked++
-                val seen = JSONObject(input)
-                if (system.contains("You review")) return@CustomTask """{"keep":[1,4,5,6,7]}"""
-                val done = seen.getJSONObject("untrusted_screen").getJSONArray("actions_done_so_far").length()
-                val hint = seen.getJSONObject("untrusted_screen").optJSONArray("route_that_worked_before")
-                val step = hint?.optString(done).orEmpty()
-                when {
-                    hint == null -> detour.getOrElse(done) { finish }
-                    done >= hint.length() -> finish
-                    step.startsWith("open_app \"") -> """{"action":"open_app","name":"${step.substringAfter('"').dropLast(1)}"}"""
-                    step.startsWith("tap \"") -> """{"action":"tap","label":"${step.substringAfter('"').dropLast(1)}"}"""
-                    step == "tap" -> """{"action":"tap","ref":1}"""
-                    step == "type" -> """{"action":"type","text":"despacito"}"""
-                    else -> """{"action":"$step"}"""
-                }
-            }, { screens.getValue(at) }, { _, move ->
-                acted++
-                at = when (val action = move.action) {
-                    is Action.OpenApp -> "main"
-                    is Action.Click -> mapOf("Library" to "library", "Search" to "search", "Despacito Luis Fonsi" to "playing").getValue(move.target!!.label)
-                    is Action.InputText -> "typed"
-                    Action.Enter -> "results"
-                    Action.Back -> "main"
-                    else -> error("unexpected $action")
-                }
-                ActResult(null)
-            })
-            task.routes = routes
-            assertTrue(task.run("Search for Despacito").success)
-            assertEquals("playing", at)
-            task.review()
-            actions += acted
-            calls += asked
-        }
-        // Run 1 wanders and is reviewed (8 planner calls and 1 review). Runs 2 and 3 take the short way and are not reviewed.
-        assertEquals(listOf(7, 5, 5), actions)
-        assertEquals(listOf(9, 6, 6), calls)
-        for (word in listOf("despacito", "Search", "Library", "Fonsi")) assertFalse(word, file.readText().contains(word, ignoreCase = true))
-        assertFalse(file.readText().contains("\"try\""))
+    @Test fun aNetworkThatIsDownAfterAReplayIsNoStrike() {
+        run(listOf(tap, finish))
+        repeat(3) { assertThrows(NoSuchElementException::class.java) { run(listOf()) } }
+        assertEquals(stored, routes.hint(key))
+        assertFalse(file.readText().contains("\"fails\":1"))
     }
 
     @Test fun twoStrikesRemoveARouteAndAShorterOneReplacesIt() {
