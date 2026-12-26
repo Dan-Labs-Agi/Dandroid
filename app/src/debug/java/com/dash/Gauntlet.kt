@@ -48,7 +48,7 @@ import java.io.File
 class GauntletReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext
-        if (intent.hasExtra("stop")) { DashForeground.active?.end(); DashForeground.hear = null; listening = null; return }
+        if (intent.hasExtra("stop")) { DashForeground.active?.end(); DashForeground.hear = null; DashForeground.onScreen = null; listening = null; return }
         if (intent.hasExtra("voice")) {
             if (CustomEndpointSettings.seedFromBuild(app)) LiveProvider.choose(app, LiveProvider.CUSTOM)
             if (DashForeground.active != null || DashWindows.instance == null) return
@@ -158,6 +158,7 @@ class GauntletReceiver : BroadcastReceiver() {
             return
         }
         intent.getStringExtra("result")?.takeIf { ID.matches(it) }?.let { id ->
+            DashForeground.onScreen = null
             val lines = runCatching { File(app.noBackupFilesDir, "steps.log").readLines() }.getOrDefault(emptyList())
             File(app.noBackupFilesDir, "gauntlet/$id.json").apply { parentFile!!.mkdirs() }
                 .writeText(GauntletResult.parse(lines, "gauntlet: submit $id").put("id", id).toString(2))
@@ -170,6 +171,7 @@ class GauntletReceiver : BroadcastReceiver() {
             // StepLog starts a new file past 200 KB. Mid-run that would take this run's marker and lines with it.
             File(app.noBackupFilesDir, "steps.log").let { if (it.length() > 100_000) it.delete() }
             StepLog(app).add("gauntlet: submit $id")
+            DashForeground.onScreen = GauntletScreens(File(app.noBackupFilesDir, "gauntlet/$id.screens").apply { parentFile!!.mkdirs(); delete() })::add
             partial(words)
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ done(words, null) }, intent.getIntExtra("final_ms", 600).toLong())
             return
@@ -275,6 +277,20 @@ internal object GauntletNodes {
 }
 
 /** Turns the step-log lines of one run into numbers a script can compare. */
+/**
+ * Each different screen Dash read during one gauntlet request, a line of JSON each with its time, so a scorer can
+ * judge every page Dash really saw. Debug builds only; the harness pulls the file and deletes it.
+ */
+class GauntletScreens(private val file: File, private val max: Long = 2_000_000, private val now: () -> Long = SystemClock::elapsedRealtime) {
+    private var last: Pair<String, List<String>>? = null
+    @Synchronized fun add(app: String, shown: List<String>) {
+        if (last == app to shown || file.length() >= max) return
+        last = app to shown
+        // A file that cannot be written must not end the request being scored.
+        runCatching { file.appendText(JSONObject().put("ms", now()).put("app", app).put("texts", JSONArray(shown)).toString() + "\n") }
+    }
+}
+
 object GauntletResult {
     private val LINE = Regex("""^\d\d-\d\d (\d\d):(\d\d):(\d\d)\.(\d\d\d) (.*)$""")
     private val MODEL = Regex("""custom task: model (\d+) ms(?: \((.+?), server (\d+) ms\))?(?:, planned (\d+))?""")

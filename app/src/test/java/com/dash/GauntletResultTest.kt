@@ -58,4 +58,21 @@ class GauntletResultTest {
         assertEquals("no_result", missing.getString("end"))
         assertTrue(missing.isNull("first_action_ms"))
     }
+
+    @Test fun eachDifferentScreenIsKeptOnceWithItsTimeUpToTheLimit() {
+        val file = java.io.File.createTempFile("screens", ".txt").apply { delete(); deleteOnExit() }
+        var clock = 0L
+        val screens = GauntletScreens(file, max = 150) { clock++ }
+        screens.add("fixture.one", listOf("Display", "Brightness"))
+        screens.add("fixture.one", listOf("Display", "Brightness")) // the same screen again
+        screens.add("fixture.two", listOf("Sound"))
+        screens.add("fixture.one", listOf("Display", "Brightness")) // seen again later: a new line
+        val lines = file.readLines().map { org.json.JSONObject(it) }
+        assertEquals(listOf("fixture.one", "fixture.two", "fixture.one"), lines.map { it.getString("app") })
+        assertEquals(listOf(0L, 1L, 2L), lines.map { it.getLong("ms") })
+        assertEquals("""["Display","Brightness"]""", lines[0].getJSONArray("texts").toString())
+        // Past the limit nothing more is written.
+        screens.add("fixture.three", listOf("x"))
+        assertEquals(3, file.readLines().size)
+    }
 }

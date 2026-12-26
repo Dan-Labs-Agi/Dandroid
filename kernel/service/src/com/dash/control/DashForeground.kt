@@ -63,6 +63,8 @@ class DashForeground : android.app.Service() {
         var onTaskAction: ((String) -> Unit)? = null
         /** A debug build's test harness can stand in for the recogniser here. Nothing in a release build sets it. */
         @Volatile internal var hear: ((partial: (String) -> Unit, done: (String?, SpeechFailure?) -> Unit) -> (() -> Unit)?)? = null
+        /** A debug build's test harness can keep each screen Dash reads here, for scoring. Nothing in a release build sets it. */
+        @Volatile internal var onScreen: ((app: String, shown: List<String>) -> Unit)? = null
         /** A debug build's test harness can answer in the model's place here. Nothing in a release build sets it. */
         @Volatile internal var script: ((input: String) -> String)? = null
         /** The settings file that says, app by app, whether a picture of its screen may go to the model. */
@@ -379,7 +381,8 @@ class DashForeground : android.app.Service() {
                     // itself and checks the window, the control and every safety rule before it taps.
                     val shown = acted?.first
                     fast = quick && shown != null
-                    (if (fast) shown!! else observeCustom(acted, idle, quick).also { idle = false }).also { sent = it }
+                    (if (fast) shown!! else observeCustom(acted, idle, quick).also { idle = false }
+                        .also { read -> onScreen?.invoke(read.app, read.texts + read.elements.map { it.label }) }).also { sent = it }
                 }) { snapshot, move ->
                     val began = SystemClock.elapsedRealtime()
                     val input = move.action as? Action.InputText
