@@ -434,7 +434,8 @@ class DashForeground : android.app.Service() {
                     // The owner's one switch. Off, the model is never told it could look.
                     if (getSharedPreferences(PICTURES, MODE_PRIVATE).getBoolean(LOOK, false)) {
                         shoot = ::shot
-                        show = { system, input, jpeg -> ask(system, input, com.dash.BuildConfig.STEP_EFFORT.ifEmpty { null }, jpeg = jpeg) }
+                        // Without reasoning: it points well, and a screen that moves does not wait for thought.
+                        show = { system, input, jpeg -> ask(system, input, "none", jpeg = jpeg) }
                     }
                     onRecord = { steps.add("custom task: $it") }
                     if (endpoint.strict) brief = { system, input, schema -> ask(system, input, "none", schema) }
