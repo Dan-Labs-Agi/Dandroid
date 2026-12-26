@@ -61,12 +61,12 @@ class RoutesTest {
     @Test fun aFinishedRouteComesBackAsAnUntrustedHintForTheSameRequestOnly() {
         assertFalse(run(listOf(tap, finish)).first().getJSONObject("untrusted_screen").has("route_that_worked_before"))
         val requests = run(listOf(tap, finish))
-        val again = run(listOf(finish), listOf(first, first)) { ActResult("moved", Refusal.CHANGED) }.first()
+        val again = requests.first()
         assertEquals(stored, routes.hint(key))
         assertFalse(file.readText().contains("Bluetooth"))
         // The label comes back from the screen in front, and only while exactly one control there carries it.
         assertEquals("tap \"Bluetooth\"", again.getJSONObject("untrusted_screen").getJSONArray("route_that_worked_before").getString(0))
-        assertEquals("tap", requests.first().getJSONObject("untrusted_screen").getJSONArray("route_that_worked_before").getString(0))
+        assertEquals("tap", requests.last().getJSONObject("untrusted_screen").getJSONArray("route_that_worked_before").getString(0))
         val twins = first.copy(elements = first.elements + bluetooth.copy(top = 400, bottom = 500))
         assertEquals("tap", run(listOf(finish), listOf(twins)).first().getJSONObject("untrusted_screen").getJSONArray("route_that_worked_before").getString(0))
         assertFalse(again.has("route_that_worked_before"))
@@ -134,28 +134,14 @@ class RoutesTest {
         file.delete()
     }
 
-    @Test fun aLearnedRouteRunsWithoutTheModelOnlyWhereEachStepIsPlainlyThere() {
-        run(listOf(tap, finish))
-        // The second time the tap needs no request: the one request is the model saying the task is done.
-        val moves = mutableListOf<CustomDecision.Move>()
-        val second = run(listOf(finish)) { moves += it; ActResult(null) }
-        assertEquals(1, second.size)
-        assertEquals("Bluetooth", moves.single().target?.label)
-        // Not when the control is gone, when two share its name, or when it is a switch a tap would turn back off.
-        for (controls in listOf(listOf(first.elements[0]), listOf(bluetooth, bluetooth.copy(top = 400, bottom = 500)),
-                listOf(first.elements[0], bluetooth.copy(on = true)))) {
-            routes.clear(); run(listOf(tap, finish))
-            var acted = 0
-            assertEquals(1, run(listOf(finish), listOf(first.copy(elements = controls))) { acted++; ActResult(null) }.size)
-            assertEquals(0, acted)
-        }
-        // A step that is refused ends the replay, and the model takes over.
-        routes.clear()
-        routes.record(key, listOf(stored.single(), "back", "home"))
+    /** A route is only words inside untrusted_screen. It runs nothing. */
+    @Test fun aHintNeverActsByItself() {
+        routes.record(key, listOf("tap \"Bluetooth\"", "back", "home"))
         var acted = 0
-        val requests = run(listOf(finish), listOf(first, first)) { acted++; ActResult("no", Refusal.GONE) }
-        assertEquals(1, acted)
+        val requests = run(listOf(finish)) { acted++; ActResult(null) }
+        assertEquals(0, acted)
         assertEquals(1, requests.size)
+        assertEquals(3, requests[0].getJSONObject("untrusted_screen").getJSONArray("route_that_worked_before").length())
     }
 
     @Test fun withoutRoutesNothingIsReadOrWritten() {
@@ -168,13 +154,6 @@ class RoutesTest {
                 { screens.next() }, { _, _ -> ActResult(null) }).run("Show Bluetooth settings")
         }
         assertEquals(before, file.readText())
-    }
-
-    @Test fun aNetworkThatIsDownAfterAReplayIsNoStrike() {
-        run(listOf(tap, finish))
-        repeat(3) { assertThrows(NoSuchElementException::class.java) { run(listOf()) } }
-        assertEquals(stored, routes.hint(key))
-        assertFalse(file.readText().contains("\"fails\":1"))
     }
 
     @Test fun twoStrikesRemoveARouteAndAShorterOneReplacesIt() {

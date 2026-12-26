@@ -243,6 +243,26 @@ class CustomTaskTest {
         assertThrows(LiveError::class.java) { runBlocking { task(ArrayDeque(List(6) { bad }), mutableListOf(), mutableListOf()).run("Write a mail") } }
     }
 
+    @Test fun theOwnerSayingNoEndsTheRequest() {
+        var asked = 0
+        var acted = 0
+        val task = CustomTask({ _, _ -> asked++; """{"action":"tap","ref":1}""" }, { first }, { _, _ -> acted++; ActResult("no", Refusal.OWNER_NO) })
+        assertThrows(LiveError::class.java) { runBlocking { task.run("Tidy up") } }
+        assertEquals(1, asked); assertEquals(1, acted)
+    }
+
+    @Test fun aKeyShownOnScreenNeverGoesToTheModel() {
+        assertFalse(CustomTask.allowed("api key: abcd1234efgh"))
+        assertFalse(CustomTask.allowed("Authorization: Bearer abcdefgh12345678"))
+        assertTrue(CustomTask.allowed("Keyboard settings"))
+    }
+
+    @Test fun aYesIsJudgedByTheWholeQuestionAboveIt() {
+        val asked = "Do you want to pay for this subscription right now?"
+        val dialog = CustomScreen(1, "app", listOf(asked), listOf(Element("Yes", 0, 0, 100, 100)))
+        assertTrue(CustomTask.consentContext("Yes", dialog).contains("pay"))
+    }
+
     @Test fun aPictureIsCheckedBeforeItIsTakenAndAgainBeforeItIsSent() = runBlocking {
         val jpeg = byteArrayOf(1, 2, 3)
         var taken = 0

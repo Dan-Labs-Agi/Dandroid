@@ -924,6 +924,8 @@ class DashForeground : android.app.Service() {
         // A tap placed on a picture has no control to name it, so what the model calls it is judged like a label.
         val named = note.takeIf { custom != null && it.isNotEmpty() }
         if (named != null && CustomTask.sends(named)) return@withContext refuse("Sending is only available to the owner", Refusal.SEND)
+        // Only the model's word says what is under such a tap, so none is made where money is being talked about.
+        if (named != null && shown.money()) return@withContext refuse("Dash does not tap a picture where money is mentioned", Refusal.SAFETY)
         // A model on this route gives no reason with its tap, so an "OK" is judged by what the screen says beside it.
         val about = if (custom != null)
             CustomTask.consentContext(before?.label ?: selected?.label, shown) else note
@@ -972,6 +974,9 @@ class DashForeground : android.app.Service() {
             // sequence the first touch since the reading is the one kept.
             if (touchedIn == null) { touchedIn = target?.app; touchedStirs = stirs }
         }
+        // The picture shows the app's own window, never a keyboard floating over it.
+        if (named != null && ax.panes(spots).any { it.keyboard && it.covers })
+            return@withContext refuse(CHANGED).also { actParts = "tap held back (keyboard over that spot)" }
         val checkedAt = SystemClock.elapsedRealtime()
         touch.tapMs = if (sequence) sequenceTapMs else TAP_MS
         val done = ActionExecutor(ax, touch, screen).execute(action)

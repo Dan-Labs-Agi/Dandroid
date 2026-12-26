@@ -186,20 +186,12 @@ internal class CustomConversation(
         private val EMAIL = Regex("$LOCAL_CHAR+(?:\\.$LOCAL_CHAR+)*@$DOMAIN_LABEL(?:\\.$DOMAIN_LABEL)+")
         private const val ADDRESS_CHARS = "\\p{L}\\p{N}!#\$%&'*+/=?^_`{|}~@-"
         private val IN_TEXT_EMAIL = Regex("(?<![.$ADDRESS_CHARS])${EMAIL.pattern}(?![$ADDRESS_CHARS]|\\.[\\p{L}\\p{N}_.-])")
-        private val CREDENTIAL = Regex(
-            """(?i:\b(?:bearer|basic)\s+[a-z0-9._~+/=-]{8,}|""" +
-                """\b(?:api[ _-]?(?:key|token)|(?:access|auth|refresh|session)[ _-]?token|client[ _-]?secret|secret[ _-]?key)""" +
-                """["']?\s*(?:is\b|[:=])\s*["']?[a-z0-9._~+/=-]{3,})|""" +
-                """\b(?:sk[-_]|rk_live_|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA|ASIA)[A-Za-z0-9_-]{12,}|""" +
-                """\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b|""" +
-                """-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----""",
-        )
 
         private fun authored(address: String, text: String): Boolean = IN_TEXT_EMAIL.findAll(text).any { it.value == address }
 
         private fun safe(endpoint: CustomEndpoint, text: String): Boolean =
             text.none { it.isISOControl() && it != '\n' && it != '\t' } && !endpoint.containsCredential(text) &&
-                CustomTask.allowed(text) && !CREDENTIAL.containsMatchIn(text)
+                CustomTask.allowed(text) && !CustomTask.CREDENTIAL.containsMatchIn(text)
 
         private fun invalidDraft(): Nothing = throw LiveError("The custom model did not return a safe, valid email draft.")
 

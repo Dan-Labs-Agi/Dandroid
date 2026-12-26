@@ -554,24 +554,17 @@ internal class CustomTask(
     private var wrote = false
     /** A safety, send or owner refusal happened: whatever the hint was, it did not lead somewhere good. */
     private var struck = false
-    /** A model reply was read for this request. Without one, a failure says nothing about the route. */
-    private var answered = false
 
     /** Runs [task], then tells [routes] how it went. A Stop is a failure too, so this is done on every way out. */
     suspend fun run(task: String, history: List<CustomConversation.Turn> = emptyList(),
                     apps: List<AppLauncher.App> = AppLauncher.known): CustomDecision.Finish {
         var success = false
-        var unreachable = false
         try {
             return attempt(task, history, apps).also { success = it.success }
-        } catch (e: Exception) {
-            // Replayed steps run before the model is asked: a network that is down is not the route's fault.
-            unreachable = !answered && e !is CancellationException
-            throw e
         } finally {
             // A run in which nothing ran says nothing about a route: the network or the lock screen stopped it.
             val key = key
-            if (key != null && route.isNotEmpty() && !unreachable) {
+            if (key != null && route.isNotEmpty()) {
                 if (!success || struck) routes?.record(key, null)
                 else if (clean && moved) routes?.record(key, route)
             }
@@ -655,10 +648,6 @@ internal class CustomTask(
         }
         key = routes?.key(screen.app, task)
         val hint = key?.let { routes?.hint(it) }
-        // The same words finished this way here before, so Dash takes those steps itself, asking nobody, for as long
-        // as each one is plainly there. Every step goes through act() like any other. The model is asked from the
-        // first one that is not, and it still says whether the request is done.
-        val replay = ArrayDeque(hint.orEmpty())
         while (true) {
             // A stored tap is only a hash. It gets its label back when exactly one control here carries it,
             // so the hint never shows a label that is not already on this screen.
@@ -672,14 +661,12 @@ internal class CustomTask(
             // One reply Dash cannot use, or one cut short, costs one more request, not the task. Nothing ran, so
             // nothing is lost. Any other failure of the endpoint, and a reply it blocked, ends the task as before.
             // A screen with nothing to read is looked at without being asked: the model could only guess at it.
-            val own = replay.removeFirstOrNull()?.takeIf { clean && !unusable }?.let { replayed(it, screen) }
-            if (own == null) replay.clear() else onRecord("replaying a learned step, no model request")
-            val shot = if (own == null && show != null && (looking || screen.texts.isEmpty() && screen.elements.isEmpty())) shoot?.invoke(screen) else null
+            val shot = if (show != null && (looking || screen.texts.isEmpty() && screen.elements.isEmpty())) shoot?.invoke(screen) else null
                         if (looking && shot == null) {
                 blind = true; looking = false
                 previous = "No picture of this screen can be had now. Use the controls and text, or go back."
             }
-            val plan = own?.let { CustomPlan(it, emptyList(), null) } ?: try {
+            val plan = try {
                 CustomDecision.parse(try {
                     val input = screen.input(task, previous, history, since, taps, done, record, passed.also { passed = emptySet() }, similar.also { similar = null }, known,
                         canLook = shoot != null && shot == null && !blind, picture = shot?.let { it.width to it.height })
@@ -734,7 +721,6 @@ internal class CustomTask(
             unusable = false
             shared = false
             rescued = false
-            if (own == null) answered = true
             // The model always answers a rested screen, so that is the screen its evidence is checked against.
             val note = plan.record?.let { record.update(it, screen, typed, read) }.orEmpty()
             settled()
@@ -811,6 +797,8 @@ internal class CustomTask(
                 // Another window was over the touch as it was made. Whatever it reached, nothing more is touched.
                 if (result.refusal == Refusal.TAKEN) throw LiveError("Dash stopped: another window came over the screen as it " +
                     "touched it, so the touch may have landed there. Check the phone." + record.summary())
+                // "Stop" on the question Dash put to the owner means stop, not "find another way".
+                if (result.refusal == Refusal.OWNER_NO) { struck = true; throw LiveError("You said no, so Dash stopped." + record.summary()) }
                 if (result.problem == null) move.target?.let { taps[it] = (taps[it] ?: 0) + 1 }
                 if (result.refusal == Refusal.NO_APP && app != null) { noApp += app; similar = similarApps(app, apps) }
                 if (result.problem == null && !there && scrolls == 0) { done += done(move); if (move.action != Action.Wait) route += kept(move) }
@@ -830,9 +818,8 @@ internal class CustomTask(
                 if (step?.burst != true && executed >= (if (record.active) GOAL_STEPS else MAX_STEPS))
                     stuck("Dash reached the custom task's step limit. Continue by hand.")
                 if (!there) screen = look(step?.burst == true)
+                if (screen.app != before.app) looking = false
                 if (result.problem == null && !there) moved = !before.matches(screen)
-                // A learned step that was refused or did nothing shows this is not the screen it was learned on.
-                if (own != null && (result.problem != null || before.matches(screen))) replay.clear()
                 // A long task may take many steps, but not many that change nothing. Inside a sequence nothing is
                 // read between taps, so those do not count either way.
                 if (step?.burst != true) idle = if (result.problem == null && move.name == null && before.matches(screen)) idle + 1 else 0
@@ -907,7 +894,8 @@ internal class CustomTask(
      * where a control with the planned name would be the wrong one.
      */
     private fun arrived(action: Action, before: CustomScreen, now: CustomScreen) = when (action) {
-        is Action.OpenApp -> now.app != before.app
+        is Action.OpenApp -> now.app != before.app &&
+            AppLauncher.match(action.name, AppLauncher.known).let { named -> named.isEmpty() || named.any { it.pkg == now.app } }
         is Action.Click, Action.Enter, Action.Back, Action.Home -> !before.matches(now)
         else -> true
     }
@@ -974,21 +962,6 @@ internal class CustomTask(
         }
     }
 
-    /**
-     * A learned step as an action on [screen], or null when it is not plainly there: a tap needs exactly one control
-     * with that name, and never a switch or a box, which a second tap would turn back off.
-     */
-    private fun replayed(step: String, screen: CustomScreen): CustomDecision.Move? = when {
-        step.startsWith("tap #") -> screen.elements.filter { "tap #" + routes?.mark(key.orEmpty(), it.label) == step }.singleOrNull()
-            ?.takeIf { it.on == null && it.place != Place.FIELD }?.let { CustomDecision.Move(Action.Click(it.x, it.y), it) }
-        step.startsWith("open_app \"") -> CustomDecision.Move(Action.OpenApp(step.substringAfter('"').dropLast(1)))
-        step == "back" -> CustomDecision.Move(Action.Back)
-        step == "home" -> CustomDecision.Move(Action.Home)
-        step == "scroll down" -> CustomDecision.Move(Action.Scroll(Action.Direction.DOWN))
-        step == "scroll up" -> CustomDecision.Move(Action.Scroll(Action.Direction.UP))
-        else -> null
-    }
-
     companion object {
         /** No digits and no single letter: what is pressed one key at a time must not be readable from a route. No quote: it ends a label. */
         private val NAME = Regex("[\\p{L}\\p{M}-]+(?: (?:& )?[\\p{L}\\p{M}-]+){0,2}")
@@ -1044,7 +1017,17 @@ internal class CustomTask(
         private const val LIST_END = "the list no longer moves"
         private const val NOT_ONE = "the text is on this screen, but not as the name of exactly one control"
         private const val FOUND = "exactly one control has that name"
-        fun allowed(text: String): Boolean = CloudGate.allowText(text) && !text.contains("{{vault", ignoreCase = true)
+        val CREDENTIAL = Regex(
+            """(?i:\b(?:bearer|basic)\s+[a-z0-9._~+/=-]{8,}|""" +
+                """\b(?:api[ _-]?(?:key|token)|(?:access|auth|refresh|session)[ _-]?token|client[ _-]?secret|secret[ _-]?key)""" +
+                """["']?\s*(?:is\b|[:=])\s*["']?[a-z0-9._~+/=-]{3,})|""" +
+                """\b(?:sk[-_]|rk_live_|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA|ASIA)[A-Za-z0-9_-]{12,}|""" +
+                """\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b|""" +
+                """-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----""",
+        )
+
+        fun allowed(text: String): Boolean = CloudGate.allowText(text) && !text.contains("{{vault", ignoreCase = true) &&
+            !CREDENTIAL.containsMatchIn(text)
 
         private val SEND_VERBS = setOf("send", "submit", "publish", "post", "enviar", "envoyer", "senden", "भेजें")
         fun sends(label: String): Boolean = Words.firstMatch(label, SEND_VERBS) != null
@@ -1100,7 +1083,7 @@ internal class CustomTask(
             val words = Words.tokens(label ?: return "")
             if (words.isEmpty() || words.size > 2 || words.none { it in CONSENT }) return ""
             val buttons = screen.elements.map { it.label }.toSet()
-            return screen.texts.filter { it !in buttons && Words.tokens(it).size <= 8 }.joinToString(". ")
+            return screen.texts.filter { it !in buttons && Words.tokens(it).size <= 30 }.joinToString(". ")
         }
 
         /**
