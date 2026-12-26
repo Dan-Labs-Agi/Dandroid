@@ -127,7 +127,8 @@ class DashForeground : android.app.Service() {
     /** Set only for a custom model, along with [customScope], which holds all of its work. */
     private var custom: CustomSession? = null
     private var customScope: CoroutineScope? = null
-    private var customShown: CustomSession.State? = null
+    /** The notification title last posted for the session. */
+    private var customShown: Int? = null
     /** The request that is running and its words, so that "Hey Dani" can stop it. */
     private var running: Job? = null
     private var working: String? = null
@@ -138,7 +139,7 @@ class DashForeground : android.app.Service() {
     /** Whether the microphone is open or about to be, so nothing should be read out loud. */
     internal val listening get() = custom?.state == CustomSession.State.LISTENING
     private val steps by lazy { StepLog(this) }
-    private val transcript by lazy { Transcript(this) }
+    private val transcript by lazy { Transcript(this) { customEndpoint?.containsCredential(it) == true } }
     /** The language tag the recognizer detected for what it is hearing, when it says. */
     private var heardLanguage: String? = null
     private var target: DashWindows.Target? = null
@@ -272,7 +273,10 @@ class DashForeground : android.app.Service() {
             val audio = getSystemService(AudioManager::class.java)!!
             while (true) {
                 delay(CUSTOM_TICK_MS)
+                val standby = session.standby
                 follow(session.tick(SystemClock.elapsedRealtime(), audio.isMusicActive))
+                // Standby begins without a step, and the owner must see that only "Hey Dani" is heard now.
+                if (session.standby != standby) showCustom()
             }
         }
     }
@@ -387,17 +391,22 @@ class DashForeground : android.app.Service() {
             paused -> getString(R.string.custom_session_paused)
             state == CustomSession.State.WORKING -> getString(R.string.working)
             state != CustomSession.State.LISTENING -> return
+            session.standby -> getString(R.string.custom_session_standby)
             words.isEmpty() -> getString(R.string.custom_task_listening)
             else -> getString(R.string.custom_task_heard, words)
         }
         controls?.status(label, if (paused) ::tapCustom else null)
         MainActivity.update(label)
-        if (state == customShown) return
-        customShown = state
+        val title = when {
+            paused -> R.string.custom_session_paused_title
+            state == CustomSession.State.WORKING -> R.string.working
+            session.standby -> R.string.custom_session_standby
+            else -> R.string.custom_task_listening
+        }
+        if (title == customShown) return
+        customShown = title
         getSystemService(NotificationManager::class.java)!!.notify(1, note(
-            getString(if (paused) R.string.custom_session_paused_title else if (state == CustomSession.State.WORKING)
-                R.string.working else R.string.custom_task_listening),
-            getString(R.string.custom_session_stop), talk = paused))
+            getString(title), getString(R.string.custom_session_stop), talk = paused))
     }
 
     /** Dash never acts on itself, so only its own screen has to be left before a request can run. */
@@ -421,7 +430,8 @@ class DashForeground : android.app.Service() {
         // A request that failed is one the owner may well come back to.
         fun failed(why: String) = why.also {
             transcript.add("error", "text" to it)
-            remember?.invoke(task, "Not completed. $it")
+            // A request refused because the screen is private leaves nothing in memory.
+            if (it != getString(R.string.custom_task_private)) remember?.invoke(task, "Not completed. $it")
         }
         val message = try {
             if (endpoint.containsCredential(task))
@@ -430,15 +440,25 @@ class DashForeground : android.app.Service() {
             val conversation = CustomConversation.active
             conversation.keptIn(this)
             remember = conversation.taskMemory(endpoint)
-            val history = conversation.recall(endpoint, task)
+            var history = conversation.recall(endpoint, task)
             val apps = AppLauncher.known
             val local = CustomTask.local(task) != null || CustomTask.opens(task, apps) != null
             // Decided before anything on the phone moves. Too slow counts as "do it".
-            val memory = conversation.memory()
-            val decision = if (local || memory == null || !CustomTask.allowed(task)) null else withTimeoutOrNull(DECIDE_MS) {
+            val memory = conversation.memory(endpoint)
+            // Nothing is decided or remembered over a private screen: the normal path refuses there. A debug
+            // [script] holds the replies for the steps, so none of them goes to this call.
+            val decision = if (local || script != null || memory == null || !CustomTask.allowed(task) ||
+                customSensitivity(read().info) != CloudGate.Sensitivity.NOT_SENSITIVE) null else withTimeoutOrNull(DECIDE_MS) {
                 Orchestrator.decide(task, history, memory, session.loop) { system, input ->
-                    (script?.invoke(input) ?: endpoint.complete(system, input, effort = "none")).also(transcript::reply)
+                    endpoint.complete(system, input, effort = "none").also(transcript::reply)
                 }
+            }
+            if (decision != null && decision.forgotten.isNotEmpty()) {
+                conversation.forget(decision.forgotten)
+                history = conversation.recall(endpoint, task)
+                // The request to forget may say the value itself, so it is not remembered, even if cut short.
+                remember = null
+                working = null
             }
             decision?.let {
                 steps.add("custom task: orchestrator ${it.kind}")
@@ -450,7 +470,7 @@ class DashForeground : android.app.Service() {
                 ""
             } else if (decision?.kind == Orchestrator.Kind.ANSWER) {
                 succeeded = true
-                remember(task, decision.say)
+                remember?.invoke(task, decision.say)
                 decision.say
             } else {
                 val wentHome = session.loop && dashInFront()
@@ -536,7 +556,7 @@ class DashForeground : android.app.Service() {
                 }
                 succeeded = result.success
                 // Kept whether it worked or not: the owner may well mean it again, or want it done differently.
-                remember(task, if (succeeded) result.message else "Not completed. " + result.message)
+                remember?.invoke(task, if (succeeded) result.message else "Not completed. " + result.message)
                 // A local rule is Dash's own doing, and is reported apart from what the model decided. An "open X"
                 // whose app did not come to the front went to the model after all.
                 val byRule = local && !requested

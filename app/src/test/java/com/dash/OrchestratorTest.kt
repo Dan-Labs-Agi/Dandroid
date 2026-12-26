@@ -93,6 +93,36 @@ class OrchestratorTest {
         assertEquals(emptySet<String>(), keys())
     }
 
+    @Test fun aFactIsLoadedOnlyForTheEndpointItWasLearnedWith() {
+        val conversation = CustomConversation().apply { store = File(folder, "memory.jsonl") }
+        val one = CustomEndpoint(CustomApi.OPENAI, "https://one.example/v1", "test-model", "")
+        val other = CustomEndpoint(CustomApi.OPENAI, "https://other.example/v1", "test-model", "")
+        conversation.memory(one)!!.remember("city", "Mysuru")
+        val id = conversation.memory(one)!!.facts().single().id
+        val there = conversation.memory(other)!!
+        assertTrue(there.facts().isEmpty())
+        assertTrue(there.use(listOf(id)).isEmpty())
+        assertTrue(there.forget(listOf(id)).isEmpty())
+        // The same key learned elsewhere does not overwrite it.
+        there.remember("city", "Hubli")
+        assertEquals("Mysuru", conversation.memory(one)!!.facts().single().value)
+    }
+
+    @Test fun forgettingAFactAlsoRemovesTheTurnsThatSayIt() {
+        val conversation = CustomConversation().apply { store = File(folder, "memory.jsonl") }
+        val endpoint = CustomEndpoint(CustomApi.OPENAI, "https://gateway.example/v1", "test-model", "")
+        val remember = conversation.taskMemory(endpoint)
+        remember("I live in Mysuru", "Noted.")
+        remember("Where am I?", "In MYSURU.")
+        remember("Open Clock", "Done.")
+        memory.remember("city", "Mysuru")
+        val decision = decide("""{"kind":"answer","say":"Forgotten.","forget":[${memory.facts().single().id}]}""", "Forget my city")
+        assertEquals(listOf("Mysuru"), decision.forgotten)
+        conversation.forget(decision.forgotten)
+        assertEquals(listOf("Open Clock"), conversation.transcript(endpoint).map { it.user })
+        assertEquals(listOf("Open Clock"), conversation.recall(endpoint, "Mysuru").map { it.user })
+    }
+
     @Test fun theLeastRecentlyUsedFactGoesWhenTheMemoryIsFull() {
         repeat(100) { memory.remember("k$it", "value") }
         memory.use(listOf(memory.facts().single { it.key == "k0" }.id))
@@ -113,7 +143,7 @@ class OrchestratorTest {
         repeat(6) { remember("Open Clock $it", "Done.") }
         // Older than the last six, so it comes back only because a whole word matches.
         assertEquals("संगीत चलाओ", conversation.recall(endpoint, "संगीत बंद करो").first().user)
-        conversation.memory()!!.remember("city", "Mysuru")
+        conversation.memory(endpoint)!!.remember("city", "Mysuru")
         assertTrue(file.exists())
         assertTrue(conversation.clear())
         assertFalse(file.exists())

@@ -28,10 +28,18 @@ class DashWindows : AccessibilityService() {
     private val installed = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = PayApps.refresh(context)
     }
-    override fun onServiceConnected() {
-        instance = this
+    // Registered for the life of the service, not of a connection, so each unregister has its register.
+    override fun onCreate() {
+        super.onCreate()
         registerReceiver(installed, IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply { addDataScheme("package") },
             RECEIVER_NOT_EXPORTED)
+    }
+    override fun onDestroy() {
+        unregisterReceiver(installed)
+        super.onDestroy()
+    }
+    override fun onServiceConnected() {
+        instance = this
         // Android remembers the request across a killed app, and no session survives one.
         watchContent(false)
         try {
@@ -48,7 +56,6 @@ class DashWindows : AccessibilityService() {
         }
     }
     override fun onUnbind(intent: Intent): Boolean {
-        unregisterReceiver(installed)
         dismissEndAlert()
         binding = null
         instance = null

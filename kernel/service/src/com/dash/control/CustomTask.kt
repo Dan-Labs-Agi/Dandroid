@@ -314,7 +314,7 @@ internal sealed interface CustomDecision {
             val json = step as? JsonObject ?: invalid("step is not an object")
             return when (json.string("action")) {
                 // A first step may name its control too, when exactly one control on the screen has that name.
-                // Beside a ref the name adds nothing, so the ref decides.
+                // Beside a ref the name must be that control's: two that differ leave no telling which was meant.
                 "tap" -> if ("label" in json && "ref" !in json) {
                     json.fields("label")
                     val label = json.string("label")
@@ -327,7 +327,11 @@ internal sealed interface CustomDecision {
                 } else {
                     JsonObject(json - "label").fields("ref")
                     val ref = (json["ref"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull ?: invalid("ref is not a number")
-                    tap(screen?.elements?.getOrNull(ref - 1) ?: invalid("ref is not on this screen"))
+                    val control = screen?.elements?.getOrNull(ref - 1) ?: invalid("ref is not on this screen")
+                    fun bare(name: String) = name.filterNot(Char::isWhitespace)
+                    if ("label" in json && !bare(json.string("label")).equals(bare(control.label), true))
+                        invalid("label is not the name of the control with that ref")
+                    tap(control)
                 }
                 "type" -> {
                     json.fields("text")

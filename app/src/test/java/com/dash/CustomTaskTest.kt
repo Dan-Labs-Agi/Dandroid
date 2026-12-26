@@ -102,6 +102,13 @@ class CustomTaskTest {
             assertThrows(LiveError::class.java) { CustomDecision.parse("""{"action":"tap","label":"Hotspot"}""", first) }.reason)
     }
 
+    @Test fun aLabelBesideARefMustBeThatControlsName() {
+        val plan = CustomDecision.parse("""{"action":"tap","ref":2,"label":" blue tooth "}""", first)
+        assertEquals(wanted, (plan.first as CustomDecision.Move).target)
+        assertEquals("label is not the name of the control with that ref",
+            assertThrows(LiveError::class.java) { CustomDecision.parse("""{"action":"tap","ref":1,"label":"Bluetooth"}""", first) }.reason)
+    }
+
     @Test fun aKeyNamedOnlyByASymbolIsFoundWhenExactlyOneHasIt() {
         val plus = Element("+", 0, 300, 100, 400)
         val keys = first.copy(elements = listOf(wanted, plus, Element("−", 100, 300, 200, 400)))
@@ -1392,7 +1399,7 @@ class CustomTaskTest {
         assertTrue(run.requests[1].getString("previous_result").contains("showed no new name"))
     }
 
-    @Test fun aSharedNameIsAnsweredWithItsRefsAndARefBesideALabelDecides() {
+    @Test fun aSharedNameIsAnsweredWithItsRefsAndARefBesideItsLabelPicksOne() {
         val twins = first.copy(elements = listOf(wrong, wanted, wanted.copy(top = 900, bottom = 1000)))
         val run = play(listOf("""{"action":"tap","label":"Bluetooth"}""", """{"action":"tap","ref":3,"label":"Bluetooth"}"""), listOf(twins))
         assertTrue(run.requests[1].getString("previous_result").contains("Controls with that name have ref 2, 3"))

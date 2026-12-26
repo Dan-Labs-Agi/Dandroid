@@ -2,6 +2,7 @@ package com.dash.control
 
 import android.Manifest
 import android.app.AppOpsManager
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -18,6 +19,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
@@ -98,9 +100,41 @@ class PayWatch : Service() {
         }
     }
 
+    /** What the usage events, oldest first, say is on the screen while [app]'s payment is waited out. */
+    internal class Screens(private val app: String, private val payment: Set<String>) {
+        /** Payment activities not yet stopped; true while resumed. In split screen one stays beside the other app. */
+        private val open = HashMap<String, Boolean>()
+        /** Without any word of [app]'s own screens there is no telling that it was left. */
+        private var seen = false
+        private var front = app
+        private var since = 0L
+
+        fun see(type: Int, pkg: String, activity: String?, time: Long) {
+            if (type == UsageEvents.Event.ACTIVITY_RESUMED) {
+                front = pkg
+                since = time
+            }
+            if (pkg !in payment) return
+            val key = "$pkg/$activity"
+            when (type) {
+                UsageEvents.Event.ACTIVITY_RESUMED -> open[key] = true
+                UsageEvents.Event.ACTIVITY_PAUSED -> open[key] = false
+                // Stopped while resumed is an earlier copy of the same screen: the newer one stays.
+                UsageEvents.Event.ACTIVITY_STOPPED -> if (open[key] != true) open.remove(key)
+                else -> return
+            }
+            if (pkg == app) seen = true
+        }
+
+        /** [inUse]: the screen is on and unlocked. */
+        fun over(now: Long, inUse: Boolean, home: String?) = seen && open.isEmpty() && left(front, payment) &&
+            now - since >= SETTLE_MS && (inUse || front == home)
+    }
+
     private val handler = Handler(Looper.getMainLooper())
-    private var front = ""
-    private var since = 0L
+    private var app = ""
+    private var home: String? = null
+    private var from = 0L
     private var deadline = 0L
     private val poll = object : Runnable {
         override fun run() {
@@ -109,15 +143,15 @@ class PayWatch : Service() {
                 return stopSelf()
             }
             val now = System.currentTimeMillis()
-            // From the last change seen, so an event recorded late is still read.
-            val events = getSystemService(UsageStatsManager::class.java)!!.queryEvents(since, now)
+            // Read whole each time, so an event recorded late is still read in its place.
+            val events = getSystemService(UsageStatsManager::class.java)!!.queryEvents(from, now)
+            val screens = Screens(app, SafetyLists.paymentPackages)
             val event = UsageEvents.Event()
-            while (events?.getNextEvent(event) == true) {
-                if (event.eventType != UsageEvents.Event.ACTIVITY_RESUMED) continue
-                front = event.packageName
-                since = event.timeStamp
-            }
-            if (left(front, SafetyLists.paymentPackages) && now - since >= SETTLE_MS) return comeBack()
+            while (events?.getNextEvent(event) == true)
+                screens.see(event.eventType, event.packageName, event.className, event.timeStamp)
+            val inUse = getSystemService(PowerManager::class.java)!!.isInteractive &&
+                !getSystemService(KeyguardManager::class.java)!!.isKeyguardLocked
+            if (screens.over(now, inUse, home)) return comeBack()
             handler.postDelayed(this, POLL_MS)
         }
     }
@@ -134,8 +168,11 @@ class PayWatch : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        front = app
-        since = System.currentTimeMillis() - SETTLE_MS
+        this.app = app
+        home = packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+            PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))?.activityInfo?.packageName
+        // Far enough back to see the payment screen that was opened before Dash stepped aside.
+        from = System.currentTimeMillis() - GIVE_UP_MS
         deadline = SystemClock.elapsedRealtime() + GIVE_UP_MS
         handler.removeCallbacks(poll)
         handler.postDelayed(poll, POLL_MS)

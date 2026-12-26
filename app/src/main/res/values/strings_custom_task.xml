@@ -20,8 +20,9 @@
     <string name="custom_session_paused">Paused while music plays. Tap to talk.</string>
     <string name="custom_session_paused_title">Paused while music plays</string>
     <string name="custom_session_talk">Talk now</string>
+    <string name="custom_session_standby">Waiting for “Hey Dani”</string>
     <string name="custom_session_stop">Tap to stop Dash</string>
-    <string name="custom_session_silence">Dash stopped after 2 minutes without a request.</string>
+    <string name="custom_session_silence">Dash stopped after half an hour of waiting for “Hey Dani”.</string>
     <string name="custom_session_recognizer">Dash stopped because speech recognition kept failing.</string>
     <string name="custom_session_no_controls">Dash stopped because Dash Controls turned off.</string>
 </resources>

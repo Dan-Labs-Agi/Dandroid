@@ -59,10 +59,17 @@ Use the provider's documented versioned base path for custom proxies. **Test mod
 
 Tap **Start** once and say what to do. Dash shows your words, runs the request when you finish speaking, shows the result, then listens for the next one. Follow-ups such as “play the next one” use the app that is open and up to six recent turns. A failed or refused request does not end the session.
 
-- **To stop:** tap **Stop** in Dash, the notification or the Quick Settings tile, or swipe Dash away. The session also ends when the phone locks, a payment app opens, Dash Controls turns off, or you say nothing for 2 minutes while Dash is listening.
+- **To stop:** tap **Stop** in Dash, the notification or the Quick Settings tile, or swipe Dash away. The session also ends when the phone locks, a payment app opens or Dash Controls turns off. After 2 minutes of silence it waits for “Hey Dani” only, for 30 more minutes, then ends.
+- **Languages:** Dash listens in English (India) when the phone is set to English and that model is installed, otherwise in the phone’s language, and asks Android to download the English (India), Hindi and Kannada models if the phone supports them. On Android 14 and later it detects and switches between the installed languages, such as English, Hindi and Kannada.
 - **To cut in** while a custom model is working, say “Hey Dani” and the correction in one sentence, or “Hey Dani, stop”. While it works, the on-device recognizer keeps listening and drops anything without that greeting.
-- **Payment apps:** when a listed payment or banking app comes to the front, Dash ends the session and switches **Dash Controls** off. Android doesn’t let an app switch it back on, so turn it on again from the notification Dash leaves.
-- **Memory:** a custom model keeps your phone requests on the phone, and sends recent and related ones to your endpoint with a new request. **Clear conversation** or **Clear what Dash learned** deletes them.
+- **Payment apps:** when a listed or UPI payment or banking app comes to the front, Dash ends the session and switches **Dash Controls** off, and leaves a notification to turn it on again. To have it come back by itself once you leave the payment app, grant this once from a computer (`<applicationId>` is `com.dandroid`, or `com.dandroid.debug` for Dash Dev), and allow Dash under **Usage access** in Android’s settings:
+
+  ```sh
+  adb shell pm grant <applicationId> android.permission.WRITE_SECURE_SETTINGS
+  ```
+
+  Without both, or if Dash can’t tell that you have left, you turn it on from the notification.
+- **Memory:** a custom model keeps your phone requests on the phone, and sends recent and related ones to your endpoint with a new request. It also remembers lasting preferences and facts you state about yourself, keeps them on the phone, and sends them to your endpoint with later requests; passwords, codes and long numbers are not kept. Ask it to forget one, or use **Clear conversation** or **Clear what Dash learned** to delete everything.
 - **Pictures (off by default):** the menu option **Let Dash send pictures of your screen to the model when it needs to see** lets it read screens that have no text. Dash asks you before every tap it places on a picture.
 - **While music or video plays:** Dash does not listen, so it can’t act on lyrics. Tap the **Paused while music plays** pill, or **Talk now** in the notification, to say one request. It listens by itself again when playback stops.
 - **While a request runs:** the microphone is closed. Approval prompts only accept a tap.

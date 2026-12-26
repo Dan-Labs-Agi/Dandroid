@@ -47,6 +47,11 @@ internal class CustomConversation(
 
         fun snapshot(): List<Turn> = if (turns.isEmpty()) emptyList() else Collections.unmodifiableList(turns.toList())
 
+        fun remove(gone: (Turn) -> Boolean) {
+            turns.removeAll(gone)
+            chars = turns.sumOf { it.user.length + it.reply.length }
+        }
+
         fun add(turn: Turn) {
             turns.addLast(turn)
             chars += turn.user.length + turn.reply.length
@@ -70,7 +75,25 @@ internal class CustomConversation(
     }
 
     /** What the owner asked Dash to remember. Null without a place to keep it. */
-    fun memory(): Memory? = store?.let { Memory(it.resolveSibling(FACTS)) }
+    fun memory(endpoint: CustomEndpoint): Memory? =
+        store?.let { Memory(it.resolveSibling(FACTS), Route(endpoint).toString().hashCode()) }
+
+    /** Removes every turn, in this session and kept on the phone, that says one of [values]. */
+    fun forget(values: Collection<String>): Unit = synchronized(lock) {
+        if (values.isEmpty()) return@synchronized
+        fun says(text: String) = values.any { text.contains(it, true) }
+        session?.remove { says(it.user) || says(it.reply) }
+        val kept = store?.takeIf { it.exists() } ?: return@synchronized
+        runCatching {
+            // A line that cannot be read is dropped too: it may hold the value.
+            kept.writeText(kept.readLines().filter { line ->
+                runCatching {
+                    val turn = Json.parseToJsonElement(line) as JsonObject
+                    listOf("u", "r").none { says(turn.getValue(it).jsonPrimitive.content) }
+                }.getOrDefault(false)
+            }.joinToString("") { "$it\n" })
+        }
+    }
 
     fun keptIn(context: android.content.Context) { store = File(context.noBackupFilesDir, "memory.jsonl") }
 

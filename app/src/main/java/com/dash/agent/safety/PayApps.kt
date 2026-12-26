@@ -16,7 +16,9 @@ object PayApps {
     fun refresh(context: Context) {
         val packages = context.packageManager
         val answering = packages.queryIntentActivities(Intent(Intent.ACTION_VIEW, Uri.parse("upi://pay")),
-            PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong())).map { it.activityInfo.packageName }
+            PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+            // Only a screen another app can open answers a payment link.
+            .filter { it.activityInfo.exported }.map { it.activityInfo.packageName }
         val home = packages.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
             PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))?.activityInfo?.packageName
         SafetyLists.paymentPackages = SafetyLists.knownPaymentPackages + detected(answering, context.packageName, home)

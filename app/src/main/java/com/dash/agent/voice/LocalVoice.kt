@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.speech.ModelDownloadListener
 import android.speech.RecognitionListener
 import android.speech.RecognitionSupport
 import android.speech.RecognitionSupportCallback
@@ -41,7 +42,9 @@ internal object LocalVoice {
     private val kannada = Locale.forLanguageTag("kn-IN")
     /** How long a recognizer that was asked to fetch models is kept before it is destroyed. */
     private const val FETCH_MS = 5_000L
-    /** The on-device languages [sessionLocale] last found installed. */
+    /** The same from Android 14, which says when a download is over: kept until then, but not for ever. */
+    private const val DOWNLOAD_MS = 10 * 60_000L
+    /** The on-device languages installed, as of this session's start or a download that has finished since. */
     @Volatile private var installed: List<String> = emptyList()
 
     fun onDeviceAvailable(context: Context) = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
@@ -85,6 +88,8 @@ internal object LocalVoice {
      * installed, else the phone's own language, also when it does not answer. Call on the main thread.
      */
     suspend fun sessionLocale(context: Context): Locale = try {
+        // Models come and go, so nothing found for an earlier session is taken on trust.
+        installed = emptyList()
         if (onDeviceAvailable(context)) {
             val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
             var fetching = false
@@ -93,28 +98,21 @@ internal object LocalVoice {
                     .putExtra(RecognizerIntent.EXTRA_LANGUAGE, listenLocale.toLanguageTag())
                 val support = withTimeoutOrNull(1_000) {
                     suspendCancellableCoroutine<RecognitionSupport?> { answer ->
-                        recognizer.checkRecognitionSupport(intent, context.mainExecutor,
-                            object : RecognitionSupportCallback {
-                                override fun onSupportResult(support: RecognitionSupport) {
-                                    if (answer.isActive) answer.resume(support)
-                                }
-                                override fun onError(error: Int) { if (answer.isActive) answer.resume(null) }
-                            })
+                        checkSupport(context, recognizer, intent) { if (answer.isActive) answer.resume(it) }
                     }
                 }
                 if (support != null) {
                     installed = support.installedOnDeviceLanguages
                     // Without its model a language is heard badly or not at all: ask Android to fetch it.
                     // It is Android's own download and nothing said is sent anywhere.
-                    for (tag in toFetch(installed, support.supportedOnDeviceLanguages)) {
-                        recognizer.triggerModelDownload(Intent(intent).putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag))
+                    val wanted = toFetch(installed, support.supportedOnDeviceLanguages)
+                    if (wanted.isNotEmpty()) {
+                        fetch(context, recognizer, intent, wanted)
                         fetching = true
                     }
                 }
             } finally {
-                // The download request is only posted to the main thread; destroying at once would drop it.
-                if (fetching) Handler(Looper.getMainLooper()).postDelayed({ recognizer.destroy() }, FETCH_MS)
-                else recognizer.destroy()
+                if (!fetching) recognizer.destroy()
             }
         }
         sessionLocale(installed)
@@ -122,6 +120,41 @@ internal object LocalVoice {
         if (e is kotlinx.coroutines.CancellationException) throw e
         // A recogniser that will not answer must never end the session: listen as the phone is set.
         Locale.getDefault()
+    }
+
+    private fun checkSupport(context: Context, recognizer: SpeechRecognizer, intent: Intent, answer: (RecognitionSupport?) -> Unit) =
+        recognizer.checkRecognitionSupport(intent, context.mainExecutor, object : RecognitionSupportCallback {
+            override fun onSupportResult(support: RecognitionSupport) = answer(support)
+            override fun onError(error: Int) = answer(null)
+        })
+
+    /** Asks for the models of [tags], reads what is installed again as each arrives, and destroys [recognizer]. */
+    private fun fetch(context: Context, recognizer: SpeechRecognizer, intent: Intent, tags: List<String>) {
+        val main = Handler(Looper.getMainLooper())
+        var pending = tags.size
+        var destroyed = false
+        val destroy = Runnable {
+            if (!destroyed) recognizer.destroy()
+            destroyed = true
+        }
+        fun over() { if (--pending == 0) main.post(destroy) }
+        for (tag in tags) {
+            val wanted = Intent(intent).putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
+            if (Build.VERSION.SDK_INT < 34) recognizer.triggerModelDownload(wanted)
+            else recognizer.triggerModelDownload(wanted, context.mainExecutor, object : ModelDownloadListener {
+                override fun onSuccess() {
+                    if (!destroyed) checkSupport(context, recognizer, intent) { support ->
+                        if (support != null) installed = support.installedOnDeviceLanguages
+                        over()
+                    }
+                }
+                override fun onScheduled() = over()
+                override fun onError(error: Int) = over()
+                override fun onProgress(completedPercent: Int) = Unit
+            })
+        }
+        // The request is only posted to the main thread, so destroying at once would drop it.
+        main.postDelayed(destroy, if (Build.VERSION.SDK_INT >= 34) DOWNLOAD_MS else FETCH_MS)
     }
 
     /** A phone set to another language, such as Hindi, keeps it. */

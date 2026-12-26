@@ -14,8 +14,10 @@ import java.io.File
  * private storage, and a write that fails never reaches the request. Read it with
  * `adb shell run-as com.dandroid.debug cat no_backup/session.jsonl`.
  */
-internal class Transcript(private val dir: File?) {
-    constructor(context: Context) : this(if (BuildConfig.DEBUG) context.noBackupFilesDir else null)
+internal class Transcript(private val dir: File?, private val secret: (String) -> Boolean = { false }) {
+    /** [secret]: whether a text holds the endpoint key, which has no shape the other checks would know. */
+    constructor(context: Context, secret: (String) -> Boolean) :
+        this(if (BuildConfig.DEBUG) context.noBackupFilesDir else null, secret)
 
     /** Every string is free text and is checked here; numbers and flags are written as they are. */
     @Synchronized fun add(event: String, vararg fields: Pair<String, Any?>) {
@@ -58,7 +60,7 @@ internal class Transcript(private val dir: File?) {
     }
 
     private fun clean(text: String): String =
-        if (CustomTask.allowed(text)) DIGITS.replace(text, "####") else "[withheld]"
+        if (CustomTask.allowed(text) && !secret(text)) DIGITS.replace(text, "####") else "[withheld]"
 
     private companion object {
         const val MAX_BYTES = 2_000_000L

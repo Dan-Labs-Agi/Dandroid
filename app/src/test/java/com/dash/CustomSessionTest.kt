@@ -97,6 +97,20 @@ class CustomSessionTest {
         assertFalse(session.standby)
     }
 
+    @Test fun musicDoesNotPutOffTheEndOfStandby() {
+        val end = CustomSession.SILENCE_MS + CustomSession.STANDBY_MS
+        session.startVoice(0)
+        session.tick(CustomSession.SILENCE_MS, false)
+        session.play(121_000, 123_000, music = true)
+        session.play(123_000, 126_000, music = false)
+        assertEquals(Step.Stop(Why.SILENCE), session.tick(end, false))
+        // A song that outlasts standby ends it on time.
+        val playing = CustomSession(loop = true)
+        playing.startVoice(0)
+        playing.tick(CustomSession.SILENCE_MS, false)
+        assertEquals(listOf(Step.Pause, Step.Stop(Why.SILENCE)), playing.play(121_000, end, music = true))
+    }
+
     @Test fun theWakeAndStopWordsWorkInHindiAndKannada() {
         assertEquals("गाना चलाओ", CustomSession.afterWake("हाय डैनी गाना चलाओ"))
         assertEquals("", CustomSession.afterWake("ओके डेनी।"))

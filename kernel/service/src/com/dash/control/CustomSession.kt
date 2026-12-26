@@ -61,7 +61,12 @@ internal class CustomSession(val loop: Boolean) {
         followMusic(now, playing)
         return when (state) {
             // A song does not end standby: the words after it were not necessarily meant for Dash.
-            State.PAUSED -> if (music) Step.None else listen(now, standby)
+            // Nor does it put off the end of standby.
+            State.PAUSED -> when {
+                standbyOver(now) -> stop(Why.SILENCE)
+                music -> Step.None
+                else -> listen(now, standby)
+            }
             State.LISTENING -> {
                 if (!standby && now - quietSince >= SILENCE_MS) {
                     standby = true
@@ -70,7 +75,7 @@ internal class CustomSession(val loop: Boolean) {
                 }
                 when {
                     music && !tapped -> pause()
-                    standby && now - standbySince >= STANDBY_MS -> stop(Why.SILENCE)
+                    standbyOver(now) -> stop(Why.SILENCE)
                     !open && now >= retryAt -> openMicrophone(now)
                     else -> Step.None
                 }
@@ -153,10 +158,11 @@ internal class CustomSession(val loop: Boolean) {
 
     private fun current(turn: Int) = state == State.LISTENING && open && turn == this.turn
 
+    private fun standbyOver(now: Long) = standby && now - standbySince >= STANDBY_MS
+
     private fun listen(now: Long, standby: Boolean = false): Step {
         state = State.LISTENING
         this.standby = standby
-        standbySince = now
         quietSince = now
         failures = 0
         return openMicrophone(now)

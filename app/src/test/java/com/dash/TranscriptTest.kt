@@ -23,6 +23,13 @@ class TranscriptTest {
         for (secret in listOf("43210", "sk-abc", "the gate")) assertFalse(secret, secret in written)
     }
 
+    @Test fun theEndpointKeyIsNeverWrittenWhateverItLooksLike() {
+        val transcript = Transcript(folder.root) { "plainpass" in it }
+        for (event in listOf("heard", "partial", "interrupt", "request")) transcript.add(event, "text" to "use plainpass now")
+        transcript.reply("""{"action":"finish","success":true,"message":"plainpass"}""")
+        assertFalse("plainpass" in File(folder.root, "session.jsonl").readText())
+    }
+
     @Test fun aFailedWriteStaysInside() {
         // A directory where the file should be: every write fails.
         folder.newFolder("session.jsonl")
