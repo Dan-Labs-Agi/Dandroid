@@ -398,7 +398,8 @@ class DashForeground : android.app.Service() {
                             // The windows may have been read a moment too early at the touch, or the banner was
                             // gone again right after it. Then an app nobody asked for, in front after a touch
                             // during which the system's windows moved, gives it away. No more touches, no Back.
-                            if (Panes.strayed(touchedIn, read.app, stirs != touchedStirs)) {
+                            // An icon on the home screen is there to open another app, and that redraws the bars.
+                            if (Panes.strayed(touchedIn, read.app, stirs != touchedStirs) && touchedIn != ScreenReader.home(ax)) {
                                 touchedIn = null
                                 steps.add("custom task: stopped (another app opened)")
                                 throw LiveError("Dash stopped: another app opened as something came over the screen. Check the phone.")

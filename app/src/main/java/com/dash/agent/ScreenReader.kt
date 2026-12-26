@@ -74,7 +74,7 @@ internal object ScreenReader {
     fun root(ax: DashWindows) = ax.windows.firstOrNull { it.isFocused }
         ?.getRoot(AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_BREADTH_FIRST)
 
-    private fun home(ax: DashWindows): String? = ax.packageManager
+    internal fun home(ax: DashWindows): String? = ax.packageManager
         .resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName
 
     private val DIGIT_ID = Regex("(?:^|_)(?:digit|num|number|key)_?[0-9]$", RegexOption.IGNORE_CASE)

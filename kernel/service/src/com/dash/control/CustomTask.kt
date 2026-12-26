@@ -596,6 +596,8 @@ internal class CustomTask(
         // The screen the last delivered action ran on, until the model has been told what it changed.
         var since: CustomScreen? = null
         var unusable = false
+        // The forced reply was refused only for a name several controls share: asked once more, freely, it can say which.
+        var shared = false
         // App names that were refused, so the same one is not tried again, and the close names for the next request.
         val noApp = mutableSetOf<String>()
         var similar: List<String>? = null
@@ -660,7 +662,7 @@ internal class CustomTask(
                     val input = screen.input(task, previous, history, since, taps, done, record, passed.also { passed = emptySet() }, similar.also { similar = null }, known)
                     withTimeout(left) {
                         // An endpoint that will not take the shape must not cost the request: it is asked plainly, as before.
-                        try { brief?.takeIf { unusable }?.invoke(SYSTEM, input, CustomDecision.schema(screen)) }
+                        try { brief?.takeIf { unusable && !shared }?.invoke(SYSTEM, input, CustomDecision.schema(screen)) }
                         catch (e: LiveError) { if (e.denied || e.reason != null) throw e else null } ?: complete(SYSTEM, input)
                     }
                 } catch (e: TimeoutCancellationException) {
@@ -669,8 +671,8 @@ internal class CustomTask(
                     // A forced reply is always well formed, so a ref is no proof the model meant that control. Where
                     // several controls share its name, a wrong one looks just as right: that tap is not made.
                     val control = (plan.first as? CustomDecision.Move)?.target
-                    if (unusable && brief != null && control != null && screen.elements.count { it.label.trim().equals(control.label.trim(), true) } > 1)
-                        throw LiveError("The custom model did not return one valid Dash action.", reason = "forced reply chose a name several controls share")
+                    if (unusable && !shared && brief != null && control != null && screen.elements.count { it.label.trim().equals(control.label.trim(), true) } > 1)
+                        throw LiveError("The custom model did not return one valid Dash action.", reason = SHARED)
                 }
             } catch (e: LiveError) {
                 e.reason?.let(onRefused)
@@ -679,7 +681,8 @@ internal class CustomTask(
                 val seen = screen
                 if (record.active) screen = look(false)
                 if (!seen.matches(screen)) taps.clear()
-                if (unusable) {
+                val again = e.reason == SHARED
+                if (unusable && !again) {
                     // Two in a row cost the current goal, once, and the next goal goes on. Without goals, or with
                     // none left to try, they end the task with what was reached before them.
                     previous = record.skip() ?: throw LiveError(e.message + record.summary(), reason = e.reason)
@@ -691,10 +694,12 @@ internal class CustomTask(
                         "Controls on this screen are tapped by their ref." +
                         // Refs of similar names are only right while the screen they were counted on still shows.
                         "${e.hint.takeIf { seen.matches(screen) }.orEmpty()} Reply with one valid JSON object."
-                unusable = !unusable
+                unusable = !unusable || again
+                shared = again
                 continue
             }
             unusable = false
+            shared = false
             // The model always answers a rested screen, so that is the screen its evidence is checked against.
             val note = plan.record?.let { record.update(it, screen, typed, read) }.orEmpty()
             settled()
@@ -920,6 +925,7 @@ internal class CustomTask(
         /** No digits and no single letter: what is pressed one key at a time must not be readable from a route. No quote: it ends a label. */
         private val NAME = Regex("[\\p{L}\\p{M}-]+(?: [\\p{L}\\p{M}-]+){0,2}")
         private val DIGITS = Regex("\\p{Nd}{4}")
+        private const val SHARED = "forced reply chose a name several controls share"
         private const val MAX_STEPS = 60
         private const val MAX_IDLE = 6
         /** Actions one goal of a record may take before it counts as stuck. */

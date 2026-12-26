@@ -1068,9 +1068,16 @@ class CustomTaskTest {
         val moves = mutableListOf<CustomDecision.Move>()
         fun task() = CustomTask({ _, _ -> if (plain++ == 0) "no json" else finish }, { twin }, { _, move -> moves += move; ActResult(null) })
             .apply { onRefused = { refused += it } }
-        // The forced reply picks one of the twins: it is refused, and as the second bad reply it ends this short request.
-        assertThrows(LiveError::class.java) { runBlocking { task().apply { brief = { _, _, _ -> """{"action":"tap","ref":1}""" } }.run("Show settings") } }
+        // The forced reply picks one of the twins: it is refused and nothing is tapped, but the model is asked once more, freely.
+        var forced = 0
+        runBlocking { task().apply { brief = { _, _, _ -> forced++; """{"action":"tap","ref":1}""" } }.run("Show settings") }
         assertEquals(listOf("not a JSON object", "forced reply chose a name several controls share"), refused)
+        assertEquals(0, moves.size)
+        assertEquals(1, forced); assertEquals(2, plain)
+        // That free reply is the last one: when it cannot be used either, the request ends.
+        assertThrows(LiveError::class.java) { runBlocking { CustomTask({ _, _ -> "no json" }, { twin }, { _, move -> moves += move; ActResult(null) })
+            .apply { brief = { _, _, _ -> forced++; """{"action":"tap","ref":1}""" } }.run("Show settings") } }
+        assertEquals(2, forced)
         assertEquals(0, moves.size)
         // An endpoint that refuses the shape is asked again plainly, and the request goes on.
         plain = 0
