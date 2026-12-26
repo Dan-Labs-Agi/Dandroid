@@ -61,14 +61,15 @@ With a custom model, **••• → Type instead** opens a text box:
 With a custom model or Gemini, Dash checks every step on the phone:
 
 - It never taps Pay or enters a payment PIN.
-- It asks you before steps such as deleting, installing or buying. Only a tap on the prompt counts as a yes.
+- It deletes, installs, calls or shares only when your request asks for it. A custom model never stops to ask: what you did not ask for, it leaves out. With Gemini, a prompt asks you first.
+- With a custom model, buying is always left to you.
 - A custom model can never press Send, Post or Submit. Gemini can, after you say yes.
 - It refuses a step if the screen has changed since the model saw it.
 - A custom model stops at a screen that shows a password, a code or a payment. Gemini is not shown it, and can only leave it.
 
 ChatGPT sends its own commands, and these checks do not cover them. The rule for [payment apps](#payment-apps) applies to every model.
 
-A custom model reads the names of the controls, so it cannot see graphics without a label. If you tick **Let Dash send pictures of your screen to the model when it needs to see** in the **•••** menu (off by default, Android 14 or later), it can, and Dash asks you before every tap that it places on a picture.
+A custom model reads the names of the controls, so it cannot see graphics without a label. If you tick **Let Dash send pictures of your screen to the model when it needs to see** in the **•••** menu (off by default, Android 14 or later), it can. It does not tap a picture of a screen that mentions money.
 
 ## Voice and wake word
 
@@ -78,8 +79,8 @@ The wake word is **“Hey Dani”**. Anyone nearby can say it: it does not check
 
 - **The phone’s own speech recognition**, in every release build. After **Start**, just talk. Dash listens again after each request. After 2 minutes of silence it waits for “Hey Dani” only, and after 30 more minutes it ends the session.
   - *Languages:* English (India) when the phone is set to English and that model is installed, otherwise the phone’s language. Dash asks Android to download the English (India), Hindi and Kannada models if the phone supports them. On Android 14 and later it switches between the installed languages by itself.
-  - *Music or video:* Dash does not listen while it plays, so it cannot act on lyrics. Tap the **Paused while music plays** pill, or **Talk now** in the notification, to say one request.
-- **[Sarvam](https://www.sarvam.ai)**, in debug builds with a `SARVAM_API_KEY`. The first request after **Start** needs no wake word; begin each later one with “Hey Dani”. The phone hears the wake word itself, and Sarvam writes down what follows, in English, Hindi, Kannada or a mix. Music pauses while you speak. After 30 minutes without a request, the session ends.
+  - *Music or video:* Dash does not listen while it plays, so it cannot act on lyrics. Tap **Talk now** in the notification to say one request.
+- **[Sarvam](https://www.sarvam.ai)**, in debug builds with a `SARVAM_API_KEY`. The first request after **Start** needs no wake word; begin each later one with “Hey Dani”. The phone hears the wake word itself, and Sarvam writes down what follows, in English, Hindi, Kannada or a mix. Music pauses while you speak. With a `FISHAUDIO_API_KEY` too, [Fish Audio](https://fish.audio) writes down the same sound, and the custom model works out which version is right. A debug build keeps the last 100 recordings of what you said to Dash in its private storage on the phone, to measure recognition. After 30 minutes without a request, the session ends.
 
 Saying “Hey Dani” while a request runs stops it. Go on talking to correct it or ask for something else. A failed or refused request does not end the session. Locking the phone or turning Dash Controls off does.
 
@@ -88,6 +89,10 @@ Saying “Hey Dani” while a request runs stops it. Go on talking to correct it
 > The glasses are in testing, and **Connect Dan glasses** is turned off in the menu for now.
 
 Dash can use Dani glasses over Bluetooth, as microphone and speaker, without a computer. They must support the Dani-mobile BLE protocol, with CTRL, MIC and SPK channels and an MTU of at least 168; a `Dani-` or `DAN-` name alone does not mean that they do. The original firmware does not bond, so use your own glasses in a place you trust. “Hey Dani” is detected on the phone. A conversation uses OpenAI Realtime or Gemini Live with your own API key, which is billed separately from a ChatGPT subscription, and only after you enable it. Phone tasks from such a conversation need your approval on the phone. In a debug build with a Fish Audio key, connected glasses listen all the time instead, and with ChatGPT or Gemini a spoken task starts without that approval.
+
+### Music and drawing
+
+“Pause”, “play”, “next song” and “previous song” work at once, without opening the player. Ask Dash to draw something and it draws it over the screen for 30 seconds.
 
 ## Payment apps
 
@@ -113,6 +118,7 @@ There is no offline mode: a cloud model decides the steps. What leaves the phone
 | **ChatGPT** | Live video of the whole screen, and the microphone in a voice session. Dash does **not** hide private screens from this video. | OpenAI |
 | **Gemini Live** | Pictures of the screen, about one a second, the names of the buttons, and the microphone in a voice session. | Google, or OpenRouter and Google |
 | **Sarvam speech** | The audio after **Start** or “Hey Dani” until you stop talking, 1.5 seconds from before the wake word, and the names of up to 60 installed apps so that it can spell them. | Sarvam |
+| **Fish Audio speech** | The same audio and app names, when a `FISHAUDIO_API_KEY` is built in. | Fish Audio |
 | **Glasses** | Glasses audio during a conversation. In a debug build with a Fish Audio key, whatever is said to connected glasses, without a wake word. | OpenAI, Google or Fish Audio |
 | **Google sign-in** | Your Google account sign-in. | Clerk and Google |
 | **Updates** (release builds) | A check for a new version. | GitHub |

@@ -11,7 +11,7 @@ import org.vosk.android.StorageService
 
 /**
  * Spots "Hey Dani" in 100 ms chunks of 16 kHz PCM on the phone. Fires on the first partial result that
- * begins with it, without waiting for the speaker to pause. [load] may run on any thread; the rest
+ * holds it, without waiting for the speaker to pause. [load] may run on any thread; the rest
  * belongs to the audio thread.
  */
 internal class WakeSpotter(private val context: Context) : AutoCloseable {
@@ -44,7 +44,8 @@ internal class WakeSpotter(private val context: Context) : AutoCloseable {
         // Whole words: "hey daniel" is someone else.
         val words = JSONObject(if (ended) decoder.result else decoder.partialResult)
             .optString(if (ended) "text" else "partial").split(' ')
-        val woke = words.size >= 2 && words[0] == "hey" && (words[1] == "dani" || words[1] == "danny")
+        // Anywhere in what was heard so far: someone may have been talking just before.
+        val woke = words.zipWithNext().any { (first, second) -> first == "hey" && (second == "dani" || second == "danny") }
         if (woke) decoder.reset()
         return woke
     }

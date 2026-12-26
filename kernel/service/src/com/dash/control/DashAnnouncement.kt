@@ -94,7 +94,7 @@ internal class DashAnnouncement(context: Context, private val onVisibility: () -
         resting = value
         restingDots = animateDots
         // News beats an old message: the owner's words show as they are spoken.
-        if (message == null) render() else hush()
+        if (message == null) render() else if (value != null) hush()
     }
 
     /** Shows [value] for [durationMs]. Replacing the message starts a fresh reading interval. */
