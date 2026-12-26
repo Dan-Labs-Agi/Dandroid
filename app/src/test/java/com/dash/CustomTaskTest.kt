@@ -171,13 +171,45 @@ class CustomTaskTest {
             .forEach { assertEquals(it, null, ScreenReader.digit(it)) }
     }
 
-    @Test fun aPictureIsOnlyForAnAllowedAppWithNothingToReadAndTheSwitchOn() {
-        val game = first.copy(app = CustomTask.PICTURE_APPS.first(), texts = emptyList(), elements = emptyList())
-        assertTrue(CustomTask.wantsPicture(game, switchedOn = true))
-        assertFalse(CustomTask.wantsPicture(game, switchedOn = false))
-        assertFalse(CustomTask.wantsPicture(game.copy(app = "com.example.bank"), switchedOn = true))
-        assertFalse(CustomTask.wantsPicture(game.copy(texts = listOf("Shop")), switchedOn = true))
-        assertFalse(CustomTask.wantsPicture(game.copy(elements = first.elements), switchedOn = true))
+    @Test fun theModelMayLookAndThenTapASpotOnThePictureAndNotWithoutIt() {
+        val look = """{"action":"look"}"""
+        val spot = """{"action":"tap_at","x":144,"y":960,"label":"Classic button"}"""
+        val finish = """{"action":"finish","success":true,"message":"Done."}"""
+        val plain = mutableListOf<JSONObject>(); val seen = mutableListOf<JSONObject>(); val moves = mutableListOf<CustomDecision.Move>()
+        val refused = mutableListOf<String>()
+        // A tap on a spot is refused while no picture was sent; then the model looks, taps, and looks again by itself.
+        val replies = ArrayDeque(listOf(spot, look, spot, finish))
+        val task = CustomTask({ _, input -> plain += JSONObject(input); replies.removeFirst() }, { first }, { _, move -> moves += move; ActResult(null) })
+        task.shoot = { CustomTask.Shot(byteArrayOf(1), 576, 1280) }
+        task.show = { _, input, _ -> seen += JSONObject(input); replies.removeFirst() }
+        task.onRefused = { refused += it }
+        runBlocking { task.run("Start the game") }
+        assertEquals(listOf("tap_at without a picture"), refused)
+        assertTrue(plain[0].getBoolean("can_look") && !plain[0].has("picture"))
+        assertEquals(576, seen[0].getJSONObject("picture").getInt("width"))
+        assertFalse(seen[0].has("can_look"))
+        // The pixel is turned into the thousandths the touch uses, and the model's name travels with it for the safety checks.
+        assertEquals(listOf(Action.Click(250, 750)), moves.map { it.action })
+        assertEquals("Classic button", moves[0].name)
+        // After a tap placed on a picture, the next request has a picture again.
+        assertEquals(2, seen.size)
+        // Outside the picture is no point on the screen.
+        assertThrows(LiveError::class.java) { CustomDecision.parse("""{"action":"tap_at","x":576,"y":1,"label":"x"}""", first, 576 to 1280) }
+    }
+
+    @Test fun aScreenWithNothingToReadIsLookedAtAtOnceAndWithoutEyesNeverMentioned() {
+        val blank = first.copy(texts = emptyList(), elements = emptyList())
+        val finish = """{"action":"finish","success":false,"message":"No."}"""
+        var pictures = 0
+        var input = JSONObject()
+        val task = CustomTask({ _, i -> input = JSONObject(i); finish }, { blank }, { _, _ -> ActResult(null) })
+        runBlocking { task.run("Find biryani") }
+        assertFalse(input.has("can_look") || input.has("picture"))
+        task.shoot = { pictures++; CustomTask.Shot(byteArrayOf(1), 576, 1280) }
+        task.show = { _, i, _ -> input = JSONObject(i); finish }
+        runBlocking { task.run("Find biryani") }
+        assertEquals(1, pictures)
+        assertTrue(input.has("picture"))
     }
 
     @Test fun aPictureIsCheckedBeforeItIsTakenAndAgainBeforeItIsSent() = runBlocking {

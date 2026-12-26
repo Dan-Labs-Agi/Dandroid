@@ -70,6 +70,8 @@ class DashForeground : android.app.Service() {
         @Volatile internal var script: ((input: String) -> String)? = null
         /** The settings file that says, app by app, whether a picture of its screen may go to the model. */
         const val PICTURES = "pictures"
+        /** One switch in [PICTURES]: may the model be sent a picture of a screen it cannot read. */
+        const val LOOK = "look"
         /** How long a tap's finger stays down, in ms. */
         private const val TAP_MS = 45L
         /** How long a touch waits for a window over its spot to go before it is refused. A banner stays about five seconds. */
@@ -378,11 +380,11 @@ class DashForeground : android.app.Service() {
             val apps = AppLauncher.known
             val local = CustomTask.local(task) != null || CustomTask.opens(task, apps) != null
             val result = withTimeout(CUSTOM_TIMEOUT_MS) {
-                suspend fun ask(system: String, input: String, effort: String?, schema: String? = null): String {
+                suspend fun ask(system: String, input: String, effort: String?, schema: String? = null, jpeg: ByteArray? = null): String {
                     if (!requested) sinceSpeech("first model request")
                     requested = true
                     val began = SystemClock.elapsedRealtime()
-                    return (script?.invoke(input) ?: endpoint.complete(system, input, picture(sent), effort, schema)).also {
+                    return (script?.invoke(input) ?: endpoint.complete(system, input, jpeg, effort, schema)).also {
                         steps.add("custom task: model ${SystemClock.elapsedRealtime() - began} ms (${endpoint.lastCall})" +
                             ", planned ${Regex("\"action\"").findAll(it).count()}" + effort?.let { ", effort $it" }.orEmpty() + if (schema != null) ", forced shape" else "")
                     }
@@ -416,7 +418,7 @@ class DashForeground : android.app.Service() {
                     val waiting = target?.editor != null && target?.keyboard == null
                     val result = if (input != null && endpoint.containsCredential(input.text))
                         ActResult("Dash will not type the endpoint key", Refusal.SAFETY)
-                    else act(move.action, "", "", null, snapshot, move.target, fast)
+                    else act(move.action, move.name.orEmpty(), "", null, snapshot, move.target, fast)
                     acted = if (result.problem == null) snapshot to move.action else null
                     keyboardExpected = CustomTask.keyboardExpected(move, waiting)
                     // "other" is nearly always Android saying no to the action itself, so the log names the kind of action.
@@ -429,6 +431,11 @@ class DashForeground : android.app.Service() {
                     result
                 }.apply {
                     onRefused = { steps.add("custom task: reply refused ($it)") }
+                    // The owner's one switch. Off, the model is never told it could look.
+                    if (getSharedPreferences(PICTURES, MODE_PRIVATE).getBoolean(LOOK, false)) {
+                        shoot = ::shot
+                        show = { system, input, jpeg -> ask(system, input, com.dash.BuildConfig.STEP_EFFORT.ifEmpty { null }, jpeg = jpeg) }
+                    }
                     onRecord = { steps.add("custom task: $it") }
                     if (endpoint.strict) brief = { system, input, schema -> ask(system, input, "none", schema) }
                     onSought = { ended, scrolls, ms -> steps.add("custom task: scroll search ended after $scrolls scrolls, $ms ms ($ended)") }
@@ -528,19 +535,22 @@ class DashForeground : android.app.Service() {
     }
 
     /**
-     * A picture of [screen] for the model, only when it shows nothing readable in an app the owner allowed
-     * pictures for. Checked before the picture is taken and again before it is sent; never stored.
+     * A picture of [screen] for the model: only the app's own window, only when it fills the screen, never a
+     * payment app or a private screen. Checked before the picture is taken and again before it is sent; never stored.
      */
-    private suspend fun picture(screen: CustomScreen?): ByteArray? {
-        // The owner's yes is kept per app, so a longer list never inherits it.
-        val on = screen != null && getSharedPreferences(PICTURES, MODE_PRIVATE).getBoolean(screen.app, false)
-        if (screen == null || !CustomTask.wantsPicture(screen, on)) return null
-        return CustomTask.picture({
+    private suspend fun shot(screen: CustomScreen): CustomTask.Shot? {
+        if (screen.app in SafetyLists.paymentPackages) return null
+        val jpeg = CustomTask.picture({
             observe()
             val now = read()
-            generation == screen.window && customSensitivity(now.info) == CloudGate.Sensitivity.NOT_SENSITIVE &&
-                CustomTask.wantsPicture(customScreen(screen.window, now), on)
-        }) { ax.jpeg() }.also { steps.add("custom task: picture ${if (it == null) "not sent" else "sent, ${it.size / 1024} KB"}") }
+            generation == screen.window && now.info.pkg == screen.app && customSensitivity(now.info) == CloudGate.Sensitivity.NOT_SENSITIVE
+        }) { ax.jpeg() }
+        val size = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        jpeg?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size, size) }
+        // A point in the picture is only a point on the screen when the window is the whole screen.
+        val whole = size.outWidth > 0 && kotlin.math.abs(size.outHeight * this.screen.width() - size.outWidth * this.screen.height()) <= this.screen.height() * 4
+        steps.add("custom task: picture ${if (jpeg == null || !whole) "not sent" else "sent, ${jpeg.size / 1024} KB"}")
+        return if (jpeg != null && whole) CustomTask.Shot(jpeg, size.outWidth, size.outHeight) else null
     }
 
     private fun customEnterAllowed(): Boolean {
@@ -913,10 +923,16 @@ class DashForeground : android.app.Service() {
         if (custom != null && action == Action.Enter && !customEnterAllowed())
             return@withContext refuse("Enter could send or submit something here", Refusal.SEND)
         if (custom != null && wanted != Action.Home && generation != custom.window) return@withContext refuse(CHANGED)
+        // A tap placed on a picture has no control to name it, so what the model calls it is judged like a label.
+        val named = note.takeIf { custom != null && it.isNotEmpty() }
+        if (named != null && CustomTask.sends(named)) return@withContext refuse("Sending is only available to the owner", Refusal.SEND)
         // A model on this route gives no reason with its tap, so an "OK" is judged by what the screen says beside it.
-        val about = if (custom != null && note.isEmpty())
+        val about = if (custom != null)
             CustomTask.consentContext(before?.label ?: selected?.label, shown) else note
-        when (val verdict = SafetyPolicy.check(action, now.info, before?.label, about, before?.place ?: Place.BUTTON)) {
+        val verdicts = listOfNotNull(before?.label, named).ifEmpty { listOf(null) }
+            .map { SafetyPolicy.check(action, now.info, it, about, before?.place ?: Place.BUTTON) }
+        when (val verdict = verdicts.firstOrNull { it is SafetyPolicy.Verdict.Deny }
+            ?: verdicts.firstOrNull { it is SafetyPolicy.Verdict.Confirm } ?: verdicts[0]) {
             is SafetyPolicy.Verdict.Deny -> return@withContext refuse(verdict.reason, Refusal.SAFETY)
             is SafetyPolicy.Verdict.Confirm -> {
                 if (onlyControl) return@withContext refuse(CHANGED).also { actParts = "failed check: needs approval on a changed screen" }
