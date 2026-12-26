@@ -249,4 +249,14 @@ class CustomSessionTest {
         // As Sarvam wrote it for a Hindi voice.
         assertEquals(CustomSession.Step.Run("gaana chalao."), session.said("He Dani gaana chalao."))
     }
+
+    @Test fun theWakeWordAsARealVoiceWasWrittenDownStillCounts() {
+        fun woken(text: String): Step { val session = CustomSession(loop = true, woken = true); session.startVoice(0); session.wake(1); return session.said(text) }
+        // From the owner's phone: "hey" was lost, and words from before the wake word came along.
+        assertEquals(Step.Run("please pause."), woken("Dani, please pause."))
+        assertEquals(Step.Run("play Despacito"), woken("Song. Hey Rani, play Despacito"))
+        assertEquals(Step.Idle, woken("Song. Hey Rani,"))
+        // Not the name, or too far in to be what woke it.
+        for (other in listOf("Rani is coming", "Danish, go down", "and then we all went out and hey Dani go down")) assertEquals(other, Step.Idle, woken(other))
+    }
 }

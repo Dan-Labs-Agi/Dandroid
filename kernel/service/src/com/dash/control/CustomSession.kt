@@ -92,7 +92,8 @@ internal class CustomSession(val loop: Boolean, private val woken: Boolean = fal
         if (!woken || state != State.LISTENING) return Step.None
         val meant = addressed(text)
         var words = text.trim()
-        while (true) words = withoutWake(words) ?: break
+        withoutWake(words)?.let { words = it }
+        while (true) words = afterWake(words) ?: break
         standby = !meant || words.isEmpty() || stops(words)
         if (standby) return Step.Idle
         state = State.WORKING
@@ -220,9 +221,9 @@ internal class CustomSession(val loop: Boolean, private val woken: Boolean = fal
 
     private fun stops(words: String) = words.lowercase().trim(*PUNCTUATION) in STOP
 
-    /** [afterWake], and the one more way the transcription spells the name. */
+    /** What follows the wake word: by the looser [WOKEN] when the phone heard it said. */
     private fun withoutWake(said: String) =
-        afterWake(said) ?: DONNY.find(said)?.let { said.substring(it.range.last + 1).trim() }
+        afterWake(said) ?: if (named) WOKEN.find(said)?.let { said.substring(it.range.last + 1).trim() } else null
 
     private fun standbyOver(now: Long) = standby && now - standbySince >= STANDBY_MS
 
@@ -272,9 +273,12 @@ internal class CustomSession(val loop: Boolean, private val woken: Boolean = fal
                 "(?:dani|danny|dany|danni|denny|daniel|dash|दानी|डैनी|डेनी|ದಾನಿ|ಡ್ಯಾನಿ)(?![$WORD])[^$WORD]*",
             RegexOption.IGNORE_CASE,
         )
-        /** More spellings, taken only after the phone's own detector has heard the wake word: "He Dani gaana chalao". */
-        private val DONNY = Regex("^[^$WORD]*(?:hey|hi|he|hay|हे|ए|ಹೇ)[^$WORD]+" +
-            "(?:dani|danny|dany|donny|dhani|daani|dhanni|दानी|डैनी|डेनी|डानी|धानी|ज्ञानी|ದಾನಿ|ಡ್ಯಾನಿ|ಡಾನಿ|ಡೇನಿ)(?![$WORD])[^$WORD]*",
+        /**
+         * How the wake word was really written down once the phone's own detector had heard it: other spellings, a lost
+         * "hey", or a few words from just before it, since the sound is sent from 1.5 s earlier.
+         */
+        private const val NAMES = "dani|danny|dany|donny|dhani|daani|dhanni|दानी|डैनी|डेनी|डानी|धानी|ज्ञानी|ದಾನಿ|ಡ್ಯಾನಿ|ಡಾನಿ|ಡೇನಿ"
+        private val WOKEN = Regex("^[^$WORD]*(?:(?:[$WORD]+[^$WORD]+){0,3}(?:hey|hi|he|hay|हे|ए|ಹೇ)[^$WORD]+(?:$NAMES|rani)|$NAMES)(?![$WORD])[^$WORD]*",
             RegexOption.IGNORE_CASE)
         private val STOP = setOf("stop", "cancel", "stop it", "wait", "enough", "ruk", "ruk jao", "bas",
             "रुको", "रहने दो", "बस", "ನಿಲ್ಲಿಸು", "ಸಾಕು", "ನಿಲ್ಲು")
