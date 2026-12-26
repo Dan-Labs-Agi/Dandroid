@@ -94,6 +94,8 @@ class DashForeground : android.app.Service() {
         private const val DECIDE_MS = 2_500L
         /** How many app names the recognizer is told to expect. */
         private const val MAX_BIAS = 100
+        /** The same for the cloud transcription: the name and 60 apps. */
+        private const val MAX_KEYTERMS = 61
         /**
          * One request. A voice session goes on after it. A backstop only: CustomTask ends a request at its own
          * time limit, three minutes for a short one.
@@ -127,6 +129,8 @@ class DashForeground : android.app.Service() {
     /** Set only for a custom model, along with [customScope], which holds all of its work. */
     private var custom: CustomSession? = null
     private var customScope: CoroutineScope? = null
+    /** Set for a voice session with a Sarvam key: it takes the place of the on-device recognizer. */
+    private var ears: DashEars? = null
     /** The notification title last posted for the session. */
     private var customShown: Int? = null
     /** The request that is running and its words, so that "Hey Dani" can stop it. */
@@ -258,7 +262,9 @@ class DashForeground : android.app.Service() {
     }
 
     private fun startCustom(task: String, voice: Boolean) {
-        val session = CustomSession(voice).also { custom = it }
+        // A debug build's stand-in recognizer keeps the on-device path.
+        val cloud = voice && hear == null && com.dash.BuildConfig.SARVAM_API_KEY.isNotBlank()
+        val session = CustomSession(voice, cloud).also { custom = it }
         ax.watchContent(true)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main).also { customScope = it }
         scope.launch {
@@ -268,6 +274,12 @@ class DashForeground : android.app.Service() {
             connected(voice = false)
             steps.add("custom session: ready, voice=$voice" + if (voice) ", listening in ${speechLocale.toLanguageTag()}" else "")
             transcript.add("start", "voice" to voice, "locale" to speechLocale.toLanguageTag())
+            if (cloud) {
+                val opened = DashEars(this@DashForeground, com.dash.BuildConfig.SARVAM_API_KEY, ::keyterms, hearing)
+                ears = opened
+                if (!opened.start()) return@launch end(getString(R.string.custom_task_no_microphone).also(MainActivity::offerTyping))
+                opened.capture()
+            }
             follow(if (voice) session.startVoice(SystemClock.elapsedRealtime()) else session.startTask(task))
             if (!voice) return@launch
             val audio = getSystemService(AudioManager::class.java)!!
@@ -283,6 +295,46 @@ class DashForeground : android.app.Service() {
 
     private fun tapCustom() { custom?.let { follow(it.tap(SystemClock.elapsedRealtime())) } }
 
+    private fun keyterms() = (sequenceOf("Dani") + AppLauncher.known.asSequence().map { it.label })
+        .distinct().take(MAX_KEYTERMS).toList()
+
+    private val hearing = object : DashEars.Listener {
+        override fun onWake() {
+            val session = custom ?: return
+            transcript.add("wake")
+            if (session.state == CustomSession.State.WORKING) cancelRunning("")
+            follow(session.wake(SystemClock.elapsedRealtime()))
+            getSystemService(Vibrator::class.java)?.let { vibrator -> runCatching {
+                vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK),
+                    VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ACCESSIBILITY))
+            } }
+            customScope?.launch(Dispatchers.IO) { customEndpoint?.warm() }
+        }
+
+        override fun onPartial(text: String) {
+            val session = custom?.takeIf { it.state == CustomSession.State.LISTENING } ?: return
+            session.speaking(SystemClock.elapsedRealtime())
+            // What was not said to Dash is not kept.
+            if (session.addressed(text)) transcript.add("partial", "text" to text)
+            showCustom(text)
+        }
+
+        override fun onHeard(text: String, language: String?) {
+            val session = custom ?: return
+            heardLanguage = language
+            if (session.addressed(text)) transcript.add("heard", "text" to text, "language" to language)
+            follow(session.said(text))
+        }
+
+        override fun onTrouble(message: String) {
+            val session = custom ?: return
+            steps.add("custom session: cloud hearing failed")
+            transcript.add("error", "text" to message)
+            controls?.announce(message)
+            follow(session.said(""))
+        }
+    }
+
     /** Carries out what [CustomSession] decided. */
     private fun follow(step: CustomSession.Step) {
         if (active !== this) return
@@ -290,6 +342,7 @@ class DashForeground : android.app.Service() {
             CustomSession.Step.None -> return
             is CustomSession.Step.Listen -> listenCustom(step.turn)
             CustomSession.Step.Pause -> { talk?.cancel(); talk = null }
+            CustomSession.Step.Idle -> Unit
             is CustomSession.Step.Run -> {
                 talk?.cancel()
                 talk = null
@@ -318,7 +371,7 @@ class DashForeground : android.app.Service() {
      * is dropped on the phone. With it, the request stops and what followed takes its place.
      */
     private fun listenForWake() {
-        val session = custom?.takeIf { it.loop && it.state == CustomSession.State.WORKING } ?: return
+        val session = custom?.takeIf { ears == null && it.loop && it.state == CustomSession.State.WORKING } ?: return
         lateinit var request: TalkRequest
         fun again() { main.postDelayed({ if (active === this && talk === request) listenForWake() }, WAKE_RETRY_MS) }
         request = TalkRequest(show = {}, run = { said ->
@@ -340,16 +393,36 @@ class DashForeground : android.app.Service() {
     }
 
     private fun interrupt(session: CustomSession, said: String) {
-        steps.add("custom session: interrupted by the wake word")
+        cancelRunning(said)
+        follow(session.interrupt(said, SystemClock.elapsedRealtime()))
+    }
+
+    /** The volume-down key: stops the request that is running. False when none is. */
+    internal fun stopRequest(): Boolean {
+        val session = custom?.takeIf { it.state == CustomSession.State.WORKING } ?: return false
+        if (!session.loop) {
+            end(getString(R.string.custom_task_stopped))
+            return true
+        }
+        // The on-device recognizer is still waiting for the wake word.
+        talk?.cancel()
+        talk = null
+        interrupt(session, "")
+        return true
+    }
+
+    private fun cancelRunning(said: String) {
+        steps.add("custom session: request interrupted")
         transcript.add("interrupt", "text" to said, "language" to heardLanguage)
         running?.cancel()
+        // A gesture already under way stops too.
+        interruptInput()
         // Nothing interrupted over a private screen is remembered. A screen that cannot be read counts as private.
         val open = runCatching { customSensitivity(ScreenReader.look(ax, Rect(screen)).info) }.getOrNull() ==
             CloudGate.Sensitivity.NOT_SENSITIVE
         // What was being done travels with the correction, so "go down" or "search this instead" make sense.
         customEndpoint?.takeIf { open }?.let { endpoint -> working?.let { CustomConversation.active.taskMemory(endpoint)(it,
             "The owner stopped this before it finished, to correct or guide it. If the next request reads as a correction, carry this one on with that change.") } }
-        follow(session.interrupt(said, SystemClock.elapsedRealtime()))
     }
 
     private fun listenCustom(turn: Int) {
@@ -394,7 +467,7 @@ class DashForeground : android.app.Service() {
             paused -> getString(R.string.custom_session_paused)
             state == CustomSession.State.WORKING -> getString(R.string.working)
             state != CustomSession.State.LISTENING -> return
-            session.standby -> getString(R.string.custom_session_standby)
+            session.standby -> getString(idleTitle())
             words.isEmpty() -> getString(R.string.custom_task_listening)
             else -> getString(R.string.custom_task_heard, words)
         }
@@ -403,7 +476,7 @@ class DashForeground : android.app.Service() {
         val title = when {
             paused -> R.string.custom_session_paused_title
             state == CustomSession.State.WORKING -> R.string.working
-            session.standby -> R.string.custom_session_standby
+            session.standby -> idleTitle()
             else -> R.string.custom_task_listening
         }
         if (title == customShown) return
@@ -411,6 +484,8 @@ class DashForeground : android.app.Service() {
         getSystemService(NotificationManager::class.java)!!.notify(1, note(
             getString(title), getString(R.string.custom_session_stop), talk = paused))
     }
+
+    private fun idleTitle() = if (ears != null) R.string.custom_session_say else R.string.custom_session_standby
 
     /** Dash never acts on itself, so only its own screen has to be left before a request can run. */
     private fun dashInFront() = MainActivity.inFront ||
@@ -1187,6 +1262,8 @@ class DashForeground : android.app.Service() {
         gesture?.cancel()
         unregisterReceiver(locked)
         peer?.close()
+        ears?.close()
+        ears = null
         // Android can reuse this object for the next session.
         custom?.end()
         custom = null

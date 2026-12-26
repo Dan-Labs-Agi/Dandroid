@@ -6,8 +6,11 @@ import com.dash.agent.voice.SpeechFailure
  * What a custom-model session does next. A voice session ([loop]) listens, runs one request and listens
  * again until it is ended; a typed or glasses task runs once and never listens. This class only decides:
  * [DashForeground] carries out each [Step]. Times are milliseconds from one clock. Main thread only.
+ *
+ * With [woken], [DashEars] hears the wake word, so there is no recognizer to open, pause or stand by.
+ * LISTENING then also covers waiting for the wake word, which [standby] tells apart.
  */
-internal class CustomSession(val loop: Boolean) {
+internal class CustomSession(val loop: Boolean, private val woken: Boolean = false) {
     /** LISTENING includes the short gaps before the recognizer is opened again. */
     enum class State { STARTING, LISTENING, PAUSED, WORKING, ENDED }
     enum class Why { DONE, SILENCE, RECOGNIZER, NO_RECOGNIZER }
@@ -18,6 +21,8 @@ internal class CustomSession(val loop: Boolean) {
         data class Listen(val turn: Int) : Step
         /** Close the microphone and wait for the music to stop or for [tap]. */
         data object Pause : Step
+        /** [woken] only: nothing to open or close, only the state to show. */
+        data object Idle : Step
         data class Run(val text: String) : Step
         data class Stop(val why: Why) : Step
     }
@@ -35,6 +40,8 @@ internal class CustomSession(val loop: Boolean) {
     private var tapped = false
     private var music = false
     private var musicSince: Long? = null
+    /** [woken]: the wake word opened the utterance being taken, so its words must begin with it too. */
+    private var named = false
     /** After [SILENCE_MS] the microphone stays on, but only what begins with the wake word is run. */
     var standby = false
         private set
@@ -45,8 +52,49 @@ internal class CustomSession(val loop: Boolean) {
     /** The owner tapped Start. */
     fun startVoice(now: Long): Step {
         if (state != State.STARTING) return Step.None
+        if (woken) {
+            // The first command needs no wake word.
+            state = State.LISTENING
+            quietSince = now
+            return Step.Idle
+        }
         tapped = true
         return listen(now)
+    }
+
+    /** The wake word, or words after it: the next utterance is for Dash. A running request is the caller's to cancel. */
+    fun wake(now: Long): Step {
+        if (!woken || state != State.LISTENING && state != State.WORKING) return Step.None
+        state = State.LISTENING
+        standby = false
+        named = true
+        quietSince = now
+        return Step.Idle
+    }
+
+    /** [woken]: words are still coming in. */
+    fun speaking(now: Long) {
+        if (!woken || state != State.LISTENING) return
+        standby = false
+        quietSince = now
+    }
+
+    /**
+     * Whether [text] is for Dash: the first command after Start, or it begins with the wake word. The phone's
+     * own detector also wakes on words that only sound like it, so the transcription has the last word.
+     */
+    fun addressed(text: String) = !named || withoutWake(text) != null
+
+    /** The whole utterance, wake word and all. */
+    fun said(text: String): Step {
+        if (!woken || state != State.LISTENING) return Step.None
+        val meant = addressed(text)
+        var words = text.trim()
+        while (true) words = withoutWake(words) ?: break
+        standby = !meant || words.isEmpty() || stops(words)
+        if (standby) return Step.Idle
+        state = State.WORKING
+        return Step.Run(words)
     }
 
     fun startTask(text: String): Step {
@@ -58,6 +106,7 @@ internal class CustomSession(val loop: Boolean) {
     /** Call often. [playing] is whether any app is playing media right now. */
     fun tick(now: Long, playing: Boolean): Step {
         clock = now
+        if (woken) return if (state == State.LISTENING && now - quietSince >= STANDBY_MS) stop(Why.SILENCE) else Step.None
         followMusic(now, playing)
         return when (state) {
             // A song does not end standby: the words after it were not necessarily meant for Dash.
@@ -136,7 +185,8 @@ internal class CustomSession(val loop: Boolean) {
     /** "Hey Dani, ..." while a request runs: [said] is what followed. Nothing or "stop" ends it and listens. */
     fun interrupt(said: String, now: Long): Step {
         if (state != State.WORKING || !loop) return Step.None
-        if (said.isNotEmpty() && said.lowercase().trim(*PUNCTUATION) !in STOP) return Step.Run(said)
+        if (said.isNotEmpty() && !stops(said)) return Step.Run(said)
+        if (woken) return idle(now)
         tapped = true
         return listen(now)
     }
@@ -145,6 +195,7 @@ internal class CustomSession(val loop: Boolean) {
     fun finished(now: Long, fatal: Boolean = false): Step {
         if (state != State.WORKING) return Step.None
         if (!loop || fatal) return stop(Why.DONE)
+        if (woken) return idle(now)
         tapped = false
         return if (music) pause() else listen(now)
     }
@@ -157,6 +208,19 @@ internal class CustomSession(val loop: Boolean) {
     }
 
     private fun current(turn: Int) = state == State.LISTENING && open && turn == this.turn
+
+    private fun idle(now: Long): Step {
+        state = State.LISTENING
+        standby = true
+        quietSince = now
+        return Step.Idle
+    }
+
+    private fun stops(words: String) = words.lowercase().trim(*PUNCTUATION) in STOP
+
+    /** [afterWake], and the one more way the transcription spells the name. */
+    private fun withoutWake(said: String) =
+        afterWake(said) ?: DONNY.find(said)?.let { said.substring(it.range.last + 1).trim() }
 
     private fun standbyOver(now: Long) = standby && now - standbySince >= STANDBY_MS
 
@@ -206,6 +270,7 @@ internal class CustomSession(val loop: Boolean) {
                 "(?:dani|danny|dany|danni|denny|daniel|dash|दानी|डैनी|डेनी|ದಾನಿ|ಡ್ಯಾನಿ)(?![$WORD])[^$WORD]*",
             RegexOption.IGNORE_CASE,
         )
+        private val DONNY = Regex("^[^$WORD]*(?:hey|hi)[^$WORD]+donny(?![$WORD])[^$WORD]*", RegexOption.IGNORE_CASE)
         private val STOP = setOf("stop", "cancel", "stop it", "wait", "enough", "ruk", "ruk jao", "bas",
             "रुको", "रहने दो", "बस", "ನಿಲ್ಲಿಸು", "ಸಾಕು", "ನಿಲ್ಲು")
         private val PUNCTUATION = charArrayOf(' ', '.', ',', '!', '?', '।', '॥')

@@ -2,6 +2,7 @@
     <string name="custom_task_model">Custom model</string>
     <string name="custom_task_title">Custom model task</string>
     <string name="custom_task_stop">Tap to stop the task</string>
+    <string name="custom_task_stopped">You stopped the task.</string>
     <string name="custom_task_type">Type instead</string>
     <string name="custom_pictures">Let Dash send pictures of your screen to the model when it needs to see</string>
     <string name="custom_task_listening">Listening…</string>
@@ -21,6 +22,7 @@
     <string name="custom_session_paused_title">Paused while music plays</string>
     <string name="custom_session_talk">Talk now</string>
     <string name="custom_session_standby">Waiting for “Hey Dani”</string>
+    <string name="custom_session_say">Say “Hey Dani”</string>
     <string name="custom_session_stop">Tap to stop Dash</string>
     <string name="custom_session_silence">Dash stopped after half an hour of waiting for “Hey Dani”.</string>
     <string name="custom_session_recognizer">Dash stopped because speech recognition kept failing.</string>

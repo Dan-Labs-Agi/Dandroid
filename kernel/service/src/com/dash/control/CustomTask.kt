@@ -615,6 +615,8 @@ internal class CustomTask(
             throw LiveError("Use a short request without passwords, codes, payment details or vault entries.")
         var previous = ""
         var refused = 0
+        // All refused actions, whatever their kind and however many ran in between.
+        var refusals = 0
         // Actions in a row that the screen moved away from before they could run.
         var changed = 0
         // How often each action ran on a screen that read the same.
@@ -683,13 +685,13 @@ internal class CustomTask(
             missed.clear()
             read.clear()
             searches = 0
-            executed = 0; idle = 0; refused = 0; changed = 0
+            executed = 0; idle = 0; refused = 0; refusals = 0; changed = 0
             repeats.clear()
         }
         // A goal without progress gets another route or is given up. With no goal left to try, the task stops.
         fun stuck(why: String) {
             reroute = record.stuck() ?: throw LiveError(why + record.summary())
-            executed = 0; idle = 0; refused = 0; searches = 0; changed = 0
+            executed = 0; idle = 0; refused = 0; refusals = 0; searches = 0; changed = 0
             repeats.clear()
             settled()
         }
@@ -876,6 +878,9 @@ internal class CustomTask(
                 // A screen that moved on is nobody's mistake: plan again from the new one. MAX_STEPS still ends it.
                 if (result.problem != null) { if (result.refusal != Refusal.CHANGED) refused++ } else if (!there) refused = 0
                 if (refused == 3) stuck("Dash stopped after three refused actions. Continue by hand.")
+                // Successes in between do not make a run of refusals worth going on with.
+                if (result.problem != null && ++refusals == MAX_REFUSALS)
+                    stuck("Dash stopped: too many actions were refused. Continue by hand.")
                 // One screen that moved on is nothing; one that never holds still would be planned for again and again.
                 if (changed == 3) stuck("Dash stopped: the screen changed before three actions in a row could run. Continue by hand.")
                 // A search is one step of the limit, however often it scrolls: its scrolls are Dash's, not the model's.
@@ -1061,6 +1066,8 @@ internal class CustomTask(
         private const val SHARED = "forced reply chose a name several controls share"
         private const val MAX_STEPS = 60
         private const val MAX_IDLE = 6
+        /** Refused actions one goal, or a request without goals, may have in all. */
+        private const val MAX_REFUSALS = 8
         /** Actions one goal of a record may take before it counts as stuck. */
         private const val GOAL_STEPS = 25
         /** A request with a record of several goals may run this long, any other as long as before. */

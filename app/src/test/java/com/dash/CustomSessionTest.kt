@@ -201,6 +201,31 @@ class CustomSessionTest {
         assertEquals(Step.Stop(Why.NO_RECOGNIZER), session.missed(2, Kind.UNUSABLE, 6_000))
     }
 
+    @Test fun withTheWakeWordHeardElsewhereNoRequestOutlivesAWakeOrAStop() {
+        val session = CustomSession(loop = true, woken = true)
+        assertEquals(Step.Idle, session.startVoice(0))
+        // The first command after Start needs no wake word.
+        assertEquals(Step.Run("open Spotify"), session.said("open Spotify"))
+        // Nothing that arrives while a request runs replaces it.
+        assertEquals(Step.None, session.said("overheard"))
+        assertEquals(Step.Idle, session.wake(10))
+        assertEquals(State.LISTENING, session.state)
+        // The cancelled request cannot finish into the new one.
+        assertEquals(Step.None, session.finished(20))
+        assertEquals(Step.Idle, session.said("Hey Dani, stop."))
+        assertTrue(session.standby)
+        // The phone woke on something that only sounded like the name.
+        session.wake(30)
+        assertEquals(Step.Idle, session.said("heading down the road"))
+        assertTrue(session.standby)
+        session.wake(35)
+        assertEquals(Step.Run("go down"), session.said("Hi, Donny! hey Danny, go down"))
+        assertEquals(Step.Idle, session.finished(40))
+        val end = 40 + CustomSession.STANDBY_MS
+        assertEquals(emptyList<Step>(), session.play(end - 1_000, end - 1, music = true))
+        assertEquals(Step.Stop(Why.SILENCE), session.tick(end, true))
+    }
+
     @Test fun heyDaniCutsInWithACorrectionAndOnlyWithTheGreeting() {
         assertEquals("go down", CustomSession.afterWake("Hey Dani, go down"))
         assertEquals("search for rice", CustomSession.afterWake("ok danny search for rice"))

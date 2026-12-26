@@ -12,6 +12,7 @@ import android.content.Intent
 import android.os.PowerManager
 import android.os.SystemClock
 import android.text.InputType
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.*
@@ -64,6 +65,15 @@ class DashWindows : AccessibilityService() {
         return super.onUnbind(intent)
     }
     override fun onInterrupt() { DashForeground.active?.end() }
+    // The repeats and the release of a consumed press are consumed too, so no app sees half a key.
+    private var stopKey = false
+    /** Volume down stops a running request. At any other time the key is the phone's own. */
+    override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return false
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0)
+            stopKey = DashForeground.active?.stopRequest() == true
+        return stopKey
+    }
     /**
      * Android refreshes this service's cached copy of the screen only from the events it delivers here, so
      * without content events a reading after a tap can be the screen from before it. They are many, so

@@ -410,6 +410,16 @@ class CustomTaskTest {
         assertEquals(3, count)
     }
 
+    @Test fun eightRefusedActionsStopATaskEvenWithSuccessesBetween() {
+        var tries = 0
+        val task = CustomTask({ _, _ -> """{"action":"wait"}""" }, { first },
+            { _, _ -> ActResult(if (++tries % 2 == 0) null else "detail") })
+        val stopped = assertThrows(LiveError::class.java) { runBlocking { task.run("Show settings") } }
+        assertTrue(stopped.message!!, stopped.message!!.contains("too many actions were refused"))
+        // Refused on every odd try: the eighth refusal is the fifteenth action.
+        assertEquals(15, tries)
+    }
+
     @Test fun aChangedScreenIsPlannedAgainAndThreeInARowAreStuck() {
         var tries = 0
         val run = play(List(6) { """{"action":"tap","ref":2}""" }, listOf(first)) {
