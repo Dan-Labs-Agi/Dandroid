@@ -71,6 +71,8 @@ class DashForeground : android.app.Service() {
         const val PICTURES = "pictures"
         /** How long a tap's finger stays down, in ms. */
         private const val TAP_MS = 45L
+        /** How long a touch waits for a window over its spot to go before it is refused. A banner stays about five seconds. */
+        private const val COVER_WAIT_MS = 6_000L
         /** The same for the later taps of a sequence on one screen. A debug build's test harness may change it to measure. */
         @Volatile internal var sequenceTapMs = 20L
         private const val CHANGED = "The screen changed. Check the newest picture and try again."
@@ -364,6 +366,10 @@ class DashForeground : android.app.Service() {
             var acted: Pair<CustomScreen, Action>? = null
             // The screen the next model request describes.
             var sent: CustomScreen? = null
+            // Nothing was touched for this request yet, and its first touch is judged from the windows as they are now.
+            touchedIn = null
+            windowsMoved()
+            stirsRead = stirs
             val apps = AppLauncher.known
             val local = CustomTask.local(task) != null || CustomTask.opens(task, apps) != null
             val result = withTimeout(CUSTOM_TIMEOUT_MS) {
@@ -382,6 +388,19 @@ class DashForeground : android.app.Service() {
                     val shown = acted?.first
                     fast = quick && shown != null
                     (if (fast) shown!! else observeCustom(acted, idle, quick).also { idle = false }
+                        .also { read ->
+                            windowsMoved()
+                            // The windows may have been read a moment too early at the touch, or the banner was
+                            // gone again right after it. Then an app nobody asked for, in front after a touch
+                            // during which the system's windows moved, gives it away. No more touches, no Back.
+                            if (Panes.strayed(touchedIn, read.app, stirs != touchedStirs)) {
+                                touchedIn = null
+                                steps.add("custom task: stopped (another app opened)")
+                                throw LiveError("Dash stopped: another app opened as something came over the screen. Check the phone.")
+                            }
+                            touchedIn = null
+                            stirsRead = stirs
+                        }
                         .also { read -> onScreen?.invoke(read.app, read.texts + read.elements.map { it.label }) }).also { sent = it }
                 }) { snapshot, move ->
                     val began = SystemClock.elapsedRealtime()
@@ -727,7 +746,14 @@ class DashForeground : android.app.Service() {
                     }
                     else -> DashEditor.apply(ax, window, p, null)
                 })
-                else -> gesture!!.apply(method, p, w, h, done)
+                // A pointer command names a point on the picture it was sent. A banner or another app's window
+                // over that point would take the touch, so it is not made.
+                else -> if (method != "skydive_cursor" && p.optString("phase").let { it.isEmpty() || it == "down" } &&
+                    Panes.covered(ax.panes(listOf(p.optInt("x", p.optInt("from_x", -1)) * screen.width() / w to
+                        p.optInt("y", p.optInt("from_y", -1)) * screen.height() / h)))) {
+                    Log.i("Dash", "tap held back (covered by another window)")
+                    done(false)
+                } else gesture!!.apply(method, p, w, h, done)
             }
         } catch (_: Exception) { done(false) }
     }
@@ -765,6 +791,18 @@ class DashForeground : android.app.Service() {
     private var actParts = ""
     /** Whether the next custom act() is a later tap of a sequence on one screen. */
     private var fast = false
+    /** Counts each time the system's own windows (a banner, the bars) came, went or moved. See [Panes]. */
+    private var stirs = 0
+    private var systemPanes: Set<List<Int>>? = null
+    /** [stirs] when the custom route last read the screen for the model, and just before the first touch since. */
+    private var stirsRead = 0
+    private var touchedStirs = 0
+    /** The app that first touch was made in. Null when nothing was touched since the last reading. */
+    private var touchedIn: String? = null
+    internal fun windowsMoved() {
+        val now = Panes.system(ax.panes(emptyList()))
+        if (now != systemPanes) { systemPanes = now; stirs++ }
+    }
     /** Whether the last custom action could bring up a keyboard. See [CustomTask.keyboardExpected]. */
     private var keyboardExpected = true
     /** Whether a text may go to the model. The same keys and labels are judged again at every tap, so the answers are kept. */
@@ -891,9 +929,32 @@ class DashForeground : android.app.Service() {
         // Focus may have moved while the checks above ran.
         if (custom != null && action == Action.Enter && !customEnterAllowed()) return@withContext refuse(CHANGED)
         val touch = gesture ?: return@withContext refuse("The session ended")
+        // Every check so far read the app's own window. A banner or another app's window over the spot is not in
+        // it, and would take the touch. Such a touch is held back: it waits a while for the window to go and is
+        // then refused as a changed screen, so the caller reads again. The window is never touched or swiped away.
+        val spots = spots(action)
+        fun covered() = Panes.covered(ax.panes(spots))
+        if (spots.isNotEmpty()) {
+            windowsMoved()
+            if (!Panes.clear(ax.panes(spots), custom != null && stirs != stirsRead)) {
+                val until = SystemClock.elapsedRealtime() + COVER_WAIT_MS
+                while (active === this@DashForeground && SystemClock.elapsedRealtime() < until && covered()) delay(200)
+                actParts = "tap held back (covered by another window)"
+                return@withContext refuse(CHANGED)
+            }
+            // For the reading after this touch: where it was made, and how the system's windows stood. Inside a
+            // sequence the first touch since the reading is the one kept.
+            if (touchedIn == null) { touchedIn = target?.app; touchedStirs = stirs }
+        }
         val checkedAt = SystemClock.elapsedRealtime()
         touch.tapMs = if (sequence) sequenceTapMs else TAP_MS
         val done = ActionExecutor(ax, touch, screen).execute(action)
+        // A window can still arrive in the few milliseconds before the touch. If one of the system's is over the
+        // spot now, the touch may have landed on it: nothing more is touched for this request.
+        if (spots.isNotEmpty() && Panes.taken(ax.panes(spots))) {
+            actParts = "stopped (another window over the tap)"
+            return@withContext refuse("Another window came over the screen as Dash touched it. Stop and tell the owner to check the phone.", Refusal.TAKEN)
+        }
         actParts = "read ${readAt - began}, match ${matchedAt - readAt}, hit test ${touchedAt - matchedAt}, safety ${checkedAt - touchedAt}, gesture ${SystemClock.elapsedRealtime() - checkedAt}"
         if (!done) return@withContext refuse("The phone refused that action here")
         if (taskText.isNotEmpty()) runCatching { onTaskAction?.invoke(when (action) {
@@ -906,6 +967,19 @@ class DashForeground : android.app.Service() {
     }
 
     private suspend fun read() = withContext(Dispatchers.Default) { ScreenReader.look(ax, Rect(screen)) }
+
+    /** Where [action] touches the screen, in pixels. Empty for an action that touches nothing. */
+    private fun spots(action: Action): List<Pair<Int, Int>> = when (action) {
+        // The two ends of the swipe ActionExecutor makes for a scroll.
+        is Action.Scroll -> (400L * screen.width() / screen.height()).toInt().let { dy -> listOf(500 to 500, when (action.direction) {
+            Action.Direction.DOWN -> 500 to 500 - dy
+            Action.Direction.UP -> 500 to 500 + dy
+            Action.Direction.LEFT -> 300 to 500
+            Action.Direction.RIGHT -> 700 to 500
+        }) }
+        is Action.Drag -> listOf(action.x1 to action.y1, action.x2 to action.y2)
+        else -> listOfNotNull(point(action))
+    }.map { (x, y) -> screen.left + x * screen.width() / 1000 to screen.top + y * screen.height() / 1000 }
 
     private fun point(action: Action): Pair<Int, Int>? = when (action) {
         is Action.Click -> action.x to action.y

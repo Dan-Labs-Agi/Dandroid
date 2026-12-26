@@ -679,6 +679,9 @@ internal class CustomTask(
                 val there = find != null && scrolls == 0 && (screen.shows(find) ||
                     missed[search]?.let { names(screen).run { isNotEmpty() && all(it::contains) } } == true)
                 val result = if (there) ActResult(null) else act(screen, move)
+                // Another window was over the touch as it was made. Whatever it reached, nothing more is touched.
+                if (result.refusal == Refusal.TAKEN) throw LiveError("Dash stopped: another window came over the screen as it " +
+                    "touched it, so the touch may have landed there. Check the phone." + record.summary())
                 if (result.problem == null) move.target?.let { taps[it] = (taps[it] ?: 0) + 1 }
                 if (result.refusal == Refusal.NO_APP && app != null) { noApp += app; similar = similarApps(app, apps) }
                 if (result.problem == null && !there && scrolls == 0) done += done(move)

@@ -735,6 +735,57 @@ class CustomTaskTest {
         assertTrue(long[4].getString("previous_result").contains("given up. Go on with goal 2"))
     }
 
+    // A banner is a window of its own above the app. These are the windows a touch sees: the app, the status
+    // bar, and a banner that does or does not hold the touched point.
+    private val app = com.dash.control.Pane(1, system = false, focused = true, bounds = listOf(0, 0, 1080, 2400), covers = true)
+    private val bar = com.dash.control.Pane(5, system = true, focused = false, bounds = listOf(0, 0, 1080, 80), covers = false)
+    private fun banner(covers: Boolean) = com.dash.control.Pane(6, system = true, focused = false, bounds = listOf(20, 90, 1060, 400), covers = covers)
+
+    @Test fun aTouchIsHeldBackWhileAnotherWindowIsOverItOrCameSinceTheReading() {
+        fun clear(vararg panes: com.dash.control.Pane, moved: Boolean = false) = com.dash.control.Panes.clear(panes.toList(), moved)
+        fun system(vararg panes: com.dash.control.Pane) = com.dash.control.Panes.system(panes.toList())
+        assertTrue(clear(app, bar))
+        // A banner that was there before the reading and is over the control: the app's own tree never showed it.
+        assertFalse(clear(app, bar, banner(covers = true)))
+        // One that came between the reading and the touch, wherever it is: it may still be sliding in. It is
+        // noticed because the system's windows are no longer where they were.
+        assertFalse(system(app, bar) == system(app, bar, banner(covers = false)))
+        assertFalse(clear(app, bar, banner(covers = false), moved = true))
+        // Inside a sequence the reading is the one the sequence was planned on, so the same holds for every tap of it.
+        assertFalse(clear(app, bar, moved = true))
+        // One that was already there at the reading and is not over the spot does not hold the touch back.
+        assertTrue(clear(app, bar, banner(covers = false)))
+        // Another app's window above the app counts too, a window below it does not, and with no window in focus
+        // or no windows read at all nothing is touched.
+        assertFalse(clear(app, bar, com.dash.control.Pane(3, false, false, listOf(700, 1500, 1000, 1800), covers = true)))
+        assertTrue(clear(app, bar, com.dash.control.Pane(0, false, false, listOf(0, 0, 1080, 2400), covers = true)))
+        assertFalse(clear(app.copy(focused = false), bar))
+        assertFalse(clear())
+        // The keyboard is not a stranger: a touch beside or above it is made as before.
+        assertTrue(clear(app, bar, com.dash.control.Pane(4, false, false, listOf(0, 1500, 1080, 2400), covers = true, keyboard = true)))
+    }
+
+    @Test fun aTouchThatASystemWindowMayHaveTakenEndsTheRequestWithNoFurtherTouch() {
+        assertTrue(com.dash.control.Panes.taken(listOf(app, bar, banner(covers = true))))
+        assertFalse(com.dash.control.Panes.taken(listOf(app, bar, banner(covers = false))))
+        // A banner that came and went unseen: another app in front after a touch during which the system's windows moved.
+        assertTrue(com.dash.control.Panes.strayed("com.store", "com.social", moved = true))
+        // An app the touched control opened by itself moves no system window. The same app, or no touch, is nothing.
+        assertFalse(com.dash.control.Panes.strayed("com.store", "com.social", moved = false))
+        assertFalse(com.dash.control.Panes.strayed("com.store", "com.store", moved = true))
+        assertFalse(com.dash.control.Panes.strayed(null, "com.social", moved = true))
+        // Dash's part of it: the request ends, with what was reached, and nothing is touched or pressed after it.
+        val phone = Phone()
+        var asked = 0
+        val replies = listOf("""{"action":"open_app","name":"Mail","record":{"goals":["a","b"]}}""",
+            """{"steps":[{"action":"tap","ref":1},{"action":"tap","ref":1},{"action":"back"}]}""", """{"action":"back"}""")
+        val stopped = assertThrows(LiveError::class.java) { runBlocking { CustomTask({ _, _ -> replies[asked++] }, { phone.screen() },
+            { _, move -> if (move.target != null) ActResult("Another window came over the screen", Refusal.TAKEN) else phone.act(move) }).run("Do two things") } }
+        assertTrue(stopped.message, stopped.message!!.startsWith("Dash stopped: another window came over the screen as it touched it"))
+        assertEquals(listOf<Action>(Action.OpenApp("Mail")), phone.moves)
+        assertEquals(2, asked)
+    }
+
     @Test fun theNamesASearchPassedAreBounded() {
         val long = CustomScreen(1, "fixture.list", emptyList(), List(39) { Element("Row $it " + "x".repeat(60), 0, it * 10, 1000, it * 10 + 10) })
         val next = long.copy(elements = List(39) { Element("More $it", 0, it * 10, 1000, it * 10 + 10) })

@@ -81,7 +81,9 @@ internal sealed interface Look {
 internal class Picture(val jpeg: ByteArray, val window: Long, val elements: List<Element> = emptyList())
 
 /** Why an action was refused, without anything from the screen, so it can be logged. */
-internal enum class Refusal { CHANGED, GONE, PRIVATE, SEND, SAFETY, OWNER_NO, NO_APP, OTHER }
+internal enum class Refusal { CHANGED, GONE, PRIVATE, SEND, SAFETY, OWNER_NO, NO_APP, OTHER,
+    /** Another window came over the touch as it was made. The request it belonged to ends. */
+    TAKEN }
 
 /** [problem] is null when the action ran. Otherwise it tells the model why not. */
 internal data class ActResult(val problem: String?, val refusal: Refusal? = if (problem == null) null else Refusal.OTHER)
