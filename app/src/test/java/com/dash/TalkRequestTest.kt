@@ -45,6 +45,14 @@ class TalkRequestTest {
         assertEquals(false, micOpen)
     }
 
+    @Test fun homeSaysControlsAreOffOnlyForAnIdleCustomModelWithNothingElseToSay() {
+        assertEquals(true, StartStep.controlsOff(custom = true, enabled = false, busy = false, message = ""))
+        assertEquals(false, StartStep.controlsOff(custom = true, enabled = true, busy = false, message = ""))
+        assertEquals(false, StartStep.controlsOff(custom = false, enabled = false, busy = false, message = ""))
+        assertEquals(false, StartStep.controlsOff(custom = true, enabled = false, busy = true, message = ""))
+        assertEquals(false, StartStep.controlsOff(custom = true, enabled = false, busy = false, message = "No network"))
+    }
+
     @Test fun otherModelsStillStartVoiceOrShareTheScreen() {
         assertEquals(StartStep.VOICE, StartStep.next(Result.READY, custom = false, hasTask = false))
         assertEquals(StartStep.SHARE, StartStep.next(Result.READY, custom = false, hasTask = true))

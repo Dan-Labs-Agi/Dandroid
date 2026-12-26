@@ -3,6 +3,7 @@
     <string name="custom_task_title">Custom model task</string>
     <string name="custom_task_stop">Tap to stop the task</string>
     <string name="custom_task_type">Type instead</string>
+    <string name="custom_pictures">Send pictures of the screen in Subway Surfers</string>
     <string name="custom_task_listening">Listening…</string>
     <string name="custom_task_heard">Listening… %1$s</string>
     <string name="custom_task_no_speech">This phone has no on-device speech recognition. Tap here to type instead.</string>

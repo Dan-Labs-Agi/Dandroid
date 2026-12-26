@@ -44,6 +44,12 @@ class SafetyPolicyTest {
         assertTrue(check(Action.Enter, summary = "Press enter to send the message") is Verdict.Confirm)
     }
 
+    @Test fun orderingAndThrowingAwayNeedTheOwnersYes() {
+        listOf("Place your order", "Move to trash", "Discard", "Discard draft", "Empty bin").forEach {
+            assertTrue(it, check(tap, label = it) is Verdict.Confirm)
+        }
+    }
+
     @Test fun unlabelledIconFallsBackToTheSummary() {
         assertEquals(Verdict.Allow, check(tap, label = null, summary = "Open the menu"))
         assertTrue(check(tap, label = null, summary = "Tap the trash icon to delete the photo") is Verdict.Confirm)
@@ -81,6 +87,18 @@ class SafetyPolicyTest {
     @Test fun lockedOrUnreadableScreensRefuseActions() {
         assertTrue(check(tap, settings.copy(locked = true)) is Verdict.Deny)
         assertTrue(check(tap, ScreenInfo.UNREADABLE) is Verdict.Deny)
+    }
+
+    @Test fun aLockedPaymentOrPinScreenRefusesANumberKeyWhateverItIsCalled() {
+        // The screen decides, not the key's name. Known gap, older than named keys: a PIN pad in an app that shows
+        // no password field and none of the PIN wordings is not recognised.
+        assertTrue(check(tap, settings.copy(locked = true), "7") is Verdict.Deny)
+        assertTrue(check(tap, ScreenInfo("com.phonepe.app", listOf("Enter UPI PIN")), "7") is Verdict.Deny)
+        // On the custom-model route such a screen never reaches the model or a tap at all.
+        listOf(settings.copy(locked = true), settings.copy(secretVisible = true),
+            ScreenInfo("com.example.bank", listOf("Enter your PIN"))).forEach {
+            assertTrue(it.toString(), com.dash.agent.safety.CloudGate.sensitivity(it) != com.dash.agent.safety.CloudGate.Sensitivity.NOT_SENSITIVE)
+        }
     }
 
     @Test fun typingSecretsIsRefused() {

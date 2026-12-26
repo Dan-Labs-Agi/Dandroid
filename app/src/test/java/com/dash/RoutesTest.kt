@@ -84,10 +84,9 @@ class RoutesTest {
         run(listOf(tap, finish), listOf(first, first))
         // A screen mentioned money.
         run(listOf(tap, finish), listOf(first, second.copy(texts = listOf("Total ₹500"))))
-        // An action was refused, a reply was refused, the owner had to approve.
+        // An action was refused for safety, the owner had to approve.
         var calls = 0
         run(listOf(tap, tap, finish), listOf(first, first, second)) { if (calls++ == 0) ActResult("no", Refusal.SAFETY) else ActResult(null) }
-        run(listOf("nonsense", tap, finish))
         run(listOf(tap, finish)) { ActResult(null, approved = true) }
         // The tapped label holds a long number or looks like a secret.
         for (label in listOf("Card 4111111111111111", "98765", "१२३४५")) {
@@ -115,6 +114,16 @@ class RoutesTest {
         val later = run(listOf(finish), listOf(screen(1, "Search"))).first().getJSONObject("untrusted_screen").getJSONArray("route_that_worked_before")
         assertEquals("tap \"Search\"", later.getString(0))
         assertFalse(later.toString().contains("Confirm"))
+    }
+
+    @Test fun aStepThatNeverRanDoesNotSpoilTheRoute() {
+        // A reply Dash could not read, then a control that was gone: neither ran, so the route is the one tap that did.
+        run(listOf("nonsense", tap, finish))
+        assertEquals(stored, routes.hint(key))
+        routes.clear()
+        var calls = 0
+        run(listOf(tap, tap, finish), listOf(first, first, second)) { if (calls++ == 0) ActResult("gone", Refusal.GONE) else ActResult(null) }
+        assertEquals(stored, routes.hint(key))
     }
 
     @Test fun aScreenThatMovedOnIsNoReasonToForgetAndAFullDiskNeverBreaksARequest() {

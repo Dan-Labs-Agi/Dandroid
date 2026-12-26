@@ -1,11 +1,29 @@
 package com.dash
 
+import com.dash.agent.safety.ScreenInfo
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GauntletResultTest {
+    @Test fun nodesOfAPrivateScreenAreNotDumped() = runBlocking {
+        val plain = ScreenInfo("fixture.calculator", listOf("12+34"))
+        suspend fun allowed(read: ScreenInfo, dumped: ScreenInfo, lastFill: Long? = null) =
+            GauntletNodes.allowed(read, dumped, 10_000, lastFill)
+        assertTrue(allowed(plain, plain))
+        val private = listOf(plain.copy(secretVisible = true), plain.copy(locked = true), plain.copy(readable = false),
+            plain.copy(texts = listOf("Enter your UPI PIN")))
+        for (screen in private) {
+            assertFalse(allowed(screen, plain))
+            // Only the refreshed or hidden nodes show it.
+            assertFalse(allowed(plain, screen))
+        }
+        assertFalse("Another window came up", allowed(plain.copy(pkg = "fixture.other"), plain))
+        assertFalse("Just after a vault fill", allowed(plain, plain, lastFill = 9_000))
+    }
+
     private val log = listOf(
         "12-25 10:00:00.000 gauntlet: submit old",
         "12-25 10:00:01.000 custom task: model reported completion",
@@ -39,5 +57,22 @@ class GauntletResultTest {
         assertFalse(missing.getBoolean("success"))
         assertEquals("no_result", missing.getString("end"))
         assertTrue(missing.isNull("first_action_ms"))
+    }
+
+    @Test fun eachDifferentScreenIsKeptOnceWithItsTimeUpToTheLimit() {
+        val file = java.io.File.createTempFile("screens", ".txt").apply { delete(); deleteOnExit() }
+        var clock = 0L
+        val screens = GauntletScreens(file, max = 150) { clock++ }
+        screens.add("fixture.one", listOf("Display", "Brightness"))
+        screens.add("fixture.one", listOf("Display", "Brightness")) // the same screen again
+        screens.add("fixture.two", listOf("Sound"))
+        screens.add("fixture.one", listOf("Display", "Brightness")) // seen again later: a new line
+        val lines = file.readLines().map { org.json.JSONObject(it) }
+        assertEquals(listOf("fixture.one", "fixture.two", "fixture.one"), lines.map { it.getString("app") })
+        assertEquals(listOf(0L, 1L, 2L), lines.map { it.getLong("ms") })
+        assertEquals("""["Display","Brightness"]""", lines[0].getJSONArray("texts").toString())
+        // Past the limit nothing more is written.
+        screens.add("fixture.three", listOf("x"))
+        assertEquals(3, file.readLines().size)
     }
 }

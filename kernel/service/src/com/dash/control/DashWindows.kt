@@ -62,6 +62,8 @@ class DashWindows : AccessibilityService() {
             return
         }
         val active = DashForeground.active ?: return
+        // A banner that comes and goes between two looks at the windows still sends this.
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) active.windowsMoved()
         // Checked from the event too: a payment screen can hide its window contents from target().
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             active.endForPayment(event.packageName?.toString())) return
@@ -110,6 +112,45 @@ class DashWindows : AccessibilityService() {
             DashForeground.active?.observe()
         }
     }
+
+    /**
+     * A small JPEG of the focused app's own window, or null. Only that window: a notification, a call banner or
+     * another app drawn over it is not in the picture. Android 13 can only photograph the whole display, so it
+     * gets no picture; nor does a protected window.
+     */
+    suspend fun jpeg(): ByteArray? = kotlinx.coroutines.suspendCancellableCoroutine { done ->
+        fun end(bytes: ByteArray?) { if (done.isActive) done.resumeWith(Result.success(bytes)) }
+        try {
+            val window = windows.firstOrNull { it.isFocused && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            if (android.os.Build.VERSION.SDK_INT < 34 || window == null) end(null)
+            else takeScreenshotOfWindow(window.id, java.util.concurrent.Executor { kotlinx.coroutines.Dispatchers.Default.dispatch(kotlin.coroutines.EmptyCoroutineContext, it) }, object : TakeScreenshotCallback {
+                override fun onSuccess(shot: ScreenshotResult) = end(runCatching {
+                    val full = android.graphics.Bitmap.wrapHardwareBuffer(shot.hardwareBuffer, shot.colorSpace)!!
+                    val copy = full.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                    val small = android.graphics.Bitmap.createScaledBitmap(copy, 576, 576 * copy.height / copy.width, true)
+                    java.io.ByteArrayOutputStream().also { small.compress(android.graphics.Bitmap.CompressFormat.JPEG, 60, it) }
+                        .toByteArray().also { full.recycle(); copy.recycle(); small.recycle() }
+                }.also { shot.hardwareBuffer.close() }.getOrNull())
+                override fun onFailure(error: Int) = end(null)
+            })
+        } catch (_: RuntimeException) {
+            end(null)
+        }
+    }
+
+    /**
+     * The windows on the main display, each with whether its touchable area holds one of [spots] (screen pixels).
+     * Empty when they cannot be read, which [Panes] takes as "do not touch".
+     */
+    internal fun panes(spots: List<Pair<Int, Int>>): List<Pane> = runCatching {
+        windows.filter { it.displayId == 0 }.map { window ->
+            val area = android.graphics.Region().also(window::getRegionInScreen)
+            val box = area.bounds
+            Pane(window.layer, window.type == AccessibilityWindowInfo.TYPE_SYSTEM, window.isFocused,
+                listOf(box.left, box.top, box.right, box.bottom), spots.any { (x, y) -> area.contains(x, y) },
+                window.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD)
+        }
+    }.getOrDefault(emptyList())
 
     data class Target(val id: Int, val app: String, val keyboard: Int?, val editor: AccessibilityNodeInfo?,
                       val input: Binding? = null)
@@ -174,4 +215,36 @@ internal fun navigationAllowed(type: Int, pkg: String, root: AccessibilityNodeIn
         "com.android.packageinstaller", "com.google.android.packageinstaller" -> false
         else -> type == AccessibilityWindowInfo.TYPE_APPLICATION
     }
+}
+
+/** One window on the screen, as much as a touch needs to know about it. [covers]: its touchable area holds a touched point. */
+internal data class Pane(val layer: Int, val system: Boolean, val focused: Boolean, val bounds: List<Int>, val covers: Boolean,
+                         val keyboard: Boolean = false)
+
+/**
+ * Whether a touch meant for the focused app would reach it. A notification banner, a call screen or another app's
+ * bubble is a window of its own above the app: the app's own tree, which every other check reads, never shows it.
+ */
+internal object Panes {
+    /** A window above the focused one holds a touched point, or there is no focused window to touch. */
+    fun covered(panes: List<Pane>): Boolean {
+        val own = panes.firstOrNull { it.focused } ?: return true
+        // The keyboard is where it always is, and the reading already knows about it.
+        return panes.any { !it.focused && !it.keyboard && it.layer > own.layer && it.covers }
+    }
+
+    /** Where the system's own windows are. A banner that comes, goes or grows changes this. */
+    fun system(panes: List<Pane>): Set<List<Int>> = panes.filter { it.system }.map { it.bounds }.toSet()
+
+    /** Before a touch. [moved]: the system's windows came, went or moved since the screen the touch was planned on was read. */
+    fun clear(panes: List<Pane>, moved: Boolean) = !covered(panes) && !moved
+
+    /**
+     * After a touch, at the next reading: another app is in front and the system's windows came or went since
+     * just before the touch. An app opened by the control that was touched changes no system window.
+     */
+    fun strayed(appAtTouch: String?, appNow: String, moved: Boolean) = appAtTouch != null && appNow != appAtTouch && moved
+
+    /** After a touch: a system window now holds a touched point, so the touch may have landed on it. */
+    fun taken(panes: List<Pane>) = panes.any { it.system && it.covers }
 }

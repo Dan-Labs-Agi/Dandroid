@@ -4,12 +4,17 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.speech.RecognitionListener
+import android.speech.RecognitionSupport
+import android.speech.RecognitionSupportCallback
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.util.Log
 import com.dash.agent.safety.SecretPatterns
 import java.util.Locale
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Why nothing was recognized. [message] can be shown to the user. */
 internal class SpeechFailure(val message: String, val kind: Kind) {
@@ -27,7 +32,7 @@ internal class SpeechFailure(val message: String, val kind: Kind) {
  */
 internal object LocalVoice {
     private const val TAG = "DashVoice"
-    /** English (India) recognises Hinglish best of the built-in options; Hindi voices are used for Devanagari replies. */
+    /** English (India) recognises Hinglish and Indian names best of the built-in options; Hindi voices are used for Devanagari replies. */
     private val listenLocale = Locale.forLanguageTag("en-IN")
     private val hindi = Locale.forLanguageTag("hi-IN")
 
@@ -68,6 +73,41 @@ internal object LocalVoice {
     }
 
     /**
+     * The language a voice session listens in: English (India) if the on-device recognizer says it is
+     * installed, else the phone's own language, also when it does not answer. Call on the main thread.
+     */
+    suspend fun sessionLocale(context: Context): Locale = try {
+        val installed = if (!onDeviceAvailable(context)) null else {
+            val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            try {
+                withTimeoutOrNull(1_000) {
+                    suspendCancellableCoroutine<List<String>> { answer ->
+                        recognizer.checkRecognitionSupport(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, listenLocale.toLanguageTag()), context.mainExecutor,
+                            object : RecognitionSupportCallback {
+                                override fun onSupportResult(support: RecognitionSupport) {
+                                    if (answer.isActive) answer.resume(support.installedOnDeviceLanguages)
+                                }
+                                override fun onError(error: Int) { if (answer.isActive) answer.resume(emptyList()) }
+                            })
+                    }
+                }
+            } finally {
+                recognizer.destroy()
+            }
+        }
+        sessionLocale(installed.orEmpty())
+    } catch (e: RuntimeException) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        // A recogniser that will not answer must never end the session: listen as the phone is set.
+        Locale.getDefault()
+    }
+
+    /** A phone set to another language, such as Hindi, keeps it. */
+    internal fun sessionLocale(installed: List<String>, phone: Locale = Locale.getDefault()): Locale =
+        if (phone.language == "en" && installed.any { Locale.forLanguageTag(it) == listenLocale }) listenLocale else phone
+
+    /**
      * Starts on-device recognition only, never the phone's default recognizer. [partial] gets live
      * text if given; [done] is called at most once. Returns null if it could not start. Call on the
      * main thread.
@@ -75,9 +115,10 @@ internal object LocalVoice {
     fun listenOnDevice(
         context: Context,
         partial: ((String) -> Unit)? = null,
+        locale: Locale = Locale.getDefault(),
         done: (text: String?, failure: SpeechFailure?) -> Unit,
     ): Listening? = try {
-        if (onDeviceAvailable(context)) startListening(context, true, Locale.getDefault(), partial, done) else null
+        if (onDeviceAvailable(context)) startListening(context, true, locale, partial, done) else null
     } catch (_: UnsupportedOperationException) {
         null
     } catch (_: SecurityException) {

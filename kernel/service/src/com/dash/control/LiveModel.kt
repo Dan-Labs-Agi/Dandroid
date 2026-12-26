@@ -81,7 +81,9 @@ internal sealed interface Look {
 internal class Picture(val jpeg: ByteArray, val window: Long, val elements: List<Element> = emptyList())
 
 /** Why an action was refused, without anything from the screen, so it can be logged. */
-internal enum class Refusal { CHANGED, GONE, PRIVATE, SEND, SAFETY, OWNER_NO, NO_APP, OTHER }
+internal enum class Refusal { CHANGED, GONE, PRIVATE, SEND, SAFETY, OWNER_NO, NO_APP, OTHER,
+    /** Another window came over the touch as it was made. The request it belonged to ends. */
+    TAKEN }
 
 /** [problem] is null when the action ran. Otherwise it tells the model why not. */
 internal data class ActResult(val problem: String?, val refusal: Refusal? = if (problem == null) null else Refusal.OTHER,
@@ -89,7 +91,7 @@ internal data class ActResult(val problem: String?, val refusal: Refusal? = if (
                               val approved: Boolean = false)
 
 /** A failure whose message is safe to show the user. [denied]: access was refused, so trying again cannot help. */
-internal class LiveError(message: String, val denied: Boolean = false, val reason: String? = null) : Exception(message)
+internal class LiveError(message: String, val denied: Boolean = false, val reason: String? = null, val hint: String = "") : Exception(message)
 
 /** The models a user can choose. The choice also decides what counts as signed in. */
 enum class LiveProvider(val label: String, val company: String) {

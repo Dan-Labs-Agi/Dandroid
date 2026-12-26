@@ -94,7 +94,7 @@ internal class Routes(private val file: File, private val owner: String = "",
         /** Every Routes reads and writes the one file, so they share one lock. */
         val LOCK = Any()
         const val MAX_ROUTES = 100
-        const val MAX_STEPS = 24
+        const val MAX_STEPS = 60
         const val KEEP_MS = 30L * 24 * 60 * 60 * 1000
     }
 }

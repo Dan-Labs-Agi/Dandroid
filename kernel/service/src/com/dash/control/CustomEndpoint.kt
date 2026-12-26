@@ -65,6 +65,8 @@ internal class CustomEndpoint private constructor(
         ).build()
     }
 
+    /** Whether this endpoint can be held to a reply shape and told not to reason. */
+    internal val strict get() = baseUrl.toHttpUrlOrNull()?.let(::takesEffort) == true
     internal fun containsCredential(text: String): Boolean = key.isNotEmpty() && text.contains(key)
 
     private val client get() = if (url.isHttps) HTTP else LOOPBACK_HTTP
@@ -90,9 +92,19 @@ internal class CustomEndpoint private constructor(
         }
     }
 
-    suspend fun complete(system: String, input: String): String {
+    /** [jpeg]: a picture of the screen to send beside [input], for a screen that has no readable controls. */
+    suspend fun complete(system: String, input: String, jpeg: ByteArray? = null, effort: String? = null, schema: String? = null): String {
         if (containsCredential(input)) throw LiveError("Remove the endpoint key from the message before sending it.")
-        val user = JSONObject().put("role", "user").put("content", input)
+        val content: Any = if (jpeg == null) input else {
+            val data = java.util.Base64.getEncoder().encodeToString(jpeg)
+            JSONArray().put(JSONObject().put("type", "text").put("text", input)).put(when (api) {
+                CustomApi.OPENAI -> JSONObject().put("type", "image_url")
+                    .put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$data"))
+                CustomApi.ANTHROPIC -> JSONObject().put("type", "image")
+                    .put("source", JSONObject().put("type", "base64").put("media_type", "image/jpeg").put("data", data))
+            })
+        }
+        val user = JSONObject().put("role", "user").put("content", content)
         val body = JSONObject().put("model", model).put("stream", false)
         val request = Request.Builder().url(url).header("Accept", "application/json")
         when (api) {
@@ -103,6 +115,11 @@ internal class CustomEndpoint private constructor(
                 if (url.isOfficial("api.openai.com")) body.put("max_completion_tokens", 4096)
                 else body.put("max_tokens", 4096)
                 if (url.isOfficial("api.deepseek.com")) body.put("thinking", JSONObject().put("type", "disabled"))
+                // How long the model may reason. Left to the model unless asked, and only sent where it is known to be taken.
+                if (effort != null && takesEffort(url)) body.put("reasoning_effort", effort)
+                // The reply is then generated inside this shape, so it cannot be malformed. Same hosts only.
+                if (schema != null && takesEffort(url)) body.put("response_format", JSONObject().put("type", "json_schema")
+                    .put("json_schema", JSONObject().put("name", "action").put("schema", JSONObject(schema))))
                 if (key.isNotEmpty()) request.header("Authorization", "Bearer $key")
             }
             CustomApi.ANTHROPIC -> {
@@ -211,6 +228,7 @@ internal class CustomEndpoint private constructor(
         internal fun forLoopbackTest(api: CustomApi, baseUrl: String, model: String, apiKey: String = "") =
             CustomEndpoint(api, baseUrl, model, apiKey, allowLoopback = true)
 
+        fun takesEffort(url: HttpUrl) = url.isOfficial("api.fireworks.ai")
         private fun HttpUrl.isOfficial(hostname: String) = isHttps && host == hostname && port == 443
 
         private fun parseBaseUrl(value: String, api: CustomApi, allowLoopback: Boolean): HttpUrl {
@@ -237,7 +255,7 @@ internal class CustomEndpoint private constructor(
             when (json.opt(field)) {
                 normal, other -> Unit
                 "content_filter", "refusal" -> throw blocked()
-                "length", "max_tokens" -> throw LiveError("The custom endpoint response was cut short.")
+                "length", "max_tokens" -> throw LiveError("The custom endpoint response was cut short.", reason = CustomDecision.CUT_SHORT)
                 else -> throw invalidResponse()
             }
         }

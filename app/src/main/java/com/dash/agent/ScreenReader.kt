@@ -71,11 +71,13 @@ internal object ScreenReader {
     }
 
     // Fetching nodes in batches keeps a busy screen quick to read.
-    private fun root(ax: DashWindows) = ax.windows.firstOrNull { it.isFocused }
+    fun root(ax: DashWindows) = ax.windows.firstOrNull { it.isFocused }
         ?.getRoot(AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_BREADTH_FIRST)
 
     private fun home(ax: DashWindows): String? = ax.packageManager
         .resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName
+
+    private val DIGIT_ID = Regex("(?:^|_)(?:digit|num|number|key)_?[0-9]$", RegexOption.IGNORE_CASE)
 
     private fun touchable(node: AccessibilityNodeInfo) =
         node.isClickable || node.isLongClickable || node.isEditable || node.isCheckable
@@ -94,10 +96,20 @@ internal object ScreenReader {
         fun across(px: Int) = (px - screen.left) * 1000 / screen.width()
         fun down(py: Int) = (py - screen.top) * 1000 / screen.height()
         return Element(label, across(at.left), down(at.top), across(at.right), down(at.bottom), place(node, home), state(node))
+            .apply { selected = node.isSelected }
     }
 
     private fun label(node: AccessibilityNodeInfo) =
         own(node) ?: node.hintText?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_TEXT) ?: descendants(node)
+            ?: digit(node.viewIdResourceName)
+
+    /**
+     * Some keypads draw their number keys as pictures with no name at all, only an id such as digit_7. Such a
+     * key is named by that digit, or nobody could ask for it. Only ids that call themselves a digit, number or
+     * key count: tab_2 or star5 is not the number 2 or 5, and an unnamed icon stays unnamed.
+     */
+    fun digit(id: String?): String? =
+        id?.substringAfterLast('/')?.takeIf { DIGIT_ID.containsMatchIn(it) }?.takeLast(1)
 
     /** A settings row often holds the switch rather than being one. */
     private fun state(node: AccessibilityNodeInfo): Boolean? {
@@ -170,7 +182,7 @@ internal object ScreenReader {
         return if (touchable(node)) listOf(node) else null
     }
 
-    private fun secret(node: AccessibilityNodeInfo) = node.isPassword || DashEditor.sensitive(node.inputType)
+    fun secret(node: AccessibilityNodeInfo) = node.isPassword || DashEditor.sensitive(node.inputType)
 
     private fun own(node: AccessibilityNodeInfo) =
         (node.text ?: node.contentDescription)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_TEXT)
@@ -181,7 +193,8 @@ internal object ScreenReader {
         var seen = 0
         while (pending.isNotEmpty() && seen++ < 30 && found.size < 3) {
             val next = pending.removeFirst()
-            if (next !== node) own(next)?.let { found += it }
+            // A settings row's title and its switch often say the same thing: once is its name.
+            if (next !== node) own(next)?.takeIf { it !in found }?.let { found += it }
             for (i in 0 until next.childCount) next.getChild(i)?.let(pending::addLast)
         }
         return found.joinToString(" ").takeIf { it.isNotEmpty() }

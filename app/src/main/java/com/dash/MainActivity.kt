@@ -280,17 +280,22 @@ class MainActivity : ComponentActivity() {
                         StartStep.NONE -> Unit
                     }
                 }
-                if (!widgetStart && !live && !pendingStart && message.isEmpty() && visible.value === this) {
+                // The widget offer is made once, so it waits until this message is gone.
+                val off = StartStep.controlsOff(customSelected, controlsEnabled,
+                    live || pendingStart || controlsWait.deadline != 0L, message)
+                if (!off && !widgetStart && !live && !pendingStart && message.isEmpty() && visible.value === this) {
                     offerWidget = offerWidget || StartWidget.takeOffer(this, setup)
                 }
                 val action: (() -> Unit)? = when {
                     live || pendingStart -> null
                     message.isNotEmpty() -> if (customSelected && message == typeOffer) ::promptConversation else null
+                    off -> ::openControlsToggle
                     offerWidget -> ::addWidget
                     else -> null
                 }
                 val status = when {
                     controlsWait.deadline != 0L -> getString(R.string.controls_wait)
+                    off -> getString(R.string.controls_off, getString(R.string.controls_name))
                     action != null && message.isEmpty() -> getString(R.string.add_widget)
                     else -> message
                 }
@@ -496,6 +501,12 @@ class MainActivity : ComponentActivity() {
         if (customSelected) options.menu.add(R.string.custom_task_type).setOnMenuItemClickListener {
             promptConversation()
             true
+        }
+        // Off until the owner ticks it: a picture of the screen may then go to the model, in the listed apps only.
+        if (customSelected) getSharedPreferences(DashForeground.PICTURES, MODE_PRIVATE).let { pictures ->
+            val app = CustomTask.PICTURE_APPS.single()
+            options.menu.add(R.string.custom_pictures).setCheckable(true).setChecked(pictures.getBoolean(app, false))
+                .setOnMenuItemClickListener { pictures.edit().putBoolean(app, !it.isChecked).apply(); true }
         }
         // Still being tested, so nobody can open them from here yet.
         options.menu.add(R.string.glasses_testing).setEnabled(false).setOnMenuItemClickListener {
