@@ -214,6 +214,7 @@ internal sealed interface CustomDecision {
         /** The log's and the retry's name for a reply that ran past the endpoint's length limit. */
         const val CUT_SHORT = "reply cut short"
         private const val MAX_PREDICTED = 3
+        const val NO_SUCH_LABEL = "label matches no control on this screen"
 
         /** [picture]: the picture that went with the request, null when none did. */
         fun parse(raw: String, screen: CustomScreen, picture: CustomTask.Shot? = null): CustomPlan {
@@ -269,7 +270,7 @@ internal sealed interface CustomDecision {
 
         /** [reason] goes to the step log. It names the rule a reply broke and never holds any of the reply. */
         private fun invalid(reason: String, hint: String = ""): Nothing =
-            throw LiveError("The custom model did not return one valid Dash action.", reason = reason, hint = hint)
+            throw LiveError("Dash could not work out what to tap here. Say it another way.", reason = reason, hint = hint)
 
         private fun later(step: JsonElement, shown: CustomScreen?): CustomPlan.Later? = try {
             val json = step as? JsonObject ?: invalid("step is not an object")
@@ -303,7 +304,7 @@ internal sealed interface CustomDecision {
                     tap(screen?.only(label) ?: invalid(when {
                         screen == null -> "label on a screen nobody has seen"
                         screen.elements.size >= CustomScreen.MAX_CONTROLS -> "label on a screen with too many controls to be sure"
-                        screen.named(label).isEmpty() -> "label matches no control on this screen"
+                        screen.named(label).isEmpty() -> NO_SUCH_LABEL
                         else -> "label matches several controls on this screen"
                     }, screen?.takeIf { it.named(label).isEmpty() }?.near(label).orEmpty()))
                 } else {
@@ -602,6 +603,8 @@ internal class CustomTask(
         var unusable = false
         // The forced reply was refused only for a name several controls share: asked once more, freely, it can say which.
         var shared = false
+        // With eyes, one extra try per run of bad replies: see the screen and point instead of naming.
+        var rescued = false
         // The model asked to see the screen, or its last tap was placed on a picture.
         var looking = false
         // A picture was asked for and could not be had: the model is not offered it again until something else ran.
@@ -693,7 +696,7 @@ internal class CustomTask(
                     // several controls share its name, a wrong one looks just as right: that tap is not made.
                     val control = (plan.first as? CustomDecision.Move)?.target
                     if (unusable && !shared && brief != null && control != null && screen.elements.count { it.label.trim().equals(control.label.trim(), true) } > 1)
-                        throw LiveError("The custom model did not return one valid Dash action.", reason = SHARED)
+                        throw LiveError("Dash could not work out what to tap here. Say it another way.", reason = SHARED)
                 }
             } catch (e: LiveError) {
                 e.reason?.let(onRefused)
@@ -703,7 +706,10 @@ internal class CustomTask(
                 if (record.active) screen = look(false)
                 if (!seen.matches(screen)) taps.clear()
                 val again = e.reason == SHARED
-                if (unusable && !again) {
+                // A name no control has is often something only drawn on the screen, which can be pointed at.
+                val point = shoot != null && !blind && e.reason == CustomDecision.NO_SUCH_LABEL
+                val extra = point && unusable && !rescued
+                if (unusable && !again && !extra) {
                     // Two in a row cost the current goal, once, and the next goal goes on. Without goals, or with
                     // none left to try, they end the task with what was reached before them.
                     previous = record.skip() ?: throw LiveError(e.message + record.summary(), reason = e.reason)
@@ -715,12 +721,19 @@ internal class CustomTask(
                         "Controls on this screen are tapped by their ref." +
                         // Refs of similar names are only right while the screen they were counted on still shows.
                         "${e.hint.takeIf { seen.matches(screen) }.orEmpty()} Reply with one valid JSON object."
-                unusable = !unusable || again
+                if (point) {
+                    looking = true
+                    previous = "No control has that name, so nothing was tapped. Tap a ref from controls, or, when it is only " +
+                        "drawn on the screen, reply tap_at with its position in the picture."
+                }
+                if (extra) rescued = true
+                unusable = !unusable || again || extra
                 shared = again
                 continue
             }
             unusable = false
             shared = false
+            rescued = false
             if (own == null) answered = true
             // The model always answers a rested screen, so that is the screen its evidence is checked against.
             val note = plan.record?.let { record.update(it, screen, typed, read) }.orEmpty()

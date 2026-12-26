@@ -1,5 +1,11 @@
 package com.dash.control
 
+import com.dash.agent.safety.SafetyLists
+import android.provider.Settings
+import android.app.PendingIntent
+import android.app.NotificationManager
+import android.app.NotificationChannel
+import android.app.Notification
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.InputMethod
 import android.app.KeyguardManager
@@ -13,9 +19,11 @@ import android.view.accessibility.*
 import android.view.inputmethod.EditorInfo
 import com.dash.MainActivity
 import com.dash.StartWidget
+import com.dash.R
 
 class DashWindows : AccessibilityService() {
     companion object {
+        private const val PAYMENT_NOTICE = 41
         var instance: DashWindows? = null
             private set
     }
@@ -61,14 +69,31 @@ class DashWindows : AccessibilityService() {
             DashForeground.active?.contentAt = SystemClock.elapsedRealtime()
             return
         }
+        // Payment apps refuse to run while another app can read or capture the screen, open session or not.
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            event.packageName?.toString() in SafetyLists.paymentPackages) return stepAside(event.packageName.toString())
         val active = DashForeground.active ?: return
         // A banner that comes and goes between two looks at the windows still sends this.
         if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) active.windowsMoved()
-        // Checked from the event too: a payment screen can hide its window contents from target().
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
-            active.endForPayment(event.packageName?.toString())) return
         if (event.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START) active.interruptInput()
         active.observe()
+    }
+
+    /**
+     * Ends any session and switches Dash Controls off, so the payment app finds nothing reading or capturing the
+     * screen. Android does not let an app switch its own service back on: the notice leads the owner to the switch.
+     */
+    private fun stepAside(app: String) {
+        DashForeground.active?.endForPayment(app)
+        val notices = getSystemService(NotificationManager::class.java)!!
+        notices.createNotificationChannel(NotificationChannel("payment", getString(R.string.payment_channel), NotificationManager.IMPORTANCE_DEFAULT))
+        val settings = PendingIntent.getActivity(this, 0, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), PendingIntent.FLAG_IMMUTABLE)
+        // Without the notification permission this does nothing; the switch-off still happens.
+        notices.notify(PAYMENT_NOTICE, Notification.Builder(this, "payment").setSmallIcon(R.drawable.notification_cursor)
+            .setContentTitle(getString(R.string.payment_off_title)).setContentText(getString(R.string.payment_off_text))
+            .setStyle(Notification.BigTextStyle().bigText(getString(R.string.payment_off_text)))
+            .setContentIntent(settings).setAutoCancel(true).build())
+        disableSelf()
     }
 
     // The non-interactive pill outlives the foreground session.

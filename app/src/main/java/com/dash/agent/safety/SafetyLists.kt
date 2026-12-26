@@ -16,6 +16,15 @@ object SafetyLists {
         "in.org.npci.upiapp",                     // BHIM
         "com.google.android.apps.walletnfcrel",   // Google Wallet
         "money.super.payments",                   // super.money
+        "com.nextbillion.groww",                  // Groww
+        "com.sbi.lotusintouch",                   // YONO SBI
+        "com.sbi.upi",                            // BHIM SBI Pay
+        "com.snapwork.hdfc",                      // HDFC Bank
+        "com.csam.icici.bank.imobile",            // iMobile ICICI
+        "com.axis.mobile",                        // Axis Mobile
+        "com.msf.kbank.mobile",                   // Kotak
+        "com.mobikwik_new",                       // MobiKwik
+        "com.freecharge.android",                 // Freecharge
         "com.dreamplug.androidapp",               // CRED
     )
 

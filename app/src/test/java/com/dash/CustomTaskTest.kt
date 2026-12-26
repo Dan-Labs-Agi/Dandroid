@@ -226,6 +226,23 @@ class CustomTaskTest {
         assertTrue(requests[1].getString("previous_result").contains("No picture"))
     }
 
+    @Test fun withEyesANameNoControlHasGetsOneMoreTryWithThePictureBeforeGivingUp() {
+        val bad = """{"action":"tap","label":"Compose"}"""
+        val spot = """{"action":"tap_at","x":100,"y":100,"label":"compose button"}"""
+        val finish = """{"action":"finish","success":true,"message":"Done."}"""
+        fun task(replies: ArrayDeque<String>, moves: MutableList<CustomDecision.Move>, seen: MutableList<JSONObject>) =
+            CustomTask({ _, _ -> replies.removeFirst() }, { first }, { _, move -> moves += move; ActResult(null) }).apply {
+                shoot = { CustomTask.Shot(byteArrayOf(1), 576, 1280) }
+                show = { _, input, _ -> seen += JSONObject(input); replies.removeFirst() }
+            }
+        val moves = mutableListOf<CustomDecision.Move>(); val seen = mutableListOf<JSONObject>()
+        runBlocking { task(ArrayDeque(listOf(bad, bad, spot, finish)), moves, seen).run("Write a mail") }
+        assertEquals("compose button", moves.single().name)
+        assertTrue(seen[0].getString("previous_result").contains("tap_at"))
+        // Only one extra try: names that stay wrong still end the request.
+        assertThrows(LiveError::class.java) { runBlocking { task(ArrayDeque(List(6) { bad }), mutableListOf(), mutableListOf()).run("Write a mail") } }
+    }
+
     @Test fun aPictureIsCheckedBeforeItIsTakenAndAgainBeforeItIsSent() = runBlocking {
         val jpeg = byteArrayOf(1, 2, 3)
         var taken = 0
@@ -1195,7 +1212,7 @@ class CustomTaskTest {
         }
         // Two bad replies cost one goal, not the request. It ends when no goal is left to try.
         val bad = "failed: two replies Dash could not use"
-        assertEquals("The custom model did not return one valid Dash action. Not done: b ($bad); c ($bad). Done: a.", stops("no", "no", "no", "no"))
+        assertEquals("Dash could not work out what to tap here. Say it another way. Not done: b ($bad); c ($bad). Done: a.", stops("no", "no", "no", "no"))
         // A finish that says no is believed at once, and its reason comes first.
         val phone = Phone()
         val refusal = listOf("""{"action":"wait","record":{"goals":["a","b"]}}""", """{"action":"finish","success":false,"message":"That needs a payment."}""")

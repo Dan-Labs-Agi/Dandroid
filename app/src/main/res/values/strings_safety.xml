@@ -56,4 +56,7 @@
     <string name="openai_key_saved">Key saved</string>
     <string name="openai_key_clear">Remove</string>
     <string name="openai_key_cleared">Key removed</string>
+    <string name="payment_channel">Payment apps</string>
+    <string name="payment_off_title">Dash switched itself off for your payment</string>
+    <string name="payment_off_text">Nothing of Dash is reading or capturing the screen. When you are done, tap here and switch Dash Controls back on.</string>
 </resources>
