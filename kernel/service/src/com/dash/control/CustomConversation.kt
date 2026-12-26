@@ -16,10 +16,14 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
+import java.security.MessageDigest
 import java.util.Collections
+
+/** How a route or a request is named on disk: unlike [String.hashCode], two texts never share one. */
+internal fun sha256(text: String): String =
+    MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
 
 /** Text-only, process-local memory for the currently selected custom model. */
 internal class CustomConversation(
@@ -37,6 +41,8 @@ internal class CustomConversation(
                 .trimEnd('/'),
             endpoint.model,
         )
+
+        val key by lazy { sha256(toString()) }
     }
 
     // Session identity is an epoch: clearing or changing routes never reuses an old session.
@@ -76,20 +82,29 @@ internal class CustomConversation(
 
     /** What the owner asked Dash to remember. Null without a place to keep it. */
     fun memory(endpoint: CustomEndpoint): Memory? =
-        store?.let { Memory(it.resolveSibling(FACTS), Route(endpoint).toString().hashCode()) }
+        store?.let { Memory(it.resolveSibling(FACTS), Route(endpoint).key) }
 
-    /** Removes every turn, in this session and kept on the phone, that says one of [values]. */
-    fun forget(values: Collection<String>): Unit = synchronized(lock) {
-        if (values.isEmpty()) return@synchronized
-        fun says(text: String) = values.any { text.contains(it, true) }
-        session?.remove { says(it.user) || says(it.reply) }
+    /**
+     * Removes, in this session and kept on the phone, the turn each of [facts] was learned from, and every turn of
+     * the same route that says its value as a whole word. A value too short to be told apart takes only its source.
+     */
+    fun forget(facts: Collection<Memory.Fact>): Unit = synchronized(lock) {
+        if (facts.isEmpty()) return@synchronized
+        val words = facts.filter { it.value.length >= MIN_FORGET }.map {
+            it.route to Regex("(?<![\\p{L}\\p{M}\\p{N}])${Regex.escape(it.value)}(?![\\p{L}\\p{M}\\p{N}])", RegexOption.IGNORE_CASE)
+        }
+        fun gone(route: String, user: String, reply: String) =
+            facts.any { it.route == route && it.source == sha256(user) } ||
+                words.any { (of, word) -> of == route && (word.containsMatchIn(user) || word.containsMatchIn(reply)) }
+        session?.let { active -> active.remove { gone(active.route.key, it.user, it.reply) } }
         val kept = store?.takeIf { it.exists() } ?: return@synchronized
         runCatching {
             // A line that cannot be read is dropped too: it may hold the value.
             kept.writeText(kept.readLines().filter { line ->
                 runCatching {
                     val turn = Json.parseToJsonElement(line) as JsonObject
-                    listOf("u", "r").none { says(turn.getValue(it).jsonPrimitive.content) }
+                    fun field(name: String) = turn.getValue(name).jsonPrimitive.content
+                    gone(field("m"), field("u"), field("r")) == false
                 }.getOrDefault(false)
             }.joinToString("") { "$it\n" })
         }
@@ -104,11 +119,11 @@ internal class CustomConversation(
     /** For a phone request: the last few requests, and older ones that share a word with [task]. */
     fun recall(endpoint: CustomEndpoint, task: String): List<Turn> = synchronized(lock) {
         val kept = store ?: return@synchronized transcript(endpoint)
-        val route = Route(endpoint).toString().hashCode()
+        val route = Route(endpoint).key
         // ponytail: the whole file is read for each request; index it if that ever shows in the timings.
         val all = runCatching { kept.readLines() }.getOrDefault(emptyList()).mapNotNull { line ->
             runCatching { Json.parseToJsonElement(line) as JsonObject }.getOrNull()
-                ?.takeIf { it["m"]?.jsonPrimitive?.intOrNull == route }
+                ?.takeIf { it["m"]?.jsonPrimitive?.content == route }
                 ?.let { Turn(it.getValue("u").jsonPrimitive.content, it.getValue("r").jsonPrimitive.content) }
         }
         // Marks are part of a word: without them Hindi and Kannada break apart at every vowel sign.
@@ -120,7 +135,7 @@ internal class CustomConversation(
     private fun keep(route: Route, turn: Turn) {
         val kept = store ?: return
         runCatching {
-            kept.appendText(buildJsonObject { put("m", route.toString().hashCode()); put("u", turn.user); put("r", turn.reply) }.toString() + "\n")
+            kept.appendText(buildJsonObject { put("m", route.key); put("u", turn.user); put("r", turn.reply) }.toString() + "\n")
             if (kept.length() > MAX_STORE) kept.writeText(kept.readLines().let { it.drop(it.size / 4) }.joinToString("\n", postfix = "\n"))
         }
     }
@@ -273,6 +288,7 @@ internal class CustomConversation(
         private const val RECENT = 6
         private const val RELATED = 4
         private const val MAX_STORE = 4_000_000L
+        private const val MIN_FORGET = 3
         private const val CHAT_SYSTEM = SYSTEM + "Answer the current user message as plain text."
         private const val DRAFT_SYSTEM = SYSTEM +
             "Write an unsent email for the user to review. Return exactly one JSON object with string fields " +

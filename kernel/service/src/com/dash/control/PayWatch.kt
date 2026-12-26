@@ -41,6 +41,8 @@ class PayWatch : Service() {
         /** A screen that only flashes past on the way back into the payment app is not leaving it. */
         private const val SETTLE_MS = 2_000L
         private const val GIVE_UP_MS = 10 * 60_000L
+        /** How long before the watch started the payment app may already have been leaving. */
+        private const val EARLY_MS = 5_000L
 
         /** Screens a payment opens over itself without the owner having left it. */
         private val helpers = setOf(
@@ -101,10 +103,12 @@ class PayWatch : Service() {
     }
 
     /** What the usage events, oldest first, say is on the screen while [app]'s payment is waited out. */
-    internal class Screens(private val app: String, private val payment: Set<String>) {
-        /** Payment activities not yet stopped; true while resumed. In split screen one stays beside the other app. */
-        private val open = HashMap<String, Boolean>()
-        /** Without any word of [app]'s own screens there is no telling that it was left. */
+    internal class Screens(private val app: String, private val payment: Set<String>, private val started: Long) {
+        /** Several instances of one activity can be alive at once: each class is counted, not just named. */
+        private class Copies(var resumed: Int = 0, var paused: Int = 0)
+        /** Payment activities not yet stopped. In split screen one stays beside the other app. */
+        private val open = HashMap<String, Copies>()
+        /** Only [app] pausing or stopping around the time of this watch says that this payment was left. */
         private var seen = false
         private var front = app
         private var since = 0L
@@ -117,13 +121,23 @@ class PayWatch : Service() {
             if (pkg !in payment) return
             val key = "$pkg/$activity"
             when (type) {
-                UsageEvents.Event.ACTIVITY_RESUMED -> open[key] = true
-                UsageEvents.Event.ACTIVITY_PAUSED -> open[key] = false
-                // Stopped while resumed is an earlier copy of the same screen: the newer one stays.
-                UsageEvents.Event.ACTIVITY_STOPPED -> if (open[key] != true) open.remove(key)
+                // A paused copy coming back; with none paused, this is one more.
+                UsageEvents.Event.ACTIVITY_RESUMED -> open.getOrPut(key) { Copies() }.let {
+                    if (it.paused > 0) it.paused--
+                    it.resumed++
+                }
+                UsageEvents.Event.ACTIVITY_PAUSED -> open.getOrPut(key) { Copies() }.let {
+                    if (it.resumed > 0) it.resumed--
+                    it.paused++
+                }
+                // With none paused, the stop is an earlier copy's: the resumed ones stay.
+                UsageEvents.Event.ACTIVITY_STOPPED -> open[key]?.let {
+                    if (it.paused > 0) it.paused--
+                    if (it.resumed == 0 && it.paused == 0) open.remove(key)
+                }
                 else -> return
             }
-            if (pkg == app) seen = true
+            if (pkg == app && type != UsageEvents.Event.ACTIVITY_RESUMED && time >= started - EARLY_MS) seen = true
         }
 
         /** [inUse]: the screen is on and unlocked. */
@@ -134,7 +148,7 @@ class PayWatch : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var app = ""
     private var home: String? = null
-    private var from = 0L
+    private var started = 0L
     private var deadline = 0L
     private val poll = object : Runnable {
         override fun run() {
@@ -144,8 +158,9 @@ class PayWatch : Service() {
             }
             val now = System.currentTimeMillis()
             // Read whole each time, so an event recorded late is still read in its place.
-            val events = getSystemService(UsageStatsManager::class.java)!!.queryEvents(from, now)
-            val screens = Screens(app, SafetyLists.paymentPackages)
+            // From far enough back to see the payment screen that was opened before Dash stepped aside.
+            val events = getSystemService(UsageStatsManager::class.java)!!.queryEvents(started - GIVE_UP_MS, now)
+            val screens = Screens(app, SafetyLists.paymentPackages, started)
             val event = UsageEvents.Event()
             while (events?.getNextEvent(event) == true)
                 screens.see(event.eventType, event.packageName, event.className, event.timeStamp)
@@ -171,8 +186,7 @@ class PayWatch : Service() {
         this.app = app
         home = packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
             PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))?.activityInfo?.packageName
-        // Far enough back to see the payment screen that was opened before Dash stepped aside.
-        from = System.currentTimeMillis() - GIVE_UP_MS
+        started = System.currentTimeMillis()
         deadline = SystemClock.elapsedRealtime() + GIVE_UP_MS
         handler.removeCallbacks(poll)
         handler.postDelayed(poll, POLL_MS)

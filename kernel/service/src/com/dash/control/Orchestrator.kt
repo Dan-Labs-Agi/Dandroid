@@ -10,29 +10,31 @@ import java.io.File
  * What the owner told Dash to remember, one small file beside the conversation memory. A fact belongs to the
  * endpoint [route] it was learned with: no other endpoint is ever sent it.
  */
-internal class Memory(private val file: File, private val route: Int = 0) {
-    data class Fact(val id: Int, val key: String, val value: String, val used: Long, val route: Int)
+internal class Memory(private val file: File, private val route: String = "") {
+    /** [source]: the hash of the request the fact was learned from. */
+    data class Fact(val id: Int, val key: String, val value: String, val used: Long, val route: String, val source: String = "")
 
     fun facts(): List<Fact> = synchronized(LOCK) { load().filter { it.route == route } }
 
     /** [key] again replaces what was there. A secret, a long number or a long text is not kept. */
-    fun remember(key: String, value: String) {
+    fun remember(key: String, value: String, said: String = "") {
         val text = "$key: $value"
         if (key.isBlank() || value.isBlank() || text.length > MAX_CHARS || !CustomTask.allowed(text) || DIGITS.containsMatchIn(text)) return
         synchronized(LOCK) {
             val all = load()
             val old = all.firstOrNull { it.route == route && it.key.equals(key, true) }
-            val fact = Fact(old?.id ?: (all.maxOfOrNull { it.id } ?: 0) + 1, key, value, next(all), route)
+            val fact = Fact(old?.id ?: (all.maxOfOrNull { it.id } ?: 0) + 1, key, value, next(all), route,
+                if (said.isBlank()) "" else sha256(said.trim()))
             save((all.filter { it !== old } + fact).sortedByDescending { it.used }.take(MAX_FACTS))
         }
     }
 
-    /** The values that are now forgotten, so that whatever else holds them can be removed too. */
-    fun forget(ids: Collection<Int>): List<String> = synchronized(LOCK) {
+    /** The facts that are now forgotten, so that whatever else holds them can be removed too. */
+    fun forget(ids: Collection<Int>): List<Fact> = synchronized(LOCK) {
         val all = load()
         val gone = all.filter { it.route == route && it.id in ids }
         if (gone.isNotEmpty()) save(all - gone.toSet())
-        gone.map { it.value }
+        gone
     }
 
     /** The facts with [ids] as "key: value", counted as used now, so they are the last to be dropped. */
@@ -49,13 +51,13 @@ internal class Memory(private val file: File, private val route: Int = 0) {
     /** A missing or damaged file is an empty memory. */
     private fun load(): List<Fact> = runCatching {
         val all = JSONArray(file.readText())
-        List(all.length()) { all.getJSONObject(it).run { Fact(getInt("id"), getString("k"), getString("v"), getLong("used"), optInt("m")) } }
+        List(all.length()) { all.getJSONObject(it).run { Fact(getInt("id"), getString("k"), getString("v"), getLong("used"), optString("m"), optString("s")) } }
     }.getOrDefault(emptyList())
 
     /** A full disk loses the memory, never the request. */
     private fun save(all: List<Fact>) {
         runCatching {
-            file.writeText(JSONArray(all.map { JSONObject().put("id", it.id).put("k", it.key).put("v", it.value).put("used", it.used).put("m", it.route) }).toString())
+            file.writeText(JSONArray(all.map { JSONObject().put("id", it.id).put("k", it.key).put("v", it.value).put("used", it.used).put("m", it.route).put("s", it.source) }).toString())
         }
     }
 
@@ -74,9 +76,9 @@ internal class Memory(private val file: File, private val route: Int = 0) {
  */
 internal object Orchestrator {
     enum class Kind { IGNORE, ANSWER, DO }
-    /** [forgotten]: the values of the facts this request made Dash forget. */
+    /** [forgotten]: the facts this request made Dash forget. */
     data class Decision(val kind: Kind, val say: String = "", val goals: List<String> = emptyList(), val facts: List<String> = emptyList(),
-                        val forgotten: List<String> = emptyList())
+                        val forgotten: List<Memory.Fact> = emptyList())
 
     /** [spoken]: overheard talk can be ignored; something typed never is. Any failure means [Kind.DO], as before. */
     suspend fun decide(said: String, history: List<CustomConversation.Turn>, memory: Memory, spoken: Boolean,
@@ -115,7 +117,7 @@ internal object Orchestrator {
             val quote = (entry.opt("quote") as? String).orEmpty().trim()
             // Only what the owner has just said can become a fact: an earlier reply may carry text from a screen.
             if (quote.length < MIN_QUOTE || !said.contains(quote, true)) continue
-            memory.remember((entry.opt("k") as? String).orEmpty().trim(), (entry.opt("v") as? String).orEmpty().trim())
+            memory.remember((entry.opt("k") as? String).orEmpty().trim(), (entry.opt("v") as? String).orEmpty().trim(), said)
         }
         return Decision(kind, say, goals.takeIf { it.size > 1 }.orEmpty(), facts, forgotten)
     }

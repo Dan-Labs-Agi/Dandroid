@@ -19,9 +19,12 @@ class PayWatchTest {
         assertTrue(PayWatch.left("example.shop", payment))
     }
 
-    private fun over(vararg events: Pair<Int, String>, now: Long = 10_000, inUse: Boolean = true): Boolean {
-        val screens = PayWatch.Screens("example.bank", payment)
-        events.forEachIndexed { time, (type, app) -> screens.see(type, app, "Main", time.toLong()) }
+    private fun over(
+        vararg events: Pair<Int, String>, now: Long = 10_000, inUse: Boolean = true,
+        started: Long = 0, at: Long = 0,
+    ): Boolean {
+        val screens = PayWatch.Screens("example.bank", payment, started)
+        events.forEachIndexed { time, (type, app) -> screens.see(type, app, "Main", at + time) }
         return screens.over(now, inUse, "example.home")
     }
 
@@ -43,6 +46,23 @@ class PayWatchTest {
         // Locked or dark, only the home screen says the payment was left.
         assertTrue(over(opened, paused, home, stopped, inUse = false))
         assertFalse(over(opened, paused, shop, stopped, inUse = false))
+    }
+
+    @Test fun oneCopyOfAScreenDoesNotCloseAnother() {
+        val opened = RESUMED to "example.bank"
+        val paused = PAUSED to "example.bank"
+        val stopped = STOPPED to "example.bank"
+        val home = RESUMED to "example.home"
+        // Two instances side by side: one going away leaves the other.
+        assertFalse(over(opened, opened, paused, stopped, home))
+        assertTrue(over(opened, opened, paused, stopped, paused, stopped, home))
+    }
+
+    @Test fun anEarlierPaymentDoesNotEndThisWatch() {
+        val left = arrayOf(RESUMED to "example.bank", PAUSED to "example.bank",
+            RESUMED to "example.home", STOPPED to "example.bank")
+        assertFalse(over(*left, started = 60_000, now = 70_000))
+        assertTrue(over(*left, started = 60_000, at = 58_000, now = 70_000))
     }
 
     @Test fun switchingBackOnKeepsOtherServices() {

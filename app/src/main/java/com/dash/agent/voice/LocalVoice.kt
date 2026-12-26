@@ -46,6 +46,8 @@ internal object LocalVoice {
     private const val DOWNLOAD_MS = 10 * 60_000L
     /** The on-device languages installed, as of this session's start or a download that has finished since. */
     @Volatile private var installed: List<String> = emptyList()
+    /** Counts sessions, so a late answer meant for an earlier one is dropped. Main thread only. */
+    private var generation = 0
 
     fun onDeviceAvailable(context: Context) = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
 
@@ -90,6 +92,7 @@ internal object LocalVoice {
     suspend fun sessionLocale(context: Context): Locale = try {
         // Models come and go, so nothing found for an earlier session is taken on trust.
         installed = emptyList()
+        val session = ++generation
         if (onDeviceAvailable(context)) {
             val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
             var fetching = false
@@ -101,13 +104,13 @@ internal object LocalVoice {
                         checkSupport(context, recognizer, intent) { if (answer.isActive) answer.resume(it) }
                     }
                 }
-                if (support != null) {
+                if (support != null && session == generation) {
                     installed = support.installedOnDeviceLanguages
                     // Without its model a language is heard badly or not at all: ask Android to fetch it.
                     // It is Android's own download and nothing said is sent anywhere.
                     val wanted = toFetch(installed, support.supportedOnDeviceLanguages)
                     if (wanted.isNotEmpty()) {
-                        fetch(context, recognizer, intent, wanted)
+                        fetch(context, recognizer, intent, wanted, session)
                         fetching = true
                     }
                 }
@@ -129,7 +132,7 @@ internal object LocalVoice {
         })
 
     /** Asks for the models of [tags], reads what is installed again as each arrives, and destroys [recognizer]. */
-    private fun fetch(context: Context, recognizer: SpeechRecognizer, intent: Intent, tags: List<String>) {
+    private fun fetch(context: Context, recognizer: SpeechRecognizer, intent: Intent, tags: List<String>, session: Int) {
         val main = Handler(Looper.getMainLooper())
         var pending = tags.size
         var destroyed = false
@@ -144,7 +147,7 @@ internal object LocalVoice {
             else recognizer.triggerModelDownload(wanted, context.mainExecutor, object : ModelDownloadListener {
                 override fun onSuccess() {
                     if (!destroyed) checkSupport(context, recognizer, intent) { support ->
-                        if (support != null) installed = support.installedOnDeviceLanguages
+                        if (support != null && session == generation) installed = support.installedOnDeviceLanguages
                         over()
                     }
                 }

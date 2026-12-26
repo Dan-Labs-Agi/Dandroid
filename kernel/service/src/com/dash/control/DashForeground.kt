@@ -343,8 +343,11 @@ class DashForeground : android.app.Service() {
         steps.add("custom session: interrupted by the wake word")
         transcript.add("interrupt", "text" to said, "language" to heardLanguage)
         running?.cancel()
+        // Nothing interrupted over a private screen is remembered. A screen that cannot be read counts as private.
+        val open = runCatching { customSensitivity(ScreenReader.look(ax, Rect(screen)).info) }.getOrNull() ==
+            CloudGate.Sensitivity.NOT_SENSITIVE
         // What was being done travels with the correction, so "go down" or "search this instead" make sense.
-        customEndpoint?.let { endpoint -> working?.let { CustomConversation.active.taskMemory(endpoint)(it,
+        customEndpoint?.takeIf { open }?.let { endpoint -> working?.let { CustomConversation.active.taskMemory(endpoint)(it,
             "The owner stopped this before it finished, to correct or guide it. If the next request reads as a correction, carry this one on with that change.") } }
         follow(session.interrupt(said, SystemClock.elapsedRealtime()))
     }

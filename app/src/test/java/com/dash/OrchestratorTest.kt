@@ -24,7 +24,8 @@ class OrchestratorTest {
     private val memory = Memory(file)
 
     private fun decide(reply: String, said: String = "Open Clock", spoken: Boolean = true,
-                       history: List<CustomConversation.Turn> = emptyList(), sent: MutableList<JSONObject> = mutableListOf()) =
+                       history: List<CustomConversation.Turn> = emptyList(), sent: MutableList<JSONObject> = mutableListOf(),
+                       memory: Memory = this.memory) =
         runBlocking { Orchestrator.decide(said, history, memory, spoken) { _, input -> sent += JSONObject(input); reply } }
 
     private fun keys() = memory.facts().map { "${it.key}=${it.value}" }.toSet()
@@ -115,12 +116,34 @@ class OrchestratorTest {
         remember("I live in Mysuru", "Noted.")
         remember("Where am I?", "In MYSURU.")
         remember("Open Clock", "Done.")
+        val memory = conversation.memory(endpoint)!!
         memory.remember("city", "Mysuru")
-        val decision = decide("""{"kind":"answer","say":"Forgotten.","forget":[${memory.facts().single().id}]}""", "Forget my city")
-        assertEquals(listOf("Mysuru"), decision.forgotten)
+        val decision = decide("""{"kind":"answer","say":"Forgotten.","forget":[${memory.facts().single().id}]}""", "Forget my city",
+            memory = memory)
+        assertEquals(listOf("Mysuru"), decision.forgotten.map { it.value })
         conversation.forget(decision.forgotten)
         assertEquals(listOf("Open Clock"), conversation.transcript(endpoint).map { it.user })
         assertEquals(listOf("Open Clock"), conversation.recall(endpoint, "Mysuru").map { it.user })
+    }
+
+    @Test fun aShortValueTakesOnlyTheTurnItWasLearnedFrom() {
+        val conversation = CustomConversation().apply { store = File(folder, "memory.jsonl") }
+        val endpoint = CustomEndpoint(CustomApi.OPENAI, "https://gateway.example/v1", "test-model", "")
+        val remember = conversation.taskMemory(endpoint)
+        remember("Call me M", "Noted.")
+        remember("Play song M", "Done.")
+        val memory = conversation.memory(endpoint)!!
+        memory.remember("nickname", "M", "Call me M")
+        conversation.forget(memory.forget(memory.facts().map { it.id }))
+        assertEquals(listOf("Play song M"), conversation.transcript(endpoint).map { it.user })
+        assertEquals(listOf("Play song M"), conversation.recall(endpoint, "song").map { it.user })
+    }
+
+    @Test fun routesWithTheSameHashCodeShareNoFacts() {
+        val conversation = CustomConversation().apply { store = File(folder, "memory.jsonl") }
+        fun at(path: String) = conversation.memory(CustomEndpoint(CustomApi.OPENAI, "https://gateway.example/$path", "test-model", ""))!!
+        at("Aa").remember("city", "Mysuru")
+        assertTrue(at("BB").facts().isEmpty())
     }
 
     @Test fun theLeastRecentlyUsedFactGoesWhenTheMemoryIsFull() {
