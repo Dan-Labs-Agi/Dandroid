@@ -89,6 +89,8 @@ class DashForeground : android.app.Service() {
         /** A session that listens, runs what it heard and listens again until it is stopped. */
         internal const val CUSTOM_VOICE = "com.dash.control.CUSTOM_VOICE"
         private const val TALK = "talk"
+        internal const val RESUMED = "resumed"
+        private const val RESUME_MS = 15 * 60_000L
         private const val CUSTOM_TICK_MS = 250L
         /** How long the orchestrator may take before the request is simply carried out. */
         private const val DECIDE_MS = 2_500L
@@ -224,11 +226,22 @@ class DashForeground : android.app.Service() {
                 if (microphone) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
         } else ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
             if (task.isEmpty()) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
-        startForeground(1, when {
+        val notice = when {
             mock -> note(getString(R.string.offline_active), task)
             custom -> note(getString(R.string.custom_task_title), getString(R.string.custom_task_stop))
             else -> note(getString(R.string.session_active), "Tap to stop sharing and control")
-        }, type)
+        }
+        try {
+            startForeground(1, notice, type)
+        } catch (e: SecurityException) {
+            // Android may refuse the microphone to a session nobody tapped for. A started service must still show itself.
+            Log.w("Dash", "No microphone for this start", e)
+            startForeground(1, notice, type and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE.inv())
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            PayWatch.askTap(this)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         current.value = this
         CoroutineScope(Dispatchers.IO).launch { runCatching { AppLauncher.load(applicationContext) } }
         registerReceiver(locked, IntentFilter().apply {
@@ -245,7 +258,7 @@ class DashForeground : android.app.Service() {
             if (voice && !microphone) {
                 end(getString(R.string.custom_task_no_microphone).also(MainActivity::offerTyping))
             } else if (custom) {
-                startCustom(task, voice)
+                startCustom(task, voice, intent.getBooleanExtra(RESUMED, false))
             } else {
                 peer = DashPeer(this, provider, task, checkNotNull(projection), screen.width() to screen.height())
                     .also { it.start() }
@@ -261,7 +274,7 @@ class DashForeground : android.app.Service() {
         return START_NOT_STICKY
     }
 
-    private fun startCustom(task: String, voice: Boolean) {
+    private fun startCustom(task: String, voice: Boolean, resumed: Boolean) {
         // A debug build's stand-in recognizer keeps the on-device path.
         val cloud = voice && hear == null && com.dash.BuildConfig.SARVAM_API_KEY.isNotBlank()
         val session = CustomSession(voice, cloud).also { custom = it }
@@ -280,9 +293,9 @@ class DashForeground : android.app.Service() {
                 val opened = DashEars(this@DashForeground, com.dash.BuildConfig.SARVAM_API_KEY, ::keyterms, hearing)
                 ears = opened
                 if (!opened.start()) return@launch end(getString(R.string.custom_task_no_microphone).also(MainActivity::offerTyping))
-                opened.capture()
+                if (!resumed) opened.capture()
             }
-            follow(if (voice) session.startVoice(SystemClock.elapsedRealtime()) else session.startTask(task))
+            follow(if (voice) session.startVoice(SystemClock.elapsedRealtime(), resumed) else session.startTask(task))
             if (!voice) return@launch
             val audio = getSystemService(AudioManager::class.java)!!
             while (true) {
@@ -325,6 +338,8 @@ class DashForeground : android.app.Service() {
             val session = custom ?: return
             heardLanguage = language
             if (session.addressed(text)) transcript.add("heard", "text" to text, "language" to language)
+            // Debug builds only: the first words, enough to see how the wake word was spelt.
+            else transcript.add("not for Dash", "text" to text.split(' ').take(3).joinToString(" "), "language" to language)
             follow(session.said(text))
         }
 
@@ -797,6 +812,8 @@ class DashForeground : android.app.Service() {
     /** Payment apps refuse to work while the screen is shared, so the whole session stops. */
     internal fun endForPayment(app: String?): Boolean {
         if (active !== this || app !in SafetyLists.paymentPackages) return false
+        // Only a session that was listening comes back, and only soon: see DashWindows.onServiceConnected.
+        if (custom?.loop == true) DashWindows.resumeBy = SystemClock.elapsedRealtime() + RESUME_MS
         end(getString(R.string.session_payment))
         return true
     }

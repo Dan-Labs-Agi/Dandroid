@@ -49,11 +49,13 @@ internal class CustomSession(val loop: Boolean, private val woken: Boolean = fal
     /** The time of the last [tick] or [partial], for [heard], which is told none. */
     private var clock = 0L
 
-    /** The owner tapped Start. */
-    fun startVoice(now: Long): Step {
+    /** The owner tapped Start. [resumed]: Dash came back by itself instead, so even the first command needs the wake word. */
+    fun startVoice(now: Long, resumed: Boolean = false): Step {
         if (state != State.STARTING) return Step.None
         if (woken) {
-            // The first command needs no wake word.
+            // After a tap the first command needs no wake word.
+            named = resumed
+            standby = resumed
             state = State.LISTENING
             quietSince = now
             return Step.Idle
@@ -270,7 +272,10 @@ internal class CustomSession(val loop: Boolean, private val woken: Boolean = fal
                 "(?:dani|danny|dany|danni|denny|daniel|dash|दानी|डैनी|डेनी|ದಾನಿ|ಡ್ಯಾನಿ)(?![$WORD])[^$WORD]*",
             RegexOption.IGNORE_CASE,
         )
-        private val DONNY = Regex("^[^$WORD]*(?:hey|hi)[^$WORD]+donny(?![$WORD])[^$WORD]*", RegexOption.IGNORE_CASE)
+        /** More spellings, taken only after the phone's own detector has heard the wake word: "He Dani gaana chalao". */
+        private val DONNY = Regex("^[^$WORD]*(?:hey|hi|he|hay|हे|ए|ಹೇ)[^$WORD]+" +
+            "(?:dani|danny|dany|donny|dhani|daani|dhanni|दानी|डैनी|डेनी|डानी|धानी|ज्ञानी|ದಾನಿ|ಡ್ಯಾನಿ|ಡಾನಿ|ಡೇನಿ)(?![$WORD])[^$WORD]*",
+            RegexOption.IGNORE_CASE)
         private val STOP = setOf("stop", "cancel", "stop it", "wait", "enough", "ruk", "ruk jao", "bas",
             "रुको", "रहने दो", "बस", "ನಿಲ್ಲಿಸು", "ಸಾಕು", "ನಿಲ್ಲು")
         private val PUNCTUATION = charArrayOf(' ', '.', ',', '!', '?', '।', '॥')

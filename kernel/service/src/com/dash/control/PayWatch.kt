@@ -90,6 +90,14 @@ class PayWatch : Service() {
                 notice(context, R.string.payment_off_title, R.string.payment_off_text).setAutoCancel(true).build())
         }
 
+        /** Dash is on again but Android wants a tap before it may listen. */
+        fun askTap(context: Context) {
+            context.getSystemService(NotificationManager::class.java)!!.notify(PAYMENT_NOTICE,
+                notice(context, R.string.payment_back_title, R.string.payment_tap_text).setAutoCancel(true)
+                    .setContentIntent(PendingIntent.getActivity(context, 1, Intent(context, com.dash.MainActivity::class.java),
+                        PendingIntent.FLAG_IMMUTABLE)).build())
+        }
+
         private fun notice(context: Context, title: Int, text: Int): Notification.Builder {
             context.getSystemService(NotificationManager::class.java)!!.createNotificationChannel(NotificationChannel(
                 "payment", context.getString(R.string.payment_channel), NotificationManager.IMPORTANCE_DEFAULT))

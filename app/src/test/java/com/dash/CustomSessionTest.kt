@@ -240,4 +240,13 @@ class CustomSessionTest {
         // Nothing to cut into once it is listening again, and a single typed task is never interrupted.
         assertEquals(CustomSession.Step.None, session.interrupt("go down", 30))
     }
+
+    @Test fun aSessionThatCameBackAfterAPaymentRunsNothingWithoutTheWakeWord() {
+        val session = CustomSession(loop = true, woken = true)
+        session.startVoice(0, resumed = true)
+        assertEquals(CustomSession.Step.Idle, session.said("open Spotify"))
+        session.wake(10)
+        // As Sarvam wrote it for a Hindi voice.
+        assertEquals(CustomSession.Step.Run("gaana chalao."), session.said("He Dani gaana chalao."))
+    }
 }

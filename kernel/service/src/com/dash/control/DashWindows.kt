@@ -24,6 +24,8 @@ class DashWindows : AccessibilityService() {
     companion object {
         var instance: DashWindows? = null
             private set
+        /** Until when a voice session that a payment app ended is started again on connecting. */
+        internal var resumeBy = 0L
     }
     // A UPI app installed while Dash Controls is on counts from then, not from the next connect.
     private val installed = object : BroadcastReceiver() {
@@ -51,6 +53,15 @@ class DashWindows : AccessibilityService() {
             MainActivity.update()
             // Android restarts this service after the app is killed: bring the glasses back too.
             com.dash.glasses.GlassesService.resume(this)
+            if (SystemClock.elapsedRealtime() < resumeBy) {
+                resumeBy = 0L
+                try {
+                    startForegroundService(Intent(this, DashForeground::class.java).setAction(DashForeground.CUSTOM_VOICE)
+                        .putExtra(DashForeground.RESUMED, true))
+                } catch (e: IllegalStateException) {
+                    PayWatch.askTap(this)
+                }
+            }
         } catch (e: RuntimeException) {
             // A startup side effect must not crash this service. Android will not rebind it until toggled.
             android.util.Log.w("Dash", "Dash Controls connected, but startup refresh failed", e)

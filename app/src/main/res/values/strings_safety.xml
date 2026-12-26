@@ -61,5 +61,6 @@
     <string name="payment_off_text">Nothing of Dash is reading or capturing the screen. When you are done, tap here and switch Dash Controls back on.</string>
     <string name="payment_watch_text">Nothing of Dash is reading or capturing the screen. Dash comes back by itself when you leave the payment app.</string>
     <string name="payment_back_title">Dash is back</string>
+    <string name="payment_tap_text">Tap here, then Start, so that Dash can listen again.</string>
     <string name="payment_back_text">Dash Controls is on again.</string>
 </resources>
