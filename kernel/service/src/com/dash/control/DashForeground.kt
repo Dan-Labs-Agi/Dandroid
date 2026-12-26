@@ -550,7 +550,7 @@ class DashForeground : android.app.Service() {
         jpeg?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size, size) }
         // A point in the picture is only a point on the screen when the window is the whole screen.
         val whole = size.outWidth > 0 && kotlin.math.abs(size.outHeight * this.screen.width() - size.outWidth * this.screen.height()) <= this.screen.height() * 4
-        steps.add("custom task: picture ${if (jpeg == null || !whole) "not sent" else "sent, ${jpeg.size / 1024} KB"}")
+        steps.add("custom task: picture ${if (jpeg == null) "not sent (none taken)" else if (!whole) "not sent (window is not the whole screen)" else "sent, ${jpeg.size / 1024} KB"}")
         return if (jpeg != null && whole) CustomTask.Shot(jpeg, size.outWidth, size.outHeight) else null
     }
 

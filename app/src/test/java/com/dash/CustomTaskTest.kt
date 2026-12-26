@@ -212,6 +212,17 @@ class CustomTaskTest {
         assertTrue(input.has("picture"))
     }
 
+    @Test fun aPictureThatCannotBeHadIsNotAskedForOverAndOver() {
+        val requests = mutableListOf<JSONObject>()
+        val task = CustomTask({ _, input -> requests += JSONObject(input); """{"action":"look"}""" }, { first }, { _, _ -> ActResult(null) })
+        task.shoot = { null }
+        task.show = { _, _, _ -> error("no picture was taken") }
+        assertThrows(LiveError::class.java) { runBlocking { task.run("Start the game") } }
+        assertTrue(requests.size.toString(), requests.size <= 4)
+        assertFalse(requests[1].has("can_look"))
+        assertTrue(requests[1].getString("previous_result").contains("No picture"))
+    }
+
     @Test fun aPictureIsCheckedBeforeItIsTakenAndAgainBeforeItIsSent() = runBlocking {
         val jpeg = byteArrayOf(1, 2, 3)
         var taken = 0

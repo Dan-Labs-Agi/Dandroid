@@ -624,6 +624,8 @@ internal class CustomTask(
         var shared = false
         // The model asked to see the screen, or its last tap was placed on a picture.
         var looking = false
+        // A picture was asked for and could not be had: the model is not offered it again until something else ran.
+        var blind = false
         // App names that were refused, so the same one is not tried again, and the close names for the next request.
         val noApp = mutableSetOf<String>()
         var similar: List<String>? = null
@@ -686,10 +688,14 @@ internal class CustomTask(
             // A screen with nothing to read is looked at without being asked: the model could only guess at it.
             val shot = if (show != null && (looking || screen.texts.isEmpty() && screen.elements.isEmpty())) shoot?.invoke(screen) else null
             val size = shot?.let { it.width to it.height }
+            if (looking && shot == null) {
+                blind = true; looking = false
+                previous = "No picture of this screen can be had now. Use the controls and text, or go back."
+            }
             val plan = try {
                 CustomDecision.parse(try {
                     val input = screen.input(task, previous, history, since, taps, done, record, passed.also { passed = emptySet() }, similar.also { similar = null }, known,
-                        canLook = shoot != null && shot == null, picture = size)
+                        canLook = shoot != null && shot == null && !blind, picture = size)
                     withTimeout(left) {
                         if (shot != null) return@withTimeout show!!.invoke(SYSTEM, input, shot.jpeg)
                         // An endpoint that will not take the shape must not cost the request: it is asked plainly, as before.
@@ -739,8 +745,14 @@ internal class CustomTask(
             if (plan.first is CustomDecision.Look) {
                 // Looking counts as a step, so a request cannot look for ever.
                 if (shoot == null || ++executed >= MAX_STEPS) throw LiveError("Dash could not see enough of this screen." + record.summary())
-                looking = true
-                previous = "The picture of the screen is with this request."
+                // Asked for again after it could not be had: that is no progress on this route.
+                if (blind) {
+                    stuck("Dash could not see enough of this screen.")
+                    previous = "No picture of this screen can be had. $reroute"; reroute = null
+                } else {
+                    looking = true
+                    previous = "The picture of the screen is with this request."
+                }
                 continue
             }
             // Once every goal is settled the request is over: whatever else the reply planned is not run.
@@ -773,6 +785,7 @@ internal class CustomTask(
             }
             since = null
             looking = move.name != null
+            blind = false
             val later = plan.later.iterator()
             val seen = linkedSetOf<String>()
             // For a scroll that looks for a name: how often it ran, when it began and the screen it began on.
