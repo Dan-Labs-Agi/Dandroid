@@ -391,7 +391,8 @@ class DashForeground : android.app.Service() {
                     else act(move.action, "", "", null, snapshot, move.target, fast)
                     acted = if (result.problem == null) snapshot to move.action else null
                     keyboardExpected = CustomTask.keyboardExpected(move, waiting)
-                    steps.add("custom task: action ${result.refusal?.let { "refused (${it.name.lowercase()})" } ?: "delivered"}, " +
+                    // "other" is nearly always Android saying no to the action itself, so the log names the kind of action.
+                    steps.add("custom task: action ${result.refusal?.let { "refused (${it.name.lowercase()}${if (it == Refusal.OTHER) ", " + when (move.action) { is Action.Scroll -> "scroll"; is Action.InputText -> "type"; else -> "press" } else ""})" } ?: "delivered"}, " +
                         "act ${SystemClock.elapsedRealtime() - began} ms${if (fast) " in sequence" else ""} ($actParts)")
                     if (result.problem == null && !delivered) {
                         delivered = true

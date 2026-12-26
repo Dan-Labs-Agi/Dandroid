@@ -28,7 +28,7 @@ internal data class CustomScreen(val window: Long, val app: String, val texts: L
     /** [since]: the screen the previous action ran on, when it ran. The model then sees what that action changed. */
     fun input(task: String, previous: String, history: List<CustomConversation.Turn> = emptyList(),
               since: CustomScreen? = null, taps: Map<Element, Int> = emptyMap(),
-              done: List<String> = emptyList(), record: TaskRecord? = null): String = JSONObject()
+              done: List<String> = emptyList(), record: TaskRecord? = null, passed: Collection<String> = emptySet()): String = JSONObject()
         .put("task", task).put("previous_result", previous)
         .put("prior_conversation", JSONArray().apply {
             history.forEach { put(JSONObject().put("earlier_request", it.user).put("earlier_reply", it.reply)) }
@@ -36,6 +36,8 @@ internal data class CustomScreen(val window: Long, val app: String, val texts: L
         // Every action that ran for this request, in order. Tapped labels came from a screen, so it is untrusted too.
         .put("untrusted_screen", JSONObject().put("actions_done_so_far", JSONArray(done))
             .apply { record?.json()?.let { put("task_record", it) } }
+            // What a search that reached the end of a list scrolled past, so the model can pick the name that is there.
+            .apply { if (passed.isNotEmpty()) put("names_passed_by_search", JSONArray(passed.take(MAX_PASSED).map { it.take(40) })) }
             .put("app", app).put("text", JSONArray(texts))
             .put("controls", JSONArray().apply {
                 elements.forEachIndexed { index, e -> put(JSONObject().put("ref", index + 1)
@@ -149,6 +151,7 @@ internal data class CustomScreen(val window: Long, val app: String, val texts: L
 
     companion object {
         const val MAX_CONTROLS = 40
+        private const val MAX_PASSED = 50
         private const val TIME = "[-−]?\\d{1,3}(?::\\d{2}){1,2}"
         private const val SPOKEN = "(?:\\d+ (?:hours?|minutes?|seconds?)(?:, | and | )?)+"
         /** `1:05`, `1:05 / 3:40`, or `1 minute 5 seconds of 3 minutes 40 seconds`, and nothing else. */
@@ -470,6 +473,10 @@ internal class CustomTask(
         var cut = false
         // How often each control was tapped on the page now showing. The model has no other memory of it.
         val taps = mutableMapOf<Element, Int>()
+        // The names the last search scrolled past, for the one request after it.
+        var passed: Collection<String> = emptySet()
+        // Searches that reached the end of their list without the name, with every name they passed on the way.
+        val missed = mutableMapOf<Triple<String, Action.Direction, String>, Set<String>>()
         // What ran for this request, in order. Without it the model repeats a finished part after a Back or a new page.
         val done = mutableListOf<String>()
         val record = TaskRecord()
@@ -485,6 +492,7 @@ internal class CustomTask(
             position = record.position
             asked = false
             done.clear()
+            missed.clear()
             executed = 0; idle = 0; refused = 0
         }
         // A goal without progress gets another route or is given up. With no goal left to try, the task stops.
@@ -500,7 +508,7 @@ internal class CustomTask(
             // nothing is lost. Any other failure of the endpoint, and a reply it blocked, ends the task as before.
             val plan = try {
                 CustomDecision.parse(try {
-                    withTimeout(left) { (brief?.takeIf { cut } ?: complete)(SYSTEM, screen.input(task, previous, history, since, taps, done, record)) }
+                    withTimeout(left) { (brief?.takeIf { cut } ?: complete)(SYSTEM, screen.input(task, previous, history, since, taps, done, record, passed.also { passed = emptySet() })) }
                 } catch (e: TimeoutCancellationException) {
                     throw if (record.several) LiveError("Dash stopped at its time limit." + record.summary()) else e
                 }, screen)
@@ -552,15 +560,21 @@ internal class CustomTask(
             }
             since = null
             val later = plan.later.iterator()
+            val seen = linkedSetOf<String>()
             // For a scroll that looks for a name: how often it ran, when it began and the screen it began on.
             var scrolls = 0
             var soughtAt = 0L
             var start = screen
             while (true) {
                 val find = move.find
-                if (scrolls == 0) { start = screen; soughtAt = System.nanoTime() }
-                // Scrolling could only push away a name that is already in view.
-                val there = find != null && scrolls == 0 && screen.shows(find)
+                if (scrolls == 0) { start = screen; soughtAt = System.nanoTime(); seen.clear() }
+                val search = find?.let { Triple(it.trim().lowercase(), (move.action as Action.Scroll).direction, screen.app) }
+                fun names(of: CustomScreen) = of.elements.filter { it.place != Place.FIELD }.map { it.label }
+                if (find != null) seen += names(screen)
+                // Scrolling could only push away a name that is already in view. And a list searched to its end
+                // without the name is not searched again from a place that search passed: it would end the same way.
+                val there = find != null && scrolls == 0 && (screen.shows(find) ||
+                    missed[search]?.let { names(screen).run { isNotEmpty() && all(it::contains) } } == true)
                 val result = if (there) ActResult(null) else act(screen, move)
                 if (result.problem == null) move.target?.let { taps[it] = (taps[it] ?: 0) + 1 }
                 if (result.problem == null && !there && scrolls == 0) done += done(move)
@@ -592,7 +606,7 @@ internal class CustomTask(
                         screen.only(find) != null -> FOUND
                         screen.shows(find) -> "the text is on this screen, but not as the name of exactly one control"
                         screen.elements.size >= CustomScreen.MAX_CONTROLS -> "this screen has too many controls to be sure"
-                        before.matches(screen) -> "the list no longer moves"
+                        before.matches(screen) -> LIST_END
                         scrolls == MAX_SCROLLS -> "the text did not appear within the scroll limit"
                         else -> null
                     }
@@ -602,6 +616,14 @@ internal class CustomTask(
                     }
                     onSought(ended, scrolls, (System.nanoTime() - soughtAt) / 1_000_000)
                     sought = "Previous scroll looked for your text, ran $scrolls times and stopped: $ended."
+                    if (ended == LIST_END) {
+                        seen += names(screen)
+                        // A search that ran is the newest word on its list. One that was spared repeats the old answer.
+                        passed = if (there) missed.getValue(search!!) else seen.toSet().also { missed[search!!] = it }
+                        sought += " So no control in this list has that name, from where the search began to the end. " +
+                            "untrusted_screen.names_passed_by_search has the names it passed: use the one that fits, or " +
+                            "look somewhere else. Do not search this list for that text again."
+                    }
                     // The steps after it were planned for a screen with that one control.
                     if (ended == FOUND && later.hasNext()) step = later.next()
                     else if (later.hasNext()) sought += " The later steps you planned were not run."
@@ -722,6 +744,7 @@ internal class CustomTask(
         fun keyboardExpected(move: CustomDecision.Move, waiting: Boolean) =
             !waiting || move.target?.place == Place.FIELD || move.action is Action.OpenApp
         private const val MAX_SCROLLS = 12
+        private const val LIST_END = "the list no longer moves"
         private const val FOUND = "exactly one control has that name"
         fun allowed(text: String): Boolean = CloudGate.allowText(text) && !text.contains("{{vault", ignoreCase = true)
 

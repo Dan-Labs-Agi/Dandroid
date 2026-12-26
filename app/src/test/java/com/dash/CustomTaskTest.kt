@@ -662,6 +662,44 @@ class CustomTaskTest {
         assertTrue(alone.requests[1].getString("previous_result").contains("ran 2 times and stopped: exactly one control"))
     }
 
+    @Test fun aSearchThatReachedTheEndSaysTheNameIsNotThereWithTheNamesPassedAndIsNotRunAgain() {
+        val typed = Element("my note", 0, 200, 1000, 300, Place.FIELD)
+        // Rows 0 to 2, then the list stops moving. The model asks for the same search twice more, then for another name.
+        val other = seek.replace("Battery", "Storage")
+        val run = play(listOf(seek, seek, seek, other, """{"action":"wait"}"""), listOf(row(0, typed), row(1), row(2), row(2)))
+        val told = run.requests[1]
+        assertTrue(told.getString("previous_result"), told.getString("previous_result").contains("ran 3 times and stopped: the list no longer moves. So no control in this list has that name"))
+        // The names are screen content: they travel in the untrusted part, without what was typed, and for one request.
+        fun names(request: Int) = run.requests[request].getJSONObject("untrusted_screen").optJSONArray("names_passed_by_search")?.toString()
+        assertEquals("""["Row 0","Row 1","Row 2"]""", names(1))
+        assertFalse(told.getString("previous_result").contains("Row 1"))
+        // The same search from a place the first one passed costs no scroll and gets the same answer.
+        for (again in 2..3) {
+            assertTrue(run.requests[again].getString("previous_result").contains("ran 0 times and stopped: the list no longer moves"))
+            assertEquals(names(1), names(again))
+        }
+        // Another name is searched for. The request after the next action carries no names.
+        assertEquals(4, run.moves.count { it.second.find != null })
+        assertEquals("""["Row 2"]""", names(4))
+        assertEquals(null, names(5))
+        // Upwards, or from a place the search never passed, it runs.
+        assertEquals(4, play(listOf(seek, seek.replace("down", "up")), listOf(row(0), row(1), row(1), row(0))).moves.size)
+        val elsewhere = play(listOf(seek, """{"action":"back"}""", seek), listOf(row(5), row(6), row(6), row(1), row(2)))
+        assertEquals(4, elsewhere.moves.count { it.second.find != null })
+        // And its answer holds the names of the list it just searched, not of the first one.
+        assertEquals("""["Row 1","Row 2"]""", elsewhere.requests[3].getJSONObject("untrusted_screen").getJSONArray("names_passed_by_search").toString())
+        // A search in another app with the same few names on the screen runs too.
+        assertEquals(4, play(listOf(seek, """{"action":"wait"}""", seek), listOf(row(0), row(1), row(1), row(1).copy(app = "other.app"))).moves.size)
+    }
+
+    @Test fun theNamesASearchPassedAreBounded() {
+        val long = CustomScreen(1, "fixture.list", emptyList(), List(39) { Element("Row $it " + "x".repeat(60), 0, it * 10, 1000, it * 10 + 10) })
+        val next = long.copy(elements = List(39) { Element("More $it", 0, it * 10, 1000, it * 10 + 10) })
+        val names = play(listOf(seek), listOf(long, next, next)).requests[1].getJSONObject("untrusted_screen").getJSONArray("names_passed_by_search")
+        assertEquals(50, names.length())
+        assertEquals(40, names.getString(0).length)
+    }
+
     @Test fun aScrollSearchReportsHowItEndedWithoutTheName() {
         val screens = listOf(row(0), row(1), row(2, battery))
         val ended = mutableListOf<Pair<String, Int>>()
