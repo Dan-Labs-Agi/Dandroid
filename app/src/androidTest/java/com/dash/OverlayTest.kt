@@ -7,12 +7,12 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import com.dash.MainActivity
+import com.dash.R
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -27,7 +27,7 @@ class OverlayTest {
             lateinit var pointer: DashPointer
             lateinit var bubble: DashAnnouncement
             scenario.onActivity { activity ->
-                pointer = DashPointer(activity)
+                pointer = DashPointer(activity, 6500)
                 pointer.connecting()
                 bubble = pointer.getChildAt(2) as DashAnnouncement
                 bubble.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
@@ -43,7 +43,7 @@ class OverlayTest {
                 scenario.onActivity {
                     val words = bubble.getChildAt(0) as TextView
                     val mascot = pointer.getChildAt(1)
-                    assertTrue(bubble.left > mascot.x + mascot.width && bubble.right <= pointer.width)
+                    assertTrue(bubble.x > mascot.x + mascot.width && bubble.x + bubble.width <= pointer.width)
                     assertEquals(pointer.height / 3f, bubble.y + bubble.height / 2f, 1f)
                     positions.add(listOf(bubble.x, bubble.y, words.x, words.y, mascot.x, mascot.y,
                         bubble.width.toFloat(), bubble.height.toFloat(), words.baseline.toFloat()))
@@ -64,9 +64,9 @@ class OverlayTest {
                 pointer.targetChanged(false)
                 assertTrue(bubble.isShown)
                 pointer.targetChanged(true)
-                pointer.greet()
+                pointer.connected(voice = true)
                 assertTrue(bubble.isShown)
-                assertEquals("Let's ride!", words.text.toString())
+                assertEquals(pointer.context.getString(R.string.voice_greeting), words.text.toString())
             }
             // The reading interval starts after the persistent connection message.
             Thread.sleep(2700)
@@ -112,7 +112,7 @@ class OverlayTest {
         bitmap.recycle()
     }
 
-    @Test fun voiceGreetingWaitsForJoyAndFadesOnTheFirstMove() {
+    @Test fun voiceGreetingShowsWithoutAWindowAndFadesOnTheFirstMove() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             val driver = InstrumentationRegistry.getInstrumentation()
             val parked = CountDownLatch(1)
@@ -120,32 +120,33 @@ class OverlayTest {
             lateinit var pointer: DashPointer
             lateinit var greeting: DashAnnouncement
             scenario.onActivity { activity ->
-                pointer = DashPointer(activity)
+                pointer = DashPointer(activity, 6500)
                 activity.addContentView(pointer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-                pointer.greet()
                 greeting = pointer.getChildAt(2) as DashAnnouncement
-                assertFalse(greeting.isShown)
                 greeting.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
                     if (greeting.isShown && greeting.width > greeting.paddingLeft + greeting.paddingRight)
                         parked.countDown()
                 }
-                pointer.targetChanged(true)
+                assertFalse(greeting.isShown)
+                pointer.connected(voice = true)
             }
             assertTrue(parked.await(3, TimeUnit.SECONDS))
             // The mascot keeps animating, so don't wait for ActivityScenario's idle check.
             driver.runOnMainSync {
                 val cursor = pointer.getChildAt(1)
                 val text = greeting.getChildAt(0) as TextView
-                assertEquals("Let's ride!", text.text.toString())
+                assertEquals(pointer.context.getString(R.string.voice_greeting), text.text.toString())
+                assertEquals(1f, cursor.alpha, 0f)
                 assertEquals(Color.WHITE, text.currentTextColor)
                 assertFalse(greeting.isClickable)
                 assertEquals(pointer.width * .38f, cursor.x + cursor.width / 2f, 1f)
                 assertEquals(pointer.height / 3f, greeting.y + greeting.height / 2f, 1f)
-                assertTrue(greeting.left > cursor.x + cursor.width && greeting.right <= pointer.width)
-                assertTrue(greeting.top < cursor.y + cursor.height / 2 && greeting.bottom > cursor.y)
+                assertTrue(greeting.x > cursor.x + cursor.width && greeting.x + greeting.width <= pointer.width)
+                assertTrue(greeting.y < cursor.y + cursor.height / 2 && greeting.y + greeting.height > cursor.y)
                 val radius = (greeting.background as DashBubble).cornerRadius
                 if (text.lineCount == 1) assertEquals(greeting.height / 2f, radius, .01f)
                 else assertTrue(radius < greeting.height / 2f)
+                pointer.targetChanged(true)
                 pointer.point(100f, 200f)
                 pointer.point(100f, 200f, press = true)
                 if (ValueAnimator.areAnimatorsEnabled()) assertTrue(greeting.isShown)
@@ -162,7 +163,7 @@ class OverlayTest {
                 pointer.targetChanged(false)
                 assertEquals(0f, pointer.getChildAt(1).rotation, 0f)
                 pointer.targetChanged(true)
-                pointer.greet()
+                pointer.connected(voice = true)
                 assertFalse(greeting.isShown)
                 assertEquals(3, pointer.childCount)
                 pointer.targetChanged(false)
@@ -175,7 +176,7 @@ class OverlayTest {
             scenario.onActivity { activity ->
                 val size = View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY)
                 for (x in listOf(10f, 790f)) for (y in listOf(10f, 790f)) {
-                    val pointer = DashPointer(activity)
+                    val pointer = DashPointer(activity, 6500)
                     val cursor = pointer.getChildAt(1)
                     // A first move can arrive before WindowManager has laid out the overlay.
                     pointer.targetChanged(true)
@@ -199,7 +200,7 @@ class OverlayTest {
             val arrived = CountDownLatch(1)
             lateinit var pointer: DashPointer
             scenario.onActivity { activity ->
-                pointer = DashPointer(activity)
+                pointer = DashPointer(activity, 6500)
                 assertEquals(0f, pointer.getChildAt(1).alpha, 0f)
                 pointer.targetChanged(true)
                 pointer.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> laidOut.countDown() }
@@ -307,31 +308,51 @@ class OverlayTest {
         }
     }
 
-    @Test fun announcementWrapsUpdatesAndClears() {
+    @Test fun announcementWrapsBesideTheMascotThenTheStatusReturns() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val driver = InstrumentationRegistry.getInstrumentation()
             val laidOut = CountDownLatch(1)
-            lateinit var banner: DashAnnouncement
+            val moved = CountDownLatch(1)
+            lateinit var pointer: DashPointer
+            lateinit var bubble: DashAnnouncement
             scenario.onActivity { activity ->
-                banner = DashAnnouncement(activity, 6500)
-                activity.addContentView(banner, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-                banner.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> laidOut.countDown() }
-                assertFalse(banner.show(" "))
-                assertTrue(banner.show("Stopwatch ready"))
-                assertTrue(banner.show("Tap Start to begin. ".repeat(25)))
+                pointer = DashPointer(activity, 1500)
+                bubble = pointer.getChildAt(2) as DashAnnouncement
+                activity.addContentView(pointer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                pointer.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> laidOut.countDown() }
+                // No window is available for input, and the bubble shows all the same.
+                pointer.status("Listening")
+                assertFalse(pointer.announce(" "))
+                assertTrue(pointer.announce("Stopwatch ready"))
             }
             assertTrue(laidOut.await(3, TimeUnit.SECONDS))
-            scenario.onActivity { activity ->
-                val words = banner.getChildAt(1) as TextView
-                assertTrue(banner.isShown)
-                assertTrue(banner.width in 1..activity.window.decorView.width)
-                assertTrue(words.lineCount in 2..5)
+            driver.runOnMainSync {
+                pointer.targetChanged(true)
+                // The bottom right corner leaves no room on the right or below.
+                pointer.point(pointer.width - 10f, pointer.height - 10f, travelMs = 0)
+                pointer.targetChanged(false)
+                assertTrue(pointer.announce("Tap Start to begin. ".repeat(25)))
+                bubble.postDelayed({ moved.countDown() }, 300)
+            }
+            assertTrue(moved.await(3, TimeUnit.SECONDS))
+            driver.runOnMainSync {
+                val words = bubble.getChildAt(0) as TextView
+                val mascot = pointer.getChildAt(1)
+                assertTrue(bubble.isShown)
+                assertTrue(bubble.width <= 260 * pointer.resources.displayMetrics.density + 1)
+                assertTrue(words.lineCount in 2..4)
                 assertTrue(words.text.startsWith("Tap Start"))
-                assertTrue((banner.background as DashBubble).cornerRadius < banner.height / 2f)
-                assertFalse(banner.isFocusable)
-                assertFalse(banner.isClickable)
-                banner.dismiss()
-                assertEquals(View.INVISIBLE, banner.visibility)
-                assertEquals("", words.text.toString())
+                assertTrue((bubble.background as DashBubble).cornerRadius < bubble.height / 2f)
+                assertTrue(bubble.x > 0 && bubble.x + bubble.width < mascot.x)
+                assertTrue(bubble.y > 0 && bubble.y + bubble.height < pointer.height)
+                assertFalse(bubble.isFocusable)
+                assertFalse(bubble.isClickable)
+            }
+            Thread.sleep(1700)
+            driver.runOnMainSync {
+                assertTrue(bubble.isShown)
+                assertEquals("Listening", (bubble.getChildAt(0) as TextView).text.toString())
+                assertEquals(1f, pointer.getChildAt(1).alpha, 0f)
             }
         }
     }

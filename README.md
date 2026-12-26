@@ -2,181 +2,173 @@
   <img src="assets/banner.png" alt="Dash" width="100%" />
 </p>
 
+Dash is an Android app that uses your phone for you. Say or type what you want, and it opens apps, taps, scrolls and types until it is done. A cloud model that you choose decides each step; Dash checks the step on the phone and carries it out through Android’s Accessibility service.
+
+It needs an ARM64 phone with Android 13 or later. Dash is not affiliated with OpenAI or Google.
+
 ## How to use
 
-1. Open Dash and tap **Next**.
-2. Choose **Custom model** and enter your endpoint (see [Use your own endpoint](#use-your-own-endpoint)), or sign in. Google sign-in only works in a build that has a Clerk key (see [Choose a model](#choose-a-model)).
+1. Install the latest APK from [Releases](https://github.com/Dan-Labs-Agi/Dash/releases/latest), open Dash and tap **Next**.
+2. Choose **Custom model** and enter your endpoint, or sign in. See [Choose a model](#choose-a-model).
 3. Tap **Enable app access**, then turn on **Dash Controls** in Android’s Accessibility settings.
-4. Tap **Start**.
+4. Tap **Start** and say what to do.
 
-If you installed the APK yourself, Android 13 and later may grey out **Dash Controls** and say the setting is restricted. To allow it:
+If **Dash Controls** is greyed out, Android has restricted it because the APK did not come from a store:
 
-1. Tap **Dash Controls** once, so Android shows the restricted setting message. Tap **OK**.
-2. Open **Settings → Apps → Dash** (the App info page). In Dash, **Open App info** takes you there.
-3. Tap **⋮** in the top right corner and choose **Allow restricted settings**. Confirm with your screen lock.
+1. Tap **Dash Controls** once, so that Android shows the restricted setting message. Tap **OK**.
+2. Open **Settings → Apps → Dash**. In Dash, **Open App info** takes you there.
+3. Tap **⋮** in the top right corner and choose **Allow restricted settings**. The menu only appears after step 1. Confirm with your screen lock.
 4. Go back to **Settings → Accessibility → Dash Controls** and turn it on.
 
-The **⋮** menu only appears after step 1. An install with `adb install` is not restricted, so you can skip these steps.
+An install with `adb install` is not restricted. Some phones, vivo among them, force-stop background apps, which turns Dash Controls off; turn it on again if **Start** asks for it.
 
+The **•••** menu can add a Home screen widget and a Quick Settings tile, both of which start a session.
 
-To add a home screen widget, open the **•••** menu and choose **Add Widget to Home**. Tap the Dash mascot in the widget to start a session. The widget stays empty until the session ends and the mascot returns.
-
-During a session, Dash shares your screen and microphone audio with OpenAI. Return to Dash and tap **Stop** to end sharing. Sessions end automatically after 10 minutes.
+**To stop:** tap **Stop** in Dash, tap the notification or the Quick Settings tile, or swipe Dash away. With a custom model, volume down stops the running request.
 
 ### Choose a model
 
-Dash can run voice sessions with **ChatGPT** (**Sign in with OpenAI**, requires Skydive access) or **Gemini Live** (**Sign in**, with a Google account). **Custom model** can chat, draft email, and run phone tasks without either account. Switch when no session is running under **••• → Model**.
+Switch under **••• → Model** when no session is running.
 
-Google sign-in uses [Clerk](https://clerk.com/docs/android/getting-started/quickstart). The build reads these from a `.env` file at the repository root, or from environment variables of the same name. The file is gitignored and there is no example file: create it yourself, one `NAME=value` per line. All of them are optional. The build succeeds without `.env`, and a missing key only turns off its feature. Rebuild after a change.
+| Model | What it needs |
+|---|---|
+| **Custom model** | Your own endpoint, or a DeepSeek or OpenRouter key. The only choice without a sign-in. |
+| **ChatGPT** | **Sign in with OpenAI**, and access to Skydive: ChatGPT Pro in supported regions outside the EU, Switzerland and the UK. |
+| **Gemini Live** | A debug build with a Gemini or OpenRouter key, and **Sign in** with Google. Release builds carry no key. |
 
-| Name | Needed for | Required |
-|---|---|---|
-| `CLERK_PUBLISHABLE_KEY` | **Sign in** with Google in debug builds. Use the development key (`pk_test_…`). Without it, sign-in says it isn’t set up. Release builds ignore it and use the production instance, `clerk.danlab.dev`, set in `app/build.gradle.kts`. | Optional |
-| `GEMINI_API_KEY` | Gemini straight from Google over WebRTC. It is used first. | Optional |
-| `OPENROUTER_API_KEY` | The same model, `google/gemini-live-1`, through [OpenRouter](https://openrouter.ai/docs/guides/overview/multimodal/realtime), which is WebSocket only and bills your credit. | Optional |
-| `FIREWORKS_API_KEY` | On first launch, a debug build saves a Fireworks DeepSeek endpoint and selects **Custom model**, so there is nothing to type. Without it, set up Custom model by hand. | Optional |
-| `FISHAUDIO_API_KEY` | Fish Audio speech for the glasses. Without it, that speech is off. | Optional |
-| `IOS_WAITLIST_URL` | The page **Join the iOS waitlist** opens. Read by debug and release builds. | Optional |
+ChatGPT and Gemini sessions share the screen and end after 10 minutes. If the phone locks, they pause phone control but keep listening until you unlock.
 
-In the Clerk dashboard, turn on the Native API and the Google connection for each instance. Under **Native applications**, register `com.dandroid.debug` with your debug certificate in development, and `com.dandroid` with the release certificate in production.
-
-Only debug builds carry the four API keys (Gemini, OpenRouter, Fireworks and Fish Audio). Signing in doesn’t protect them: anyone with the APK can extract them, so don’t share one. A public release needs a server that checks the Clerk session and hands out short-lived Gemini tokens.
-
-With Gemini, your voice and pictures of your screen go to Google. On the free tier, Google may use them to improve its products. Dash doesn’t send screens that look like they show a payment, password or code, and asks you before Gemini taps things like Send or Delete.
-
-To add another real-time model, implement `LiveModel` (or extend `FunctionCallingModel` for one that calls functions) and add one entry to `LiveProvider`, both in `kernel/service/src/com/dash/control/LiveModel.kt`. `DashPeer` handles screen capture, WebRTC and the microphone.
-
-### Use your own endpoint
-
-Choose **Custom model** on the sign-in screen, or under **•••**. Choose the protocol, enter your base URL and exact model ID, and enter an API key if your endpoint needs one.
+For a custom model, choose the protocol and enter the base URL, the exact model ID and, if the endpoint needs one, an API key. For a proxy, use its documented versioned base path.
 
 | Protocol | Example base URL | Requests |
 |---|---|---|
-| OpenAI Chat Completions | `https://api.openai.com/v1`, `https://openrouter.ai/api/v1`, or `https://api.deepseek.com` | `POST …/chat/completions`, Bearer API key |
+| OpenAI Chat Completions | `https://api.openai.com/v1`, `https://openrouter.ai/api/v1` or `https://api.deepseek.com` | `POST …/chat/completions`, Bearer API key |
 | Anthropic Messages | `https://api.anthropic.com/v1` | `POST …/messages`, `x-api-key` and `anthropic-version` |
 
-Use the provider's documented versioned base path for custom proxies. **Test model** sends a fixed pretend Settings screen and checks whether the endpoint picks the correct control. It never sends your real screen. **Save** switches to Custom model and stores the key encrypted on the phone, not in the APK. A new endpoint or protocol requires its own key. The OpenRouter preset selects `deepseek/deepseek-v4.1-flash-1214`; it needs your OpenRouter key and may incur charges.
+**Test model** sends a made-up Settings screen, never your real one, and checks that the model picks the right control. A pass does not guarantee that a real task will succeed. A new endpoint or protocol needs its own key. The OpenRouter preset uses `deepseek/deepseek-v4.1-flash-1214`. Your provider may charge you.
 
-Tap **Start** once and say what to do. Dash shows your words, runs the request when you finish speaking, shows the result, then listens for the next one. Follow-ups such as “play the next one” use the app that is open and up to six recent turns. A failed or refused request does not end the session.
+### Type instead
 
-- **To stop:** tap **Stop** in Dash, the notification or the Quick Settings tile, or swipe Dash away. The session also ends when the phone locks, a payment app opens or Dash Controls turns off. After 2 minutes of silence it waits for “Hey Dani” only, for 30 more minutes, then ends.
-- **Languages:** Dash listens in English (India) when the phone is set to English and that model is installed, otherwise in the phone’s language, and asks Android to download the English (India), Hindi and Kannada models if the phone supports them. On Android 14 and later it detects and switches between the installed languages, such as English, Hindi and Kannada.
-- **Voice with a Sarvam key (debug builds, `SARVAM_API_KEY` in `.env`):** after **Start**, begin each command with “Hey Dani”. The wake word is heard on the phone; the audio that follows it goes to [Sarvam](https://www.sarvam.ai) to be written down, in English, Hindi, Kannada or a mix. Saying “Hey Dani” while it works stops the task at once, and so does the volume-down button. Without a key, Dash uses the phone’s recognizer as described here.
-- **Payment apps:** when a listed or UPI payment or banking app comes to the front, Dash ends the session and switches **Dash Controls** off, and leaves a notification to turn it on again. Once it is back on, a voice session that the payment interrupted listens again for “Hey Dani”, if you were away for less than 15 minutes; if Android refuses the microphone, a notification asks for a tap. To have it come back by itself once you leave the payment app, grant this once from a computer (`<applicationId>` is `com.dandroid`, or `com.dandroid.debug` for Dash Dev), and allow Dash under **Usage access** in Android’s settings:
+With a custom model, **••• → Type instead** opens a text box:
 
-  ```sh
-  adb shell pm grant <applicationId> android.permission.WRITE_SECURE_SETTINGS
-  ```
+- **Use phone** runs the text as a phone task, once, without the microphone.
+- **Send** asks a question.
+- **Draft email** prepares a draft and opens your email app. You send it yourself.
+- **Dictate to edit first** only fills the box, so that you can check the words.
 
-  Without both, or if Dash can’t tell that you have left, you turn it on from the notification.
-- **Memory:** a custom model keeps your phone requests on the phone, and sends recent and related ones to your endpoint with a new request. It also remembers lasting preferences and facts you state about yourself, keeps them on the phone, and sends them to your endpoint with later requests; passwords, codes and long numbers are not kept. Ask it to forget one, or use **Clear conversation** or **Clear what Dash learned** to delete everything.
-- **Pictures (off by default):** the menu option **Let Dash send pictures of your screen to the model when it needs to see** lets it read screens that have no text. Dash asks you before every tap it places on a picture.
-- **While music or video plays:** Dash does not listen, so it can’t act on lyrics. Tap the **Paused while music plays** pill, or **Talk now** in the notification, to say one request. It listens by itself again when playback stops.
-- **While a request runs:** the microphone is closed. Approval prompts only accept a tap.
+### What Dash leaves to you
 
-Start needs **Dash Controls**, the microphone and on-device speech recognition. While you speak, Dash opens a connection to your endpoint without sending any words. Typed requests and reviewed glasses requests run once, without the microphone.
+With a custom model or Gemini, Dash checks every step on the phone:
 
-To type, choose **••• → Type instead**. Ask a question with **Send**. **Dictate to edit first** only fills the editor so you can review the text. Chat shares messages and a short recent conversation with the selected endpoint, not screen text or microphone audio. Conversation stays in memory until the app stops, you clear it, or you save a model configuration. It is not a permanent address book. **Draft email** prepares an editable draft and opens your email app for review; you send it yourself.
+- It never taps Pay or enters a payment PIN.
+- It asks you before steps such as deleting, installing or buying. Only a tap on the prompt counts as a yes.
+- A custom model can never press Send, Post or Submit. Gemini can, after you say yes.
+- It refuses a step if the screen has changed since the model saw it.
+- A custom model stops at a screen that shows a password, a code or a payment. Gemini is not shown it, and can only leave it.
 
-Choose **Use phone** to run typed text as a device task. The model can plan up to four steps at once; Dash checks the screen again before each one. It requires **Dash Controls** and also shares readable accessibility text with the endpoint. In one app, and only after you tick **Send pictures of the screen in Subway Surfers** in the **•••** menu, it also sends a picture of that app's screen when the screen has nothing readable (Android 14 or later); pictures are never taken on a locked, private or payment screen and are not stored. Otherwise it shares no screenshots or microphone audio, stops at known private screens, and refuses stale controls. A text-only model cannot see unlabeled graphics. A passing synthetic model test does not guarantee a specific task will succeed.
+ChatGPT sends its own commands, and these checks do not cover them. The rule for [payment apps](#payment-apps) applies to every model.
 
-Use HTTPS on a real network. For Free DuckDuck on this Mac, use the debug APK, keep the phone connected over USB, run `adb reverse tcp:4191 tcp:4191`, then pick **DeepSeek over USB**. It uses the configured ZRO DeepSeek alias over loopback, with no key in the app. The route cannot work off USB unless you configure a reachable HTTPS endpoint. Only use authorized router lanes; if a lane runs out of quota, use a user-owned key or wait for the provider's reset.
+A custom model reads the names of the controls, so it cannot see graphics without a label. If you tick **Let Dash send pictures of your screen to the model when it needs to see** in the **•••** menu (off by default, Android 14 or later), it can, and Dash asks you before every tap that it places on a picture.
 
-## Dan glasses
+## Voice and wake word
 
-> Glasses are in testing, and **Connect Dan glasses** is turned off in the app for now.
+This section is about a custom model, which works through one request after another until you stop it. With ChatGPT or Gemini, you simply talk during the session.
 
-Install the Dash APK on your phone. Bluetooth, speaker and microphone tests and “Hey Dani” standby work locally. You don’t need a computer, sign-in, phone microphone, Accessibility or screen sharing for these checks.
+The wake word is **“Hey Dani”**. Anyone nearby can say it: it does not check who is speaking. How Dash hears you depends on the build:
 
-1. Turn on the glasses and disconnect them from other phones. Don’t pair them as a headset.
-2. Open Dash, tap **Next**, then select **Connect Dan glasses** on the **Sign in** screen. Already signed in? Open **More options** on the home screen instead.
-3. Tap **Scan nearby**, allow **Nearby devices** and turn on Bluetooth if prompted.
-4. Match your glasses by name and Bluetooth address. Tap **Connect** and wait for **Connected**.
-5. Tap **Ping** and look for `pong`. Tap **Test tone** and listen for the tone from the glasses.
-6. Turn on **Hands-free “Hey Dani”** and wait for **Standby · Say “Hey Dani”**. Speak and watch the **Glasses microphone** level and packet count rise.
-7. Say **“Hey Dani”** by itself, then pause. If voice isn’t enabled, a sign-in or setup prompt confirms local detection. No cloud conversation starts.
+- **The phone’s own speech recognition**, in every release build. After **Start**, just talk. Dash listens again after each request. After 2 minutes of silence it waits for “Hey Dani” only, and after 30 more minutes it ends the session.
+  - *Languages:* English (India) when the phone is set to English and that model is installed, otherwise the phone’s language. Dash asks Android to download the English (India), Hindi and Kannada models if the phone supports them. On Android 14 and later it switches between the installed languages by itself.
+  - *Music or video:* Dash does not listen while it plays, so it cannot act on lyrics. Tap the **Paused while music plays** pill, or **Talk now** in the notification, to say one request.
+- **[Sarvam](https://www.sarvam.ai)**, in debug builds with a `SARVAM_API_KEY`. The first request after **Start** needs no wake word; begin each later one with “Hey Dani”. The phone hears the wake word itself, and Sarvam writes down what follows, in English, Hindi, Kannada or a mix. Music pauses while you speak. After 30 minutes without a request, the session ends.
 
-Turn off hands-free to stop local listening, or tap **Disconnect** to close Bluetooth. Anyone nearby can trigger the wake phrase. It isn’t speaker authentication.
+Saying “Hey Dani” while a request runs stops it. Go on talking to correct it or ask for something else. A failed or refused request does not end the session. Locking the phone or turning Dash Controls off does.
 
-The glasses must support the Dani-mobile BLE protocol with CTRL, MIC and SPK channels and MTU ≥168. A `Dani-` or `DAN-` name alone doesn’t establish compatibility. The original firmware doesn’t bond; use your own hardware in a trusted setting.
+### Dan glasses
 
-### Talk through the glasses
+> The glasses are in testing, and **Connect Dan glasses** is turned off in the menu for now.
 
-The Android app sends audio directly to OpenAI Realtime. It doesn’t need a computer, USB cable, gateway or companion app. **Realtime uses separately billed OpenAI API access, not your ChatGPT subscription.** Signing in alone never starts paid voice.
+Dash can use Dani glasses over Bluetooth, as microphone and speaker, without a computer. They must support the Dani-mobile BLE protocol, with CTRL, MIC and SPK channels and an MTU of at least 168; a `Dani-` or `DAN-` name alone does not mean that they do. The original firmware does not bond, so use your own glasses in a place you trust. “Hey Dani” is detected on the phone. A conversation uses OpenAI Realtime or Gemini Live with your own API key, which is billed separately from a ChatGPT subscription, and only after you enable it. Phone tasks from such a conversation need your approval on the phone. In a debug build with a Fish Audio key, connected glasses listen all the time instead, and with ChatGPT or Gemini a spoken task starts without that approval.
 
-1. Sign in to Dash and select Online mode. In **More options → OpenAI API key**, save your own Realtime-enabled key. The app encrypts it with Android Keystore. Don’t put a shared key in the APK.
-2. Open **Connect Dan glasses** and enable **OpenAI Realtime**. Review the audio sharing and billing prompt. Re-enable it if you change accounts or replace the key.
-3. Connect your glasses. Tap **Talk** or say **“Hey Dani”** in standby. Wait for **Listening and speaking**, then ask a question. Only the glasses microphone is used.
-4. Speak over a reply or briefly press the glasses button to interrupt. Tap **End** or hold the button for 1.5 seconds to stop talking without dropping Bluetooth. After 30 seconds of conversational silence, voice ends automatically.
-5. Phone actions require **Review on phone** and your approval. The voice session cannot execute an action on its own.
-## Vault and sensitive data
+## Payment apps
 
-The Vault lets Dash use a saved secret without sending its value to the AI. Vault entries are encrypted on the phone with AES-256-GCM; their encryption key is held by Android Keystore and requires a biometric or device-lock unlock.
+When a payment or banking app from Dash’s list, or any other app that takes UPI payments, comes to the front, Dash ends the session, switches **Dash Controls** off and leaves a notification to turn it on again. WhatsApp, Truecaller and Amazon also take UPI payments but do not trigger this, because you mostly use them for other things.
 
-```text
-AI receives:     type {{vault:home_wifi}}
-                         |
-                         v
-Phone validates the allowed app and field, then asks for an unlock
-                         |
-                         v
-Vault decrypts and fills the secret directly on the phone
+Once Dash Controls is back on, a voice session that the payment ended waits for “Hey Dani” again, if you were away for less than 15 minutes. If Android refuses the microphone, a notification asks for a tap.
+
+To have Dash Controls come back by itself when you leave the payment app, allow Dash under **Usage access** in Android’s settings, and grant this once from a computer (`<applicationId>` is `com.dandroid`, or `com.dandroid.debug` for Dash Dev):
+
+```sh
+adb shell pm grant <applicationId> android.permission.WRITE_SECURE_SETTINGS
 ```
 
-The model sees only a placeholder and the entry label—not the secret value. It cannot query, browse, download, or decrypt the vault. The real value is resolved only at the moment Dash fills an allowed field in an allowed app. Payment PINs, CVVs, and OTPs cannot be stored in the Vault and must always be entered by you.
+Without both, if the payment takes more than 10 minutes, or if Dash can’t tell that you have left, you turn it on from the notification. While it waits, Dash learns only which app is in front, never what is on the screen.
 
-This is a deliberately narrow boundary: a local vault does **not** make any data sent to an online AI private. During online sessions, screen and microphone sharing still leave the device as described above. Keep sensitive information out of anything you choose to share; the Vault protects stored secrets by keeping their values out of the model prompt and cloud calls.
+## Privacy
 
-Dash retains the Android application ID `com.dandroid` and existing encryption keys so an update signed with the same key preserves Dandroid settings, sign-in, and vault entries. Android may require you to re-enable Dash Controls after the update. An APK signed with a different key cannot update the existing app.
+There is no offline mode: a cloud model decides the steps. What leaves the phone depends on what you use:
 
-## Develop
+| You use | What leaves the phone | Goes to |
+|---|---|---|
+| **Custom model** | Your request as text, recent and related earlier requests, what Dash remembers about you, the names of similar apps when it can’t find the one you named, and the readable text of the screen it is working on. Pictures of the app’s window only if you turned them on. Never microphone audio. | Your endpoint |
+| **ChatGPT** | Live video of the whole screen, and the microphone in a voice session. Dash does **not** hide private screens from this video. | OpenAI |
+| **Gemini Live** | Pictures of the screen, about one a second, the names of the buttons, and the microphone in a voice session. | Google, or OpenRouter and Google |
+| **Sarvam speech** | The audio after **Start** or “Hey Dani” until you stop talking, 1.5 seconds from before the wake word, and the names of up to 60 installed apps so that it can spell them. | Sarvam |
+| **Glasses** | Glasses audio during a conversation. In a debug build with a Fish Audio key, whatever is said to connected glasses, without a wake word. | OpenAI, Google or Fish Audio |
+| **Google sign-in** | Your Google account sign-in. | Clerk and Google |
+| **Updates** (release builds) | A check for a new version. | GitHub |
 
-Use JDK 21, Android SDK 37, Build Tools 37.0.0 or 36.0.0, and Node 24+. Set `JAVA_HOME` and `ANDROID_HOME`.
+- Screens that look like they show a payment, password or code are not sent to a custom model or to Gemini. The check can miss one, so keep sensitive information off the screen during a session.
+- On Gemini’s free tier, Google may use your voice and pictures to improve its products.
+- While you speak to a custom model, Dash opens a connection to your endpoint without sending any words.
+- Pictures of the screen are not stored on the phone.
+- Endpoint keys, API keys and the ChatGPT sign-in are stored encrypted on the phone, and Dash’s data is left out of Android backups.
 
-Gradle downloads and verifies the Vosk wake model on the first build. To cache it before building offline, run `./gradlew :app:fetchWakeModel` while online. The archive stays in `.gradle/voice/`; the APK includes the model.
+**What Dash remembers.** With a custom model, Dash keeps your phone requests, the lasting facts and preferences you state about yourself, and the steps that worked before. They stay on the phone and go only to the endpoint they were learned with. Dash does not keep a request that looks like it holds a password or code, or a fact with a long number. Ask it to forget a fact, use **Clear conversation** to delete the requests and facts, or **Clear what Dash learned** to delete everything. Saving a new model configuration also deletes everything. Clearing does not delete your provider’s copy. Chat messages are kept only while the app runs.
 
-### Build and install
+**Debug builds** also keep a log on the phone of what was heard, asked and done. Release builds write none.
 
-You need an ARM64 phone with Android 13 or later, USB debugging turned on, and `adb` from the Android SDK Platform-Tools.
+### Vault
 
-1. Install JDK 21 and the Android SDK (Platform 37, Build Tools 37.0.0 or 36.0.0, Platform-Tools). Accept the SDK licences, in Android Studio’s SDK Manager or with `sdkmanager --licenses`.
-2. Set `JAVA_HOME` to the JDK and `ANDROID_HOME` to the SDK.
-3. Clone the repository and open a terminal at its root. On Windows, use PowerShell.
+**••• → Vault** stores secrets such as a Wi-Fi password, encrypted with AES-256-GCM. The key is held by Android Keystore and needs your fingerprint, face or screen lock. Payment PINs, CVVs and OTPs cannot be stored; you always enter those yourself.
 
-   ```sh
-   git clone https://github.com/Dan-Labs-Agi/Dash.git
-   cd Dash
-   ```
+A model never receives a stored value. It could only name an entry, as `{{vault:home_wifi}}`, and the phone would type the value into a focused field of an app you allowed for it. In this version no model is told which entries exist, and custom models may not use them. The vault protects only what is stored in it: it does not make anything else on your screen private.
 
-4. Optional: create `.env` with the keys from [Choose a model](#choose-a-model). No API key is required at build time.
-5. Build the debug APK. The first build downloads Gradle, the dependencies and the wake model, and can take 15 minutes.
+## Build
 
-   macOS or Linux:
+You need JDK 21, the Android SDK (Platform 37, Build Tools 37.0.0 or 36.0.0, Platform-Tools) with its licences accepted, and Node 24 or later for the runtime tests. Set `JAVA_HOME` and `ANDROID_HOME`.
 
-   ```sh
-   ./gradlew :app:assembleDebug
-   ```
+```sh
+git clone https://github.com/Dan-Labs-Agi/Dash.git
+cd Dash
+./gradlew :app:assembleDebug        # Windows: .\gradlew.bat :app:assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
 
-   Windows:
+The first build downloads Gradle, the dependencies and the Vosk wake word model, and can take 15 minutes. To build offline later, run `./gradlew :app:fetchWakeModel` once while online; the model stays in `.gradle/voice/`.
 
-   ```powershell
-   .\gradlew.bat :app:assembleDebug
-   ```
+The debug app installs as **Dash Dev**, with **Dash Controls (Dev)**, next to the release app. On macOS or Linux, `scripts/install-dev.sh` builds and installs it, turns on its Dash Controls through `adb` and opens it.
 
-6. Connect the phone over USB and install the APK. The command is the same on every system.
+### Keys
 
-   ```sh
-   adb install -r app/build/outputs/apk/debug/app-debug.apk
-   ```
+All keys are optional: a missing one only turns off its feature. The build reads them from environment variables or from a gitignored `.env` file at the repository root, one `NAME=value` per line. Rebuild after a change.
 
-7. Open **Dash Dev** on the phone and tap **Next**.
-8. Choose **Custom model** and enter your endpoint, or sign in if you set `CLERK_PUBLISHABLE_KEY`.
-9. Tap **Enable app access** and turn on **Dash Controls (Dev)**. If Android says the setting is restricted, follow the steps in [How to use](#how-to-use).
-10. Tap **Start**.
+| Name | What it does |
+|---|---|
+| `CLERK_PUBLISHABLE_KEY` | Google sign-in in debug builds. Use the development key (`pk_test_…`). Release builds use the production instance, `clerk.danlab.dev`, set in `app/build.gradle.kts`. |
+| `GEMINI_API_KEY` | Gemini Live straight from Google over WebRTC. Used before OpenRouter. |
+| `OPENROUTER_API_KEY` | The same model, `google/gemini-live-1`, through [OpenRouter](https://openrouter.ai/docs/guides/overview/multimodal/realtime) over WebSocket. Bills your credit. |
+| `FIREWORKS_API_KEY` | On first launch, saves a Fireworks DeepSeek endpoint and selects **Custom model**. |
+| `SARVAM_API_KEY` | Speech recognition by Sarvam. |
+| `FISHAUDIO_API_KEY` | Fish Audio speech for the glasses. |
+| `IOS_WAITLIST_URL` | The page that **Join the iOS waitlist** opens, in debug and release builds. |
 
-The debug app installs as **Dash Dev** with **Dash Controls (Dev)**, next to the release app. On macOS or Linux, `scripts/install-dev.sh` runs steps 5 and 6, turns on Dash Controls (Dev) through `adb` and opens the app.
+**Don’t share a debug APK.** It carries the five API keys (all but the first and last row), and anyone who has it can extract them; signing in does not protect them. A public build with Gemini needs a server that checks the Clerk session and hands out short-lived tokens.
 
-Some phones, vivo among them, force-stop background apps, and that turns Dash Controls off. Turn it on again if **Start** asks for it.
+In the [Clerk](https://clerk.com/docs/android/getting-started/quickstart) dashboard, turn on the Native API and the Google connection for each instance. Under **Native applications**, register `com.dandroid.debug` with your debug certificate in development, and `com.dandroid` with the release certificate in production.
+
+To use a Free DuckDuck router on your computer, keep a debug build connected over USB, run `adb reverse tcp:4191 tcp:4191` and choose **DeepSeek over USB**. It works only over USB and stores no key in the app. Use only router lanes you are authorized to use. Any other endpoint needs HTTPS.
+
+To add a real-time model, implement `LiveModel`, or extend `FunctionCallingModel` for one that calls functions, and add an entry to `LiveProvider`, both in `kernel/service/src/com/dash/control/`. `DashPeer` handles screen capture, WebRTC and the microphone.
 
 ### Test
 
@@ -186,27 +178,28 @@ node --test tests/*.test.mjs
 ./gradlew connectedDebugAndroidTest  # Set ANDROID_SERIAL first
 ```
 
-If a Gemini session goes wrong, debug builds keep a short log of each step (button names and results, never typed text):
+`scripts/gauntlet/` runs whole tasks on an emulator, against the test screens in `fixture/`: build both debug apps, start it with `scripts/gauntlet/emu.sh`, then run `scripts/gauntlet/run.py`. It makes real model calls. The [screen video benchmark](docs/benchmark.md) runs on a phone without a ChatGPT account.
+
+To see why a session went wrong in a debug build:
 
 ```sh
-adb shell run-as com.dandroid.debug cat no_backup/steps.log
+adb shell run-as com.dandroid.debug cat no_backup/steps.log       # each step, never typed text
+adb shell run-as com.dandroid.debug cat no_backup/session.jsonl   # custom model: words heard, replies, actions
 ```
-
-The [device benchmark](docs/benchmark.md) runs locally without a ChatGPT account.
 
 ## Release
 
-GitHub Actions builds every release. Get the latest APK, named `Dash-v0.2.<versionCode>.apk`, from [Releases](https://github.com/Dan-Labs-Agi/Dash/releases/latest).
+GitHub Actions builds the releases:
 
-- **CI** (`.github/workflows/ci.yml`) runs on every push and pull request. It runs the runtime tests, builds the debug APK and runs the unit tests.
-- **Release** (`.github/workflows/release.yml`) runs on pushes to `master`. Every 3 pushes since the last `v*` tag (`RELEASE_EVERY`), it builds a signed release APK, tags it `v0.2.<versionCode>` and publishes it with release notes. To release right away, use **Actions → Release → Run workflow**.
-- The signing key comes from the `DANDROID_KEYSTORE_B64` (base64 PKCS12, alias `dandroid`) and `DANDROID_PASSWORD` repository secrets. Keep a backup of the key: Android only installs an update when it is signed with the same key.
-- In the app, **••• → Check for updates** downloads and installs the newest release. Dash also checks every 6 hours and when you open it, and shows a notification when a new version is out.
+- **CI** (`.github/workflows/ci.yml`) runs the runtime tests, builds the debug APK and runs the unit tests, on every pull request and every push to `master`.
+- **Release** (`.github/workflows/release.yml`) runs on pushes to `master`. On every third push since the last release (`RELEASE_EVERY`), it tests, builds a signed APK and publishes it as `v0.2.<versionCode>`, with the APK named `Dash-v0.2.<versionCode>.apk`. To release right away, use **Actions → Release → Run workflow**.
 
-Release APKs never contain API keys.
+The signing key comes from the repository secrets `DANDROID_KEYSTORE_B64` (a base64 PKCS12 file, alias `dandroid`) and `DANDROID_PASSWORD`. `scripts/release.sh` builds, tests and checks a signed APK on your own computer instead, with `release.p12` and `password` from `~/.local/share/dandroid` or `DANDROID_KEY_DIR`.
 
-## Credits
+**Keep a backup of the signing key, and keep the application ID `com.dandroid`.** Android installs an update only when both match, and only then do settings, sign-ins and vault entries survive. Android may ask people to turn Dash Controls on again after an update.
 
-Dash began as a copy of [Joyride](https://github.com/fundotinc/joyride) by Thomas Dimson and contributors. Its MIT licence is in [`LICENSE-joyride.txt`](LICENSE-joyride.txt).
+In the app, **••• → Check for updates** downloads and installs the newest release. Dash also checks every 6 hours and when you open it, and shows a notification when there is one. Release APKs never contain API keys.
 
----
+## Licence
+
+Dash began as a copy of [Joyride](https://github.com/fundotinc/joyride) by Thomas Dimson and contributors. Its MIT licence is in [`LICENSE-joyride.txt`](LICENSE-joyride.txt) and stays with the files that came from it. The licences of the bundled speech libraries are in [`app/src/main/assets/licenses`](app/src/main/assets/licenses).

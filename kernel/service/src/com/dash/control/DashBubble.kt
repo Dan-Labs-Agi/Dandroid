@@ -2,6 +2,7 @@ package com.dash.control
 
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Typeface
 import android.graphics.drawable.ShapeDrawable
 import android.graphics.drawable.shapes.RectShape
@@ -9,9 +10,10 @@ import android.graphics.drawable.shapes.Shape
 import kotlin.math.roundToInt
 
 /** Shared by the live messages and the captions painted onto the annotation layer. */
-internal class DashBubble(density: Float, text: Paint) : ShapeDrawable(RectShape()) {
+internal class DashBubble(private val density: Float, text: Paint) : ShapeDrawable(RectShape()) {
     companion object {
         const val TEXT_SIZE = 17f
+        private const val TAIL = 7f
         val typeface: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
 
@@ -42,7 +44,38 @@ internal class DashBubble(density: Float, text: Paint) : ShapeDrawable(RectShape
         cornerRadius = if (lines == 1) height / 2f else minOf(24 * unit, height / 3f)
     }
 
+    // The body and its tail as one shape, so neither the fill nor the outline shows a seam.
+    private var speech: Path? = null
+
+    /**
+     * Gives a bubble of this size a small tail on its [right] or left side, pointing at [y] measured from its top.
+     * Like the outline, the tail sits outside the bounds and doesn't change text layout. Call after [fit].
+     */
+    fun aim(width: Int, height: Int, y: Float, right: Boolean) {
+        val edge = if (right) width.toFloat() else 0f
+        val out = if (right) density else -density
+        // The base stays on the straight part of the side. The tip leans toward a target above or below it.
+        val base = y.coerceAtMost(height - cornerRadius).coerceAtLeast(cornerRadius)
+        val tip = y.coerceIn(base - 8 * density, base + 8 * density)
+        val tail = Path().apply {
+            moveTo(edge - 4 * out, base - 6 * density)
+            lineTo(edge + TAIL * out, tip)
+            lineTo(edge - 4 * out, base + 6 * density)
+            close()
+        }
+        speech = Path().apply {
+            addRoundRect(0f, 0f, width.toFloat(), height.toFloat(), cornerRadius, cornerRadius, Path.Direction.CW)
+            op(tail, Path.Op.UNION)
+        }
+        invalidateSelf()
+    }
+
     override fun onDraw(shape: Shape, canvas: Canvas, paint: Paint) {
+        speech?.let {
+            canvas.drawPath(it, paint)
+            canvas.drawPath(it, outline)
+            return
+        }
         canvas.drawRoundRect(0f, 0f, shape.width, shape.height, cornerRadius, cornerRadius, paint)
         // The one-pixel stroke sits outside the fill and doesn't change text layout.
         val r = cornerRadius + .5f

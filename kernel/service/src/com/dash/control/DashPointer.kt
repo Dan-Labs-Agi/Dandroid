@@ -6,6 +6,8 @@ import android.graphics.*
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
+import android.view.WindowManager
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -13,17 +15,19 @@ import com.dash.R
 import kotlin.math.roundToInt
 
 /** The cursor tip, pulse and injected touch all share the same screen coordinate.
- * Only the images move. Gesture delivery never waits for an animation. */
-internal class DashPointer(context: Context) : FrameLayout(context) {
+ * Only the images move. Gesture delivery never waits for an animation.
+ * Everything Dash says appears in the one bubble beside the mascot. */
+internal class DashPointer(context: Context, private val announcementMs: Long) : FrameLayout(context) {
     private val d = resources.displayMetrics.density
     private val glide = PathInterpolator(.2f, 0f, .15f, 1f)
     private val ink = 0xff161522.toInt()
     // A visual position only. Input authorization and gesture coordinates belong to the current window.
     private var destination: PointF? = null
     private var available = false
-    private var greeting: DashAnnouncement? = null
-    private var greetingPending = false
+    private var safe = Insets.NONE
     private var connecting = false
+    private var greeted = false
+    private var greeting = false // The bubble's current message is the greeting.
     // The mascot is centred on the point it touches.
     private val cursor = ImageView(context).apply {
         setImageResource(R.drawable.cursor)
@@ -49,68 +53,68 @@ internal class DashPointer(context: Context) : FrameLayout(context) {
             canvas.drawCircle(width/2f, height/2f, 27*d, pen)
         }
     }
+    private val bubble = DashAnnouncement(context) { refresh() }.apply {
+        // Keep the mascot in front. A separate alpha layer would clip the soft shadow and the tail.
+        translationZ = -1f
+        forceHasOverlappingRendering(false)
+    }
     init {
-        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        clipChildren = false // Let the greeting's shadow extend beyond the text view.
+        clipChildren = false // Let the bubble's shadow and tail extend beyond the text view.
         // Touch coordinates and the parked cursor are measured from the left edge.
         layoutDirection = LAYOUT_DIRECTION_LTR
         addView(pulse, (62*d).toInt(), (62*d).toInt())
         addView(cursor, (44*d).toInt(), (44*d).toInt())
         cursor.pivotX = 22 * d
         cursor.pivotY = 22 * d
+        cursor.animate().setUpdateListener { placeBubble() }
+        addView(bubble, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.START))
         targetChanged(false)
     }
 
-    private fun prepareBubble() {
-        if (greeting != null) return
-        greeting = DashAnnouncement(context, GREETING_MS, besideCursor = true).apply {
-            // Keep the moving tip in front. A separate alpha layer would clip the soft shadow.
-            translationZ = -1f
-            forceHasOverlappingRendering(false)
-        }
-        addView(greeting, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
-            rightMargin = (12*d).roundToInt()
-        })
-    }
-
+    /** Rests on the connecting text until the session connects or has a status of its own. */
     fun connecting() {
-        prepareBubble()
         connecting = true
-        greetingPending = true
-        showIfReady()
+        bubble.rest(context.getString(R.string.connecting), animateDots = true)
     }
 
-    fun greet() {
-        if (greeting != null && !connecting) return
-        prepareBubble()
+    fun connected(voice: Boolean) {
+        if (voice && !greeted) {
+            greeted = true
+            greeting = bubble.say(context.getString(R.string.voice_greeting), GREETING_MS)
+        }
+        stopConnecting()
+    }
+
+    private fun stopConnecting() {
+        if (!connecting) return
         connecting = false
-        greetingPending = true
-        if (!available) targetChanged(false) else showIfReady()
+        bubble.rest(null)
     }
 
-    fun finishConnecting() {
-        connecting = false
-        dismissGreeting()
-        if (!available) targetChanged(false)
-    }
-
+    /** The first action retires the greeting. A status or an announcement stays. */
     fun dismissGreeting() {
-        greetingPending = false
-        greeting?.fadeOut()
+        if (greeting) hush()
+        stopConnecting()
+    }
+
+    fun status(message: String) {
+        connecting = false
+        bubble.rest(message)
+    }
+
+    fun announce(message: String) = bubble.say(message, announcementMs).also { if (it) greeting = false }
+
+    /** Ends the greeting or announcement early. The status stays. */
+    fun hush() {
+        greeting = false
+        bubble.hush()
     }
 
     fun targetChanged(available: Boolean) {
         this.available = available
         pulse.animate().cancel()
         pulse.alpha = 0f
-        if (available || connecting) {
-            showIfReady()
-        } else {
-            greeting?.dismiss()
-            cursor.animate().cancel()
-            cursor.alpha = 0f
-            stopIdle()
-        }
+        refresh()
     }
 
     private fun stopIdle() {
@@ -126,48 +130,63 @@ internal class DashPointer(context: Context) : FrameLayout(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        safe = context.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.windowInsets
+            .getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
         if (oldw > 0 && oldh > 0) {
             cursor.animate().cancel()
             cursor.alpha = 0f
             destination = null
-            if (connecting) greetingPending = true else dismissGreeting()
         }
-        showIfReady()
+        refresh()
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
-        val bubble = greeting ?: return
-        if (bubble.visibility == VISIBLE) {
-            // Align the middle of the bubble with the mascot's eyes, including wrapped text.
-            val top = (cursor.y + 24*d - bubble.height / 2f).roundToInt()
-            bubble.offsetTopAndBottom(top - bubble.top)
-        }
+        placeBubble()
     }
 
-    private fun showIfReady() {
-        if ((!available && !connecting) || width == 0 || height == 0) return
-        // Show connection status before Home is ready without enabling input.
+    /** The mascot shows while there is a window to act on or something to say. Showing it never enables input. */
+    private fun refresh() {
+        if (!available && bubble.visibility != VISIBLE) {
+            cursor.animate().cancel()
+            cursor.alpha = 0f
+            stopIdle()
+            return
+        }
+        if (width == 0 || height == 0) return
         if (cursor.alpha == 0f) {
             val last = destination
             // Park the mascot just left of center, with the eyes one-third down the screen.
             val startX = width * .38f - cursor.measuredWidth / 2f + cursor.pivotX
-            val startY = height / 3f - 24*d + cursor.pivotY
+            val startY = height / 3f - EYES*d + cursor.pivotY
             move(last?.x ?: startX, last?.y ?: startY, false, 0)
         }
-        val bubble = greeting ?: return
-        if (!isAttachedToWindow) return
-        if (!rocking.isStarted && ValueAnimator.areAnimatorsEnabled()) rocking.start()
-        if (!greetingPending) return
-        // onSizeChanged runs after measuring the children. Change the text outside that layout.
-        if (isInLayout) {
-            post { showIfReady() }
-            return
-        }
-        val params = bubble.layoutParams as LayoutParams
-        params.leftMargin = (cursor.x + cursor.width + 8*d).roundToInt()
-        val text = if (connecting) R.string.connecting else R.string.voice_greeting
-        greetingPending = !bubble.show(context.getString(text), persistent = connecting)
+        if (isAttachedToWindow && !rocking.isStarted && ValueAnimator.areAnimatorsEnabled()) rocking.start()
+    }
+
+    // The free width beside a mascot centred on x.
+    private fun roomRight(x: Float) = width - safe.right - MARGIN*d - x - REACH*d
+    private fun roomLeft(x: Float) = x - REACH*d - safe.left - MARGIN*d
+
+    /** Wraps the text for the mascot's destination, so it doesn't wrap again on every frame of a glide. */
+    private fun limitBubble() {
+        val x = destination?.x ?: return
+        bubble.limit(minOf(WIDTH*d, maxOf(roomLeft(x), roomRight(x))).toInt())
+    }
+
+    /** Keeps the bubble beside the mascot's eyes: on its right if it fits there, otherwise on its left. */
+    private fun placeBubble() {
+        if (width == 0 || bubble.width == 0) return
+        val x = cursor.x + cursor.pivotX
+        val eyes = cursor.y + EYES*d
+        val onLeft = bubble.width > roomRight(x) && roomLeft(x) > roomRight(x)
+        val side = if (onLeft) x - REACH*d - bubble.width else x + REACH*d
+        // Neither side may fit while the mascot glides across the middle.
+        bubble.x = side.coerceAtMost(width - safe.right - MARGIN*d - bubble.width)
+            .coerceAtLeast(safe.left + MARGIN*d).roundToInt().toFloat()
+        bubble.y = (eyes - bubble.height / 2f).coerceAtMost(height - safe.bottom - MARGIN*d - bubble.height)
+            .coerceAtLeast(safe.top + MARGIN*d).roundToInt().toFloat()
+        bubble.aim(eyes - bubble.y, right = onLeft)
     }
 
     fun point(x: Float, y: Float, press: Boolean = false, travelMs: Long = 100) {
@@ -190,6 +209,8 @@ internal class DashPointer(context: Context) : FrameLayout(context) {
         // A move and its click often arrive before the same display frame. Scale independently
         // so the click never cancels the trip to the point or delays the injected gesture.
         if (moved || cursor.alpha == 0f) {
+            // onSizeChanged runs after measuring the children. Wrap the text outside that layout.
+            if (isInLayout) post { limitBubble() } else limitBubble()
             cursor.animate().cancel()
             cursor.scaleX = sx
             cursor.scaleY = sy
@@ -197,6 +218,7 @@ internal class DashPointer(context: Context) : FrameLayout(context) {
                 cursor.translationX = left
                 cursor.translationY = top
                 cursor.alpha = 1f
+                placeBubble()
             } else {
                 cursor.animate().translationX(left).translationY(top)
                     .setDuration(travelMs).setInterpolator(glide).start()
@@ -219,5 +241,10 @@ internal class DashPointer(context: Context) : FrameLayout(context) {
     private companion object {
         const val GREETING_MS = 3_000L
         const val PRESS_MS = 190L
+        // In dp: the eyes below the mascot's top, its centre to the bubble, the screen margin, the widest bubble.
+        const val EYES = 24
+        const val REACH = 32
+        const val MARGIN = 12
+        const val WIDTH = 260
     }
 }

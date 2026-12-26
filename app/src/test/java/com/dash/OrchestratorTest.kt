@@ -42,7 +42,7 @@ class OrchestratorTest {
         memory.remember("city", "Mysuru")
         val sent = mutableListOf<JSONObject>()
         val history = List(8) { CustomConversation.Turn("Question $it " + "x".repeat(500), "Reply $it") }
-        assertEquals(Decision(Kind.ANSWER, "You live in Mysuru.", facts = listOf("city: Mysuru")),
+        assertEquals(Decision(Kind.ANSWER, "You live in Mysuru.", facts = listOf("city: Mysuru"), risky = false),
             decide("""```json
                 {"kind":"answer","say":"You live in Mysuru.","use":[1]}
                 ```""", "Where do I live?", history = history, sent = sent))
@@ -52,6 +52,16 @@ class OrchestratorTest {
         assertEquals(6, input.getJSONArray("recent").length())
         assertTrue(input.getJSONArray("recent").getJSONObject(0).getString("user").startsWith("Question 2 "))
         assertEquals(200, input.getJSONArray("recent").getJSONObject(0).getString("user").length)
+    }
+
+    @Test fun aMediaKeyADrawingAndARiskAreReadOnlyWhenTheyMakeSense() {
+        assertEquals("pause", decide("""{"kind":"do","media":"pause"}""").media)
+        for (reply in listOf("""{"kind":"do","media":"eject"}""", """{"kind":"do","media":""}""", """{"kind":"answer","say":"ok","media":"pause"}"""))
+            assertEquals(reply, null, decide(reply).media)
+        assertEquals(Decision(Kind.DRAW, "an aeroplane", risky = false), decide("""{"kind":"draw","say":"an aeroplane"}"""))
+        assertEquals(Decision(Kind.DO), decide("""{"kind":"draw"}"""))
+        // Null when nobody judged it, so the owner's words are looked at instead.
+        assertEquals(listOf(true, false, null), listOf("""{"kind":"do","risky":true}""", """{"kind":"do"}""", "nonsense").map { decide(it).risky })
     }
 
     @Test fun goalsAreKeptOnlyForTwoOrMoreOutcomes() {

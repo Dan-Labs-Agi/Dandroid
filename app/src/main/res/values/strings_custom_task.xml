@@ -18,7 +18,7 @@
     <string name="custom_task_private">Dash stopped at a private screen. Nothing from that screen was sent.</string>
     <string name="custom_task_cant_read">Dash could not read this screen safely. Continue by hand.</string>
     <string name="custom_task_glasses_review">Review this request before letting your configured endpoint use readable screen text and control your phone:\n\n%1$s</string>
-    <string name="custom_session_paused">Paused while music plays. Tap to talk.</string>
+    <string name="custom_session_paused">Paused while music plays. Use the notification to talk.</string>
     <string name="custom_session_paused_title">Paused while music plays</string>
     <string name="custom_session_talk">Talk now</string>
     <string name="custom_session_standby">Waiting for “Hey Dani”</string>

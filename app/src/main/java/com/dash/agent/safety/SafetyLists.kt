@@ -63,8 +63,14 @@ object SafetyLists {
         "ಪಾವತಿ", "ಪಾವತಿಸಿ", "ಪಾವತಿಸು", "ಪೇ ಮಾಡಿ", "ಹಣ ಕಳುಹಿಸಿ", "ಹಣ ಕಳಿಸಿ", "ಹಣ ಕಳಿಸು", "ಹಣ ವರ್ಗಾಯಿಸಿ", "ಹಣ ಸೇರಿಸಿ",
     )
 
+    /** Spending money by another name: with a custom model, these too are always left to the owner. */
+    val buyingVerbs = listOf("buy", "buy now", "order now", "place order", "place your order", "confirm order", "purchase",
+        "kharido", "order karo", "खरीदें", "खरीदो", "खरीद लो", "ऑर्डर करें", "ऑर्डर करो",
+        "ಖರೀದಿಸಿ", "ಖರೀದಿಸು", "ಖರೀದಿ ಮಾಡಿ", "ಆರ್ಡರ್ ಮಾಡಿ")
+
     /**
-     * Tapping these needs the user's explicit OK (P6), wherever they are in a button's name. English plus a starter set of Hindi and
+     * Tapping these needs the user's explicit OK (P6), wherever they are in a button's name. A custom model's request
+     * is that OK when it asks for such a thing, so nothing is asked again: see CustomTask.unasked. English plus a starter set of Hindi and
      * Hinglish words: plan2 §6 lists this as needing a native-speaker review.
      */
     val riskyVerbs = listOf(

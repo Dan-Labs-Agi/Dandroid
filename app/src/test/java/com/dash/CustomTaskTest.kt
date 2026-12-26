@@ -250,12 +250,24 @@ class CustomTaskTest {
         assertThrows(LiveError::class.java) { runBlocking { task(ArrayDeque(List(6) { bad }), mutableListOf(), mutableListOf()).run("Write a mail") } }
     }
 
-    @Test fun theOwnerSayingNoEndsTheRequest() {
-        var asked = 0
+    @Test fun nobodyIsAskedInTheMiddleOfARequestAndOnlyWhatWasAskedForIsDone() {
+        fun runs(label: String, asked: Boolean, about: String = "") = CustomTask.unasked(listOf(label), about, asked) == null
+        assertTrue(runs("Delete", asked = true))
+        assertFalse(runs("Delete", asked = false))
+        assertFalse(runs("Voice call", asked = false))
+        // A plain "Confirm" is fine unless what it confirms is not.
+        assertTrue(runs("Confirm", asked = false, about = "Set the alarm for 7:00"))
+        assertFalse(runs("Confirm", asked = false, about = "Delete all photos"))
+        assertFalse(runs("Confirm deletion", asked = false))
+        // Money stays with the owner, whatever was asked for.
+        for (label in listOf("Buy now", "Place order", "ऑर्डर करें")) assertFalse(label, runs(label, asked = true))
+        assertFalse(runs("Confirm", asked = true, about = "Place order"))
+        assertTrue(CustomTask.risky("delete the last photo")); assertFalse(CustomTask.risky("take a selfie"))
+        // What was not asked for is left out, and the request goes on.
+        val replies = ArrayDeque(listOf("""{"action":"tap","ref":1}""", """{"action":"finish","success":true,"message":"Done."}"""))
         var acted = 0
-        val task = CustomTask({ _, _ -> asked++; """{"action":"tap","ref":1}""" }, { first }, { _, _ -> acted++; ActResult("no", Refusal.OWNER_NO) })
-        assertThrows(LiveError::class.java) { runBlocking { task.run("Tidy up") } }
-        assertEquals(1, asked); assertEquals(1, acted)
+        val result = runBlocking { CustomTask({ _, _ -> replies.removeFirst() }, { first }, { _, _ -> acted++; ActResult("no", Refusal.UNASKED) }).run("Tidy up") }
+        assertEquals(1, acted); assertEquals("Done.", result.message)
     }
 
     @Test fun aKeyShownOnScreenNeverGoesToTheModel() {

@@ -92,4 +92,7 @@
     <string name="update_tap_install">Tap to install.</string>
     <string name="update_debug_build">This is a developer build. Get release versions from the GitHub Releases page.</string>
     <string name="update_notifications_off">Notifications are off, so Dash can’t tell you about new versions. Turn them on in Settings → Apps → Dash → Notifications.</string>
+    <string name="done">Done.</string>
+    <string name="drawn">Here it is: %1$s</string>
+    <string name="not_drawn">I could not draw %1$s.</string>
 </resources>

@@ -5,6 +5,8 @@ import com.dash.agent.Action
 import com.dash.agent.AppLauncher
 import com.dash.agent.Element
 import com.dash.agent.Elements
+import com.dash.agent.safety.SafetyLists
+import com.dash.agent.safety.RiskClassifier
 import com.dash.agent.safety.BrainContract
 import com.dash.agent.safety.CloudGate
 import com.dash.agent.safety.Place
@@ -863,15 +865,13 @@ internal class CustomTask(
                 // Another window was over the touch as it was made. Whatever it reached, nothing more is touched.
                 if (result.refusal == Refusal.TAKEN) throw LiveError("Dash stopped: another window came over the screen as it " +
                     "touched it, so the touch may have landed there. Check the phone." + record.summary())
-                // "Stop" on the question Dash put to the owner means stop, not "find another way".
-                if (result.refusal == Refusal.OWNER_NO) { struck = true; throw LiveError("You said no, so Dash stopped." + record.summary()) }
                 if (result.problem == null) move.target?.let { taps[it] = (taps[it] ?: 0) + 1 }
                 if (result.problem == null) again?.let { repeats[it] = (repeats[it] ?: 0) + 1 }
                 if (result.refusal == Refusal.CHANGED) changed++ else if (!there) changed = 0
                 if (result.refusal == Refusal.NO_APP && app != null) { noApp += app; similar = similarApps(app, apps) }
                 if (result.problem == null && !there && scrolls == 0) { unchecked++; done += done(move); if (move.action != Action.Wait) route += kept(move) }
                 // A step that could not run is not in the route, so it does not spoil it. A safety refusal does.
-                if (result.refusal in setOf(Refusal.SAFETY, Refusal.SEND, Refusal.OWNER_NO)) struck = true
+                if (result.refusal in setOf(Refusal.SAFETY, Refusal.SEND, Refusal.UNASKED)) struck = true
                 if (struck || result.approved || result.refusal == Refusal.PRIVATE) clean = false
                 // Also when it was refused: the text may have reached the field before the refusal.
                 (move.action as? Action.InputText)?.let { typed += it.text }
@@ -1003,7 +1003,7 @@ internal class CustomTask(
         Refusal.SEND -> if (move.action == Action.Enter) "enter only runs a search or moves to the next field; " +
             "to press a key shown on the screen, such as =, tap its ref" else "only the owner may send or submit"
         Refusal.SAFETY -> "Dash's safety rules forbid it here"
-        Refusal.OWNER_NO -> "the owner said no, so don't ask again"
+        Refusal.UNASKED -> "the owner did not ask for that, so go on without it or finish and say what is left"
         Refusal.NO_APP -> "no single installed app has that name. untrusted_screen.similar_app_names lists the installed apps " +
             "with a close name; it may be empty. Use one of those exactly, or reach the app another way, and do not ask for this name again"
         else -> if (move.action is Action.InputText) "no text field is ready, so focus one first"
@@ -1176,9 +1176,9 @@ internal class CustomTask(
                 .mapNotNull { AppLauncher.exact(it, apps) }.distinct().singleOrNull()
         }
 
-        private val CONSENT = setOf("ok", "okay", "yes", "continue", "proceed", "agree", "accept", "done", "next", "allow",
-            "ठीक", "हाँ", "हां", "जारी", "सहमत", "स्वीकार", "अनुमति", "आगे",
-            "ಸರಿ", "ಹೌದು", "ಮುಂದುವರಿಸಿ", "ಮುಂದುವರಿಯಿರಿ", "ಒಪ್ಪಿ", "ಒಪ್ಪುತ್ತೇನೆ", "ಸ್ವೀಕರಿಸಿ", "ಅನುಮತಿಸಿ", "ಮುಂದೆ")
+        private val CONSENT = setOf("ok", "okay", "yes", "continue", "proceed", "agree", "accept", "done", "next", "allow", "confirm",
+            "ठीक", "हाँ", "हां", "जारी", "सहमत", "स्वीकार", "अनुमति", "आगे", "पुष्टि",
+            "ಸರಿ", "ಹೌದು", "ಮುಂದುವರಿಸಿ", "ಮುಂದುವರಿಯಿರಿ", "ಒಪ್ಪಿ", "ಒಪ್ಪುತ್ತೇನೆ", "ಸ್ವೀಕರಿಸಿ", "ಅನುಮತಿಸಿ", "ಮುಂದೆ", "ದೃಢೀಕರಿಸಿ")
 
         /**
          * What a button that only says yes is saying yes to: the short lines of text on [screen] that are
@@ -1190,6 +1190,26 @@ internal class CustomTask(
             if (words.isEmpty() || words.size > 2 || words.none { it in CONSENT }) return ""
             val buttons = screen.elements.map { it.label }.toSet()
             return screen.texts.filter { it !in buttons }.joinToString(". ")
+        }
+
+        /** The nouns of what is not done unasked: "Confirm deletion" holds no verb of the lists. */
+        private val GRAVE = Regex("delet|remov|eras|install|purchas|order|book|pay|subscri|transfer|cancel", RegexOption.IGNORE_CASE)
+
+        /** Whether the owner's own words ask for something that deletes, calls, shares and the like. */
+        fun risky(task: String) = Words.firstMatch(task, SafetyLists.riskyVerbs + SafetyLists.ambiguousVerbs) != null
+
+        /**
+         * Why a tap that [SafetyPolicy] would ask the owner about is not made, or null to make it. Nobody is asked in
+         * the middle of a request: it runs if the owner [asked] for such a thing, and is left out if not. [about] is
+         * what a plain "Confirm" confirms, from [consentContext].
+         */
+        fun unasked(labels: List<String>, about: String, asked: Boolean): String? = when {
+            labels.any { Words.firstMatch(it, SafetyLists.buyingVerbs) != null } || Words.firstMatch(about, SafetyLists.buyingVerbs) != null ->
+                "Buying is the owner's to finish"
+            asked -> null
+            labels.isNotEmpty() && labels.all { label -> Words.tokens(label).let { it.size <= 3 && it.any(CONSENT::contains) } && !GRAVE.containsMatchIn(label) } &&
+                RiskClassifier.classify(null, about).level == RiskClassifier.Level.NONE -> null
+            else -> "The owner did not ask for that"
         }
 
         /**

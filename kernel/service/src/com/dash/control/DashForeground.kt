@@ -14,6 +14,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.*
 import android.util.Log
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
 import com.dash.CustomEndpointSettings
@@ -92,6 +93,11 @@ class DashForeground : android.app.Service() {
         internal const val CUSTOM_VOICE = "com.dash.control.CUSTOM_VOICE"
         private const val TALK = "talk"
         internal const val RESUMED = "resumed"
+        private const val MEDIA_CHECKS = 10
+        private const val MEDIA_CHECK_MS = 150L
+        private const val DRAW_MS = 15_000L
+        /** Short commands that the transcription otherwise takes for other words: "pause" came back as "pass" and "piece". */
+        private val COMMANDS = listOf("pause", "play", "next song", "stop", "go back", "go home", "scroll down", "selfie", "screenshot")
         private const val RESUME_MS = 15 * 60_000L
         private const val CUSTOM_TICK_MS = 250L
         /** How long the orchestrator may take before the request is simply carried out. */
@@ -312,7 +318,7 @@ class DashForeground : android.app.Service() {
 
     private fun tapCustom() { custom?.let { follow(it.tap(SystemClock.elapsedRealtime())) } }
 
-    private fun keyterms() = (sequenceOf("Dani") + AppLauncher.known.asSequence().map { it.label })
+    private fun keyterms() = (sequenceOf("Dani") + COMMANDS + AppLauncher.known.asSequence().map { it.label })
         .distinct().take(MAX_KEYTERMS).toList()
 
     /** Music stops while the owner speaks: over it, the end of a sentence cannot be heard. It goes on when this is given back. */
@@ -329,6 +335,7 @@ class DashForeground : android.app.Service() {
         override fun onWake() {
             val session = custom ?: return
             transcript.add("wake")
+            musicPlayed = getSystemService(AudioManager::class.java)!!.isMusicActive
             hush(true)
             if (session.state == CustomSession.State.WORKING) cancelRunning("")
             follow(session.wake(SystemClock.elapsedRealtime()))
@@ -499,7 +506,7 @@ class DashForeground : android.app.Service() {
         request.begin(::recognize)
     }
 
-    /** Shows a voice session's state in the pill, on Dash's home screen and in the notification. */
+    /** Shows a voice session's state in the bubble by the cursor, on Dash's home screen and in the notification. */
     private fun showCustom(words: String = "") {
         val session = custom?.takeIf { it.loop } ?: return
         val state = session.state
@@ -568,7 +575,7 @@ class DashForeground : android.app.Service() {
             // [script] holds the replies for the steps, so none of them goes to this call.
             val decision = if (local || script != null || memory == null || !CustomTask.allowed(task) ||
                 customSensitivity(read().info) != CloudGate.Sensitivity.NOT_SENSITIVE) null else withTimeoutOrNull(DECIDE_MS) {
-                Orchestrator.decide(task, history, memory, session.loop) { system, input ->
+                Orchestrator.decide(task, history, memory, session.loop, musicPlayed) { system, input ->
                     endpoint.complete(system, input, effort = "none").also(transcript::reply)
                 }
             }
@@ -584,6 +591,7 @@ class DashForeground : android.app.Service() {
                 transcript.add("decision", "kind" to it.kind.name, "say" to it.say,
                     "goals" to it.goals.joinToString("; "), "facts" to it.facts.joinToString("; "))
             }
+            askedRisky = decision?.risky ?: CustomTask.risky(task)
             if (decision?.kind == Orchestrator.Kind.IGNORE) {
                 ignored = true
                 ""
@@ -591,7 +599,16 @@ class DashForeground : android.app.Service() {
                 succeeded = true
                 remember?.invoke(task, decision.say)
                 decision.say
+            } else if (decision?.media != null && media(decision.media)) {
+                succeeded = true
+                remember?.invoke(task, "Done.")
+                getString(R.string.done)
+            } else if (decision?.kind == Orchestrator.Kind.DRAW) {
+                succeeded = draw(endpoint, decision.say)
+                getString(if (succeeded) R.string.drawn else R.string.not_drawn, decision.say)
+                    .also { remember?.invoke(task, it) }
             } else {
+                controls?.clearPicture()
                 val wentHome = session.loop && dashInFront()
                 if (wentHome) check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
                 // Dash has touched nothing since the screen last changed, so stillness counts from that change.
@@ -708,6 +725,47 @@ class DashForeground : android.app.Service() {
         }
         follow(next)
         if (!ignored) controls?.announce(message.take(160))
+    }
+
+    /** Presses a headset key, so no screen is needed. False when it visibly did nothing: then the player's own buttons are tried. */
+    private suspend fun media(key: String): Boolean {
+        val audio = getSystemService(AudioManager::class.java)!!
+        val code = when (key) {
+            "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            "play" -> KeyEvent.KEYCODE_MEDIA_PLAY
+            "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            else -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+        }
+        if ((key == "next" || key == "previous") && !musicPlayed && !audio.isMusicActive) return false
+        for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) audio.dispatchMediaKeyEvent(KeyEvent(action, code))
+        repeat(MEDIA_CHECKS) {
+            delay(MEDIA_CHECK_MS)
+            if (audio.isMusicActive != (key == "pause")) {
+                steps.add("custom task: media key $key")
+                return true
+            }
+        }
+        steps.add("custom task: media key $key did nothing")
+        return false
+    }
+
+    /** Has the model draw [what] and shows it over the screen. With a little thought it draws better, but may run out of room. */
+    private suspend fun draw(endpoint: CustomEndpoint, what: String): Boolean {
+        for (effort in arrayOf("low", "none")) {
+            val began = SystemClock.elapsedRealtime()
+            val picture = try {
+                withTimeoutOrNull(DRAW_MS) { endpoint.complete(Orchestrator.DRAW, what, effort = effort) }
+                    ?.let { JSONObject(it.trim().removePrefix("```json").removeSuffix("```")) }
+            } catch (e: LiveError) {
+                if (e.denied) throw e
+                null
+            } catch (_: org.json.JSONException) {
+                null
+            }
+            steps.add("custom task: drawing ${if (picture == null) "failed" else "made"}, effort $effort, ${SystemClock.elapsedRealtime() - began} ms")
+            if (picture != null && controls?.picture(picture) == true) return true
+        }
+        return false
     }
 
     /**
@@ -1067,6 +1125,10 @@ class DashForeground : android.app.Service() {
         val now = Panes.system(ax.panes(emptyList()))
         if (now != systemPanes) { systemPanes = now; stirs++ }
     }
+    /** Whether the running request itself asks for something that deletes, calls or the like. See [CustomTask.unasked]. */
+    private var askedRisky = false
+    /** Whether music played when the owner began to speak: Dash holds it while listening. */
+    private var musicPlayed = false
     /** Whether the last custom action could bring up a keyboard. See [CustomTask.keyboardExpected]. */
     private var keyboardExpected = true
     /** Whether a text may go to the model. The same keys and labels are judged again at every tap, so the answers are kept. */
@@ -1114,25 +1176,24 @@ class DashForeground : android.app.Service() {
         if (active !== this@DashForeground) return@withContext refuse("The session ended")
         if ((!leaving || custom != null && wanted == Action.Back) && window != generation) return@withContext refuse(CHANGED)
         // Set when only the chosen control was found unchanged while other content had moved on. That is
-        // enough for an ordinary tap, never for one the owner must approve.
+        // enough for an ordinary tap, never for one that deletes, calls or the like.
         var onlyControl = false
         var approved = false
         // Filtering a screen's text is the slow part of these checks, so this reading is filtered once.
         val shown by lazy { customScreen(custom!!.window, now) }
-        fun matchesCustom(reading: ScreenReader.Seen, afterApproval: Boolean = false): Boolean {
+        fun matchesCustom(reading: ScreenReader.Seen): Boolean {
             if (custom == null) return true
-            if (generation < 0 || !(afterApproval || generation == custom.window) ||
+            if (generation < 0 || generation != custom.window ||
                 customSensitivity(reading.info) != CloudGate.Sensitivity.NOT_SENSITIVE) return false
             val fresh = if (reading === now) shown else customScreen(custom.window, reading)
             if (custom.matches(fresh)) return true
-            // What the owner approved must be exactly what is tapped, so nothing may differ after an approval.
-            onlyControl = !afterApproval && selected != null && custom.holds(fresh, selected, sequence)
+            onlyControl = selected != null && custom.holds(fresh, selected, sequence)
             return onlyControl
         }
-        fun mismatch(reading: ScreenReader.Seen, afterApproval: Boolean = false): ActResult {
+        fun mismatch(reading: ScreenReader.Seen): ActResult {
             val fresh = custom?.let { if (reading === now) shown else customScreen(it.window, reading) }
             actParts = "failed check: " + when {
-                custom == null || fresh == null || !afterApproval && generation != custom.window -> "window"
+                custom == null || fresh == null || generation != custom.window -> "window"
                 customSensitivity(reading.info) != CloudGate.Sensitivity.NOT_SENSITIVE -> "private"
                 // Counts only: how many controls and how many of them text fields, before and now.
                 !(selected?.let { custom.still(fresh, it, sequence) } ?: custom.controls(fresh)) -> "controls, " +
@@ -1177,27 +1238,24 @@ class DashForeground : android.app.Service() {
             CustomTask.consentContext(before?.label ?: selected?.label, shown) else note
         val verdicts = listOfNotNull(before?.label, named).ifEmpty { listOf(null) }
             .map { SafetyPolicy.check(action, now.info, it, about, before?.place ?: Place.BUTTON) }
-        // Nothing but the model says what is under a tap on a picture, so the owner is asked before each one.
         val verdict = verdicts.firstOrNull { it is SafetyPolicy.Verdict.Deny }
-            ?: verdicts.firstOrNull { it is SafetyPolicy.Verdict.Confirm }
-            ?: if (named == null) verdicts[0] else SafetyPolicy.Verdict.Confirm("Dash wants to tap what it thinks is \"${named.take(60)}\" in a picture.")
+            ?: verdicts.firstOrNull { it is SafetyPolicy.Verdict.Confirm } ?: SafetyPolicy.Verdict.Allow
         when (verdict) {
             is SafetyPolicy.Verdict.Deny -> return@withContext refuse(verdict.reason, Refusal.SAFETY)
-            is SafetyPolicy.Verdict.Confirm -> {
-                if (onlyControl) return@withContext refuse(CHANGED).also { actParts = "failed check: needs approval on a changed screen" }
-                val app = target?.app
-                if (!ConfirmActivity.ask(ax, verdict.reason)) return@withContext refuse("The owner said no", Refusal.OWNER_NO)
+            is SafetyPolicy.Verdict.Confirm -> if (custom != null) {
+                CustomTask.unasked(listOfNotNull(before?.label, named), about, askedRisky)
+                    ?.let { return@withContext refuse(it, Refusal.UNASKED) }
+                if (onlyControl) return@withContext refuse(CHANGED).also { actParts = "failed check: a changed screen" }
                 approved = true
+            } else {
+                val app = target?.app
+                if (!ConfirmActivity.ask(ax, verdict.reason)) return@withContext refuse("The owner said no")
                 delay(CONFIRM_SETTLE_MS)
                 if (active !== this@DashForeground) return@withContext refuse("The session ended")
                 observe()
                 // The owner approved this button, so it must still be the one under the tap.
-                val fresh = read()
-                if (!matchesCustom(fresh, afterApproval = true)) return@withContext mismatch(fresh, afterApproval = true)
-                action = resolve(fresh) ?: return@withContext refuse(CHANGED)
-                val confirmedWindow = generation
-                if (target == null || target?.app != app || touched(action, custom != null) != before ||
-                    (custom != null && generation != confirmedWindow)) return@withContext refuse(CHANGED)
+                action = resolve(read()) ?: return@withContext refuse(CHANGED)
+                if (target == null || target?.app != app || touched(action, false) != before) return@withContext refuse(CHANGED)
             }
             SafetyPolicy.Verdict.Allow -> Unit
         }

@@ -8,31 +8,34 @@ import android.text.Spanned
 import android.text.TextPaint
 import android.text.TextUtils
 import android.text.style.CharacterStyle
-import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.animation.LinearInterpolator
-import android.widget.ImageView
-import android.widget.LinearLayout
+import android.widget.FrameLayout
 import android.widget.TextView
-import com.dash.R
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
 
-/** A transient message. Replacing the text starts a fresh reading interval. */
-internal class DashAnnouncement(context: Context, private val durationMs: Long,
-    private val besideCursor: Boolean = false) : LinearLayout(context) {
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).roundToInt()
+/**
+ * The mascot's one speech bubble. The resting text stays until it is replaced. A message covers it for its
+ * reading time, and then the resting text returns, so neither needs a second place on the screen.
+ * [onVisibility] runs after the bubble appears or disappears.
+ */
+internal class DashAnnouncement(context: Context, private val onVisibility: () -> Unit) : FrameLayout(context) {
     private val words = TextView(context).apply {
-        maxLines = 5
-        ellipsize = TextUtils.TruncateAt.END
+        maxLines = 4
         textSize = DashBubble.TEXT_SIZE
         typeface = DashBubble.typeface
         setTextColor(Color.WHITE)
         includeFontPadding = false
+        accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
     }
     private val bubble = DashBubble(resources.displayMetrics.density, words.paint)
+    private var resting: String? = null
+    private var restingDots = false
+    private var message: String? = null
     private var dots: ValueAnimator? = null
+    private val expiry = Runnable { hush() }
 
     // Change only the paint of the existing glyphs. Their advances and baseline stay fixed.
     private class Dot : CharacterStyle() {
@@ -62,69 +65,83 @@ internal class DashAnnouncement(context: Context, private val durationMs: Long,
         }
     }
 
-    private var fading = false
-    private val expiry = Runnable { if (besideCursor) fadeOut() else dismiss() }
-
     init {
         visibility = INVISIBLE
-        gravity = Gravity.CENTER_VERTICAL
         background = bubble
         words.setLineSpacing(bubble.lineGap.toFloat(), 1f)
-        if (!besideCursor) addView(ImageView(context).apply {
-            setImageResource(R.drawable.cursor)
-            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, dp(24), dp(24))
-        addView(words, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
-            if (!besideCursor) marginStart = dp(8)
-        })
+        addView(words, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
         bubble.fit(words.lineCount, height)
+        // The newest words of a long resting text are last. A message is cut at its end instead.
+        words.scrollTo(0, if (message == null) (words.layout.height - words.height).coerceAtLeast(0) else 0)
     }
 
-    fun show(value: String, persistent: Boolean = false): Boolean {
-        if (!isAttachedToWindow || value.isBlank() || value.length > 8192) return false
-        dots?.cancel()
-        dots = null
-        if (besideCursor && persistent && value.endsWith("...") && ValueAnimator.areAnimatorsEnabled()) {
-            showConnecting(value)
-        } else words.text = value.trim()
+    /** Limits the whole bubble to [width] pixels. */
+    fun limit(width: Int) {
+        val room = (width - 2 * bubble.side).coerceAtLeast(1)
+        if (words.maxWidth != room) words.maxWidth = room
+    }
+
+    /** Points the tail at [y], measured from the top of the bubble. */
+    fun aim(y: Float, right: Boolean) = bubble.aim(width, height, y, right)
+
+    /** Shows [value] until the next call; null leaves nothing to rest on. [animateDots] moves its last three dots. */
+    fun rest(value: String?, animateDots: Boolean = false) {
+        if (value == resting && animateDots == restingDots) return
+        resting = value
+        restingDots = animateDots
+        // News beats an old message: the owner's words show as they are spoken.
+        if (message == null) render() else hush()
+    }
+
+    /** Shows [value] for [durationMs]. Replacing the message starts a fresh reading interval. */
+    fun say(value: String, durationMs: Long): Boolean {
+        if (value.isBlank() || value.length > 8192) return false
+        message = value.trim()
         removeCallbacks(expiry)
-        if (visibility != VISIBLE) {
-            visibility = VISIBLE
-            if (!besideCursor) {
-                alpha = 0f
-                translationY = -dp(8).toFloat()
-                animate().alpha(1f).translationY(0f).setDuration(140).start()
-            }
-        }
-        if (!persistent) postDelayed(expiry, durationMs)
+        postDelayed(expiry, durationMs)
+        render()
         return true
     }
 
-    fun fadeOut() {
-        if (visibility != VISIBLE || fading) return
-        fading = true
+    /** Ends the current message early. */
+    fun hush() {
+        if (message == null) return
         removeCallbacks(expiry)
-        animate().alpha(0f).setDuration(160).withEndAction { dismiss() }.start()
+        message = null
+        render()
     }
 
-    fun dismiss() {
-        if (visibility != VISIBLE) return
-        removeCallbacks(expiry)
+    private fun render() {
+        animate().cancel()
         dots?.cancel()
         dots = null
-        animate().cancel()
-        visibility = INVISIBLE
-        fading = false
+        val value = message ?: resting
+        if (value == null) {
+            animate().alpha(0f).setDuration(160).withEndAction {
+                visibility = INVISIBLE
+                words.text = null
+                onVisibility()
+            }.start()
+            return
+        }
         alpha = 1f
-        words.text = null
+        words.ellipsize = if (message == null) null else TextUtils.TruncateAt.END
+        if (message == null && restingDots && ValueAnimator.areAnimatorsEnabled()) showConnecting(value)
+        else words.text = value
+        if (visibility != VISIBLE) {
+            visibility = VISIBLE
+            onVisibility()
+        }
     }
 
     override fun onDetachedFromWindow() {
-        dismiss()
+        removeCallbacks(expiry)
+        animate().cancel()
+        dots?.cancel()
         super.onDetachedFromWindow()
     }
 }
