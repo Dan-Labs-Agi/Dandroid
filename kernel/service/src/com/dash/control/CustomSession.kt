@@ -100,6 +100,14 @@ internal class CustomSession(val loop: Boolean) {
         return Step.None
     }
 
+    /** "Hey Dani, ..." while a request runs: [said] is what followed. Nothing or "stop" ends it and listens. */
+    fun interrupt(said: String, now: Long): Step {
+        if (state != State.WORKING || !loop) return Step.None
+        if (said.isNotEmpty() && said.lowercase().trim(' ', '.', ',', '!') !in STOP) return Step.Run(said)
+        tapped = true
+        return listen(now)
+    }
+
     /** The running request is over, however it went. [fatal] means no later request could work either. */
     fun finished(now: Long, fatal: Boolean = false): Step {
         if (state != State.WORKING) return Step.None
@@ -153,6 +161,13 @@ internal class CustomSession(val loop: Boolean) {
     }
 
     companion object {
+        // How the recogniser may spell the name. A greeting is required, so talk about a Danny is left alone.
+        private val WAKE = Regex("^\\W*(?:hey|hi|okay|ok)\\W+(?:dani|danny|dany|danni|denny|daniel|dash)\\b\\W*", RegexOption.IGNORE_CASE)
+        private val STOP = setOf("stop", "cancel", "stop it", "wait", "enough", "ruk", "ruk jao", "bas")
+
+        /** What followed the wake word, or null when [said] does not start with it. */
+        fun afterWake(said: String): String? = WAKE.find(said)?.let { said.substring(it.range.last + 1).trim() }
+
         const val SILENCE_MS = 120_000L
         const val MAX_FAILURES = 5
         private const val BACKOFF_MS = 500L

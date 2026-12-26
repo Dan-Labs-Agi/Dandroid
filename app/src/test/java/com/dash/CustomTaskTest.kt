@@ -263,6 +263,21 @@ class CustomTaskTest {
         assertTrue(CustomTask.consentContext("Yes", dialog).contains("pay"))
     }
 
+    @Test fun everyEightActionsASecondLookCanCorrectTheCourse() {
+        var actions = 0
+        var checks = 0
+        val previous = mutableListOf<String>()
+        val task = CustomTask({ system, input ->
+            if (system.contains("You check a phone task")) { checks++; """{"advice":"Open the search page instead."}""" }
+            else { previous += JSONObject(input).getString("previous_result")
+                if (actions < 9) """{"action":"tap","ref":1}""" else """{"action":"finish","success":true,"message":"Done."}""" }
+        }, { first.copy(texts = listOf("page $actions")) }, { _, _ -> actions++; ActResult(null) })
+        task.supervise = true
+        runBlocking { task.run("Find a song") }
+        assertEquals(1, checks)
+        assertEquals(1, previous.count { "Open the search page instead." in it })
+    }
+
     @Test fun aPictureIsCheckedBeforeItIsTakenAndAgainBeforeItIsSent() = runBlocking {
         val jpeg = byteArrayOf(1, 2, 3)
         var taken = 0

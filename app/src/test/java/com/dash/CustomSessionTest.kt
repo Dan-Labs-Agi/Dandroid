@@ -147,4 +147,19 @@ class CustomSessionTest {
         assertEquals(Step.None, session.heard(1, "stale"))
         assertEquals(Step.Stop(Why.NO_RECOGNIZER), session.missed(2, Kind.UNUSABLE, 6_000))
     }
+
+    @Test fun heyDaniCutsInWithACorrectionAndOnlyWithTheGreeting() {
+        assertEquals("go down", CustomSession.afterWake("Hey Dani, go down"))
+        assertEquals("search for rice", CustomSession.afterWake("ok danny search for rice"))
+        assertEquals("", CustomSession.afterWake("hey Danny"))
+        assertEquals(null, CustomSession.afterWake("Danny said open Spotify"))
+        assertEquals(null, CustomSession.afterWake("hey Danish, go down"))
+        val session = CustomSession(loop = true)
+        session.startTask("open spotify")
+        assertEquals(CustomSession.Step.Run("go down"), session.interrupt("go down", 10))
+        assertEquals(CustomSession.State.WORKING, session.state)
+        assertTrue(session.interrupt("stop", 20) is CustomSession.Step.Listen)
+        // Nothing to cut into once it is listening again, and a single typed task is never interrupted.
+        assertEquals(CustomSession.Step.None, session.interrupt("go down", 30))
+    }
 }

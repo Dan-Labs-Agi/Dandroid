@@ -53,6 +53,7 @@ import org.json.JSONObject
 
 class DashForeground : android.app.Service() {
     companion object {
+        private const val WAKE_RETRY_MS = 300L
         private val current = MutableStateFlow<DashForeground?>(null)
         val session = current.asStateFlow()
         val active get() = current.value
@@ -122,6 +123,9 @@ class DashForeground : android.app.Service() {
     private var custom: CustomSession? = null
     private var customScope: CoroutineScope? = null
     private var customShown: CustomSession.State? = null
+    /** The request that is running and its words, so that "Hey Dani" can stop it. */
+    private var running: Job? = null
+    private var working: String? = null
     private var customEndpoint: CustomEndpoint? = null
     private var speechLocale = Locale.getDefault()
     private var talk: TalkRequest? = null
@@ -274,9 +278,12 @@ class DashForeground : android.app.Service() {
             is CustomSession.Step.Listen -> listenCustom(step.turn)
             CustomSession.Step.Pause -> { talk?.cancel(); talk = null }
             is CustomSession.Step.Run -> {
+                talk?.cancel()
                 talk = null
                 val heardAt = SystemClock.elapsedRealtime()
-                customScope?.launch { runCustom(step.text, heardAt) }
+                working = step.text
+                running = customScope?.launch { runCustom(step.text, heardAt) }
+                listenForWake()
             }
             is CustomSession.Step.Stop -> {
                 steps.add("custom session: stopped, ${step.why}")
@@ -293,14 +300,44 @@ class DashForeground : android.app.Service() {
         showCustom()
     }
 
+    /**
+     * While a request runs, the on-device recognizer keeps listening for "Hey Dani". Anything said without it
+     * is dropped on the phone. With it, the request stops and what followed takes its place.
+     */
+    private fun listenForWake() {
+        val session = custom?.takeIf { it.loop && it.state == CustomSession.State.WORKING } ?: return
+        lateinit var request: TalkRequest
+        fun again() { main.postDelayed({ if (active === this && talk === request) listenForWake() }, WAKE_RETRY_MS) }
+        request = TalkRequest(show = {}, run = { said ->
+            val after = CustomSession.afterWake(said)
+            if (after == null) again() else interrupt(session, after)
+        }, failed = { failure -> if (failure?.kind != SpeechFailure.Kind.UNUSABLE) again() }, warm = {},
+            later = { delay, block -> main.postDelayed(block, delay) })
+        talk = request
+        request.begin { partial, done ->
+            val standIn = hear
+            if (standIn != null) standIn(partial, done) else LocalVoice.listenOnDevice(this, partial, speechLocale, done)?.let { it::cancel }
+        }
+    }
+
+    private fun interrupt(session: CustomSession, said: String) {
+        steps.add("custom session: interrupted by the wake word")
+        running?.cancel()
+        // What was being done travels with the correction, so "go down" or "search this instead" make sense.
+        customEndpoint?.let { endpoint -> working?.let { CustomConversation.active.taskMemory(endpoint)(it,
+            "The owner stopped this before it finished, to correct or guide it. If the next request reads as a correction, carry this one on with that change.") } }
+        follow(session.interrupt(said, SystemClock.elapsedRealtime()))
+    }
+
     private fun listenCustom(turn: Int) {
         val session = custom ?: return
+        talk?.cancel()
         val request = TalkRequest(
             show = { words ->
                 session.partial(turn, SystemClock.elapsedRealtime())
                 showCustom(words)
             },
-            run = { text -> follow(session.heard(turn, text)) },
+            run = { text -> follow(session.heard(turn, CustomSession.afterWake(text)?.ifEmpty { null } ?: text)) },
             failed = { failure ->
                 val kind = failure?.kind ?: SpeechFailure.Kind.RETRY
                 if (kind != SpeechFailure.Kind.NO_SPEECH) steps.add("custom session: recognizer failed, $kind")
@@ -363,8 +400,9 @@ class DashForeground : android.app.Service() {
             // Dash has touched nothing since the screen last changed, so stillness counts from that change.
             var idle = session.loop && !wentHome
             val conversation = CustomConversation.active
+            conversation.store = java.io.File(noBackupFilesDir, "memory.jsonl")
             val remember = conversation.taskMemory(endpoint)
-            val history = conversation.transcript(endpoint)
+            val history = conversation.transcript(endpoint, task)
             // The last delivered action and the screen it ran on; null when nothing is known to have run.
             var acted: Pair<CustomScreen, Action>? = null
             // The screen the next model request describes.
@@ -427,6 +465,7 @@ class DashForeground : android.app.Service() {
                     result
                 }.apply {
                     onRefused = { steps.add("custom task: reply refused ($it)") }
+                    supervise = true
                     // The owner's one switch. Off, the model is never told it could look.
                     if (getSharedPreferences(PICTURES, MODE_PRIVATE).getBoolean(LOOK, false)) {
                         shoot = ::shot
@@ -440,7 +479,8 @@ class DashForeground : android.app.Service() {
                 }.run(task, history, apps)
             }
             succeeded = result.success
-            if (succeeded) remember(task, result.message)
+            // Kept whether it worked or not: the owner may well mean it again, or want it done differently.
+            remember(task, if (succeeded) result.message else "Not completed. " + result.message)
             // A local rule is Dash's own doing, and is reported apart from what the model decided. An "open X"
             // whose app did not come to the front went to the model after all.
             val byRule = local && !requested

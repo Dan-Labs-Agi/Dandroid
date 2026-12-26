@@ -80,10 +80,11 @@ internal object LocalVoice {
         val installed = if (!onDeviceAvailable(context)) null else {
             val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
             try {
+                val wanted = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE, listenLocale.toLanguageTag())
                 withTimeoutOrNull(1_000) {
                     suspendCancellableCoroutine<List<String>> { answer ->
-                        recognizer.checkRecognitionSupport(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, listenLocale.toLanguageTag()), context.mainExecutor,
+                        recognizer.checkRecognitionSupport(wanted, context.mainExecutor,
                             object : RecognitionSupportCallback {
                                 override fun onSupportResult(support: RecognitionSupport) {
                                     if (answer.isActive) answer.resume(support.installedOnDeviceLanguages)
@@ -91,6 +92,11 @@ internal object LocalVoice {
                                 override fun onError(error: Int) { if (answer.isActive) answer.resume(emptyList()) }
                             })
                     }
+                }.also { found ->
+                    // An English phone without the Indian model hears Indian names badly: ask Android to fetch it.
+                    // It is Android's own download and nothing said is sent anywhere.
+                    if (found != null && Locale.getDefault().language == "en" && found.none { Locale.forLanguageTag(it) == listenLocale })
+                        recognizer.triggerModelDownload(wanted)
                 }
             } finally {
                 recognizer.destroy()
