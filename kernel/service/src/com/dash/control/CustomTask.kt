@@ -28,7 +28,8 @@ internal data class CustomScreen(val window: Long, val app: String, val texts: L
     /** [since]: the screen the previous action ran on, when it ran. The model then sees what that action changed. */
     fun input(task: String, previous: String, history: List<CustomConversation.Turn> = emptyList(),
               since: CustomScreen? = null, taps: Map<Element, Int> = emptyMap(),
-              done: List<String> = emptyList(), record: TaskRecord? = null, passed: Collection<String> = emptySet()): String = JSONObject()
+              done: List<String> = emptyList(), record: TaskRecord? = null, passed: Collection<String> = emptySet(),
+              apps: List<String>? = null): String = JSONObject()
         .put("task", task).put("previous_result", previous)
         .put("prior_conversation", JSONArray().apply {
             history.forEach { put(JSONObject().put("earlier_request", it.user).put("earlier_reply", it.reply)) }
@@ -36,6 +37,8 @@ internal data class CustomScreen(val window: Long, val app: String, val texts: L
         // Every action that ran for this request, in order. Tapped labels came from a screen, so it is untrusted too.
         .put("untrusted_screen", JSONObject().put("actions_done_so_far", JSONArray(done))
             .apply { record?.json()?.let { put("task_record", it) } }
+            // After an app name nobody has: the installed apps with a name close to it. They are names from the phone.
+            .apply { if (apps != null) put("similar_app_names", JSONArray(apps.map { it.take(40) })) }
             // What a search that reached the end of a list scrolled past, so the model can pick the name that is there.
             .apply { if (passed.isNotEmpty()) put("names_passed_by_search", JSONArray(passed.take(MAX_PASSED).map { it.take(40) })) }
             .put("app", app).put("text", JSONArray(texts))
@@ -531,6 +534,9 @@ internal class CustomTask(
         // The screen the last delivered action ran on, until the model has been told what it changed.
         var since: CustomScreen? = null
         var unusable = false
+        // App names that were refused, so the same one is not tried again, and the close names for the next request.
+        val noApp = mutableSetOf<String>()
+        var similar: List<String>? = null
         // Searches for the current goal, on its current route, that scrolled and did not find their name.
         var searches = 0
         // How often each control was tapped on the page now showing. The model has no other memory of it.
@@ -578,7 +584,7 @@ internal class CustomTask(
             // nothing is lost. Any other failure of the endpoint, and a reply it blocked, ends the task as before.
             val plan = try {
                 CustomDecision.parse(try {
-                    val input = screen.input(task, previous, history, since, taps, done, record, passed.also { passed = emptySet() })
+                    val input = screen.input(task, previous, history, since, taps, done, record, passed.also { passed = emptySet() }, similar.also { similar = null })
                     withTimeout(left) {
                         // An endpoint that will not take the shape must not cost the request: it is asked plainly, as before.
                         try { brief?.takeIf { unusable }?.invoke(SYSTEM, input, CustomDecision.schema(screen)) }
@@ -657,6 +663,13 @@ internal class CustomTask(
             var start = screen
             while (true) {
                 val find = move.find
+                val app = (move.action as? Action.OpenApp)?.name?.trim()?.lowercase()
+                if (app in noApp) {
+                    // Asking again cannot end differently. It counts as a route without progress, and nothing is launched.
+                    stuck("Dash stopped: an app name that no single app has was asked for twice. Continue by hand.")
+                    previous = "That app name was refused before, so nothing was opened. $reroute$note"; reroute = null
+                    break
+                }
                 if (scrolls == 0) { start = screen; soughtAt = System.nanoTime(); seen.clear() }
                 val search = find?.let { Triple(it.trim().lowercase(), (move.action as Action.Scroll).direction, screen.app) }
                 fun names(of: CustomScreen) = of.elements.filter { it.place != Place.FIELD }.map { it.label }
@@ -667,6 +680,7 @@ internal class CustomTask(
                     missed[search]?.let { names(screen).run { isNotEmpty() && all(it::contains) } } == true)
                 val result = if (there) ActResult(null) else act(screen, move)
                 if (result.problem == null) move.target?.let { taps[it] = (taps[it] ?: 0) + 1 }
+                if (result.refusal == Refusal.NO_APP && app != null) { noApp += app; similar = similarApps(app, apps) }
                 if (result.problem == null && !there && scrolls == 0) done += done(move)
                 // Also when it was refused: the text may have reached the field before the refusal.
                 (move.action as? Action.InputText)?.let { typed += it.text }
@@ -767,7 +781,8 @@ internal class CustomTask(
             "to press a key shown on the screen, such as =, tap its ref" else "only the owner may send or submit"
         Refusal.SAFETY -> "Dash's safety rules forbid it here"
         Refusal.OWNER_NO -> "the owner said no, so don't ask again"
-        Refusal.NO_APP -> "no single installed app has that name"
+        Refusal.NO_APP -> "no single installed app has that name. untrusted_screen.similar_app_names lists the installed apps " +
+            "with a close name; it may be empty. Use one of those exactly, or reach the app another way, and do not ask for this name again"
         else -> if (move.action is Action.InputText) "no text field is ready, so focus one first"
             else "the phone did not accept it here"
     }
@@ -829,6 +844,17 @@ internal class CustomTask(
             if (!safe()) return null
             val jpeg = capture() ?: return null
             return jpeg.takeIf { safe() }
+        }
+
+        /**
+         * At most five installed apps whose name is close to [name]: the launcher's own matches, then names sharing
+         * a whole word. Never the refused name itself: asking for it again could only be refused again.
+         */
+        fun similarApps(name: String, apps: List<AppLauncher.App>): List<String> {
+            fun words(text: String) = text.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 3 }
+            val wanted = words(name)
+            return (AppLauncher.match(name, apps) + apps.filter { app -> words(app.label).any { it in wanted } })
+                .map { it.label }.distinct().filterNot { it.trim().equals(name.trim(), true) }.take(5)
         }
 
         /**

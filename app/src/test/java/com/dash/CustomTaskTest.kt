@@ -705,6 +705,36 @@ class CustomTaskTest {
         assertEquals(1 + 4 * 12, run.moves.size)
     }
 
+    @Test fun anAppNameNoSingleAppHasIsAnsweredWithCloseNamesAndNotTriedTwice() {
+        val apps = listOf("Clock", "World Clock Pro", "Maps", "Clock Widgets", "Alarm Clock", "Clockwork", "Clock Faces").map { App(it, "p.$it") }
+        var launches = 0
+        fun run(vararg replies: String): List<JSONObject> {
+            val requests = mutableListOf<JSONObject>()
+            runBlocking { CustomTask({ _, input -> requests += JSONObject(input); replies.getOrElse(requests.size - 1) { finish } }, { first },
+                { _, move -> if (move.action is Action.OpenApp) { launches++; ActResult("Several apps match", Refusal.NO_APP) } else ActResult(null) })
+                .run("Set a timer", apps = apps) }
+            return requests
+        }
+        val ask = """{"action":"open_app","name":"Google Clock"}"""
+        val told = run(ask)[1]
+        assertTrue(told.getString("previous_result").contains("similar_app_names"))
+        // Names only, five at most, in the untrusted part, and for that one request.
+        assertEquals("""["Clock","World Clock Pro","Clock Widgets","Alarm Clock","Clock Faces"]""", told.getJSONObject("untrusted_screen").getJSONArray("similar_app_names").toString())
+        assertFalse(told.getString("previous_result").contains("World Clock"))
+        assertFalse(run(ask, """{"action":"wait"}""")[2].getJSONObject("untrusted_screen").has("similar_app_names"))
+        // The same name again is not launched. A short request ends there; a long one changes route, then gives the goal up.
+        launches = 0
+        assertThrows(LiveError::class.java) { run(ask, ask.replace("Google Clock", " google clock ")) }
+        assertEquals(1, launches)
+        launches = 0
+        val long = run("""{"action":"wait","record":{"goals":["a","b"]}}""", ask, ask, ask)
+        assertEquals(1, launches)
+        assertTrue(long[3].getString("previous_result").startsWith("That app name was refused before, so nothing was opened. Goal 1 made no progress this way"))
+        // The refused name itself is never among the close names, also when two apps carry it.
+        assertEquals(listOf("Clock Pro"), CustomTask.similarApps("clock", listOf(App("Clock", "a"), App("Clock", "b"), App("Clock Pro", "c"), App("Clockwork", "d"))))
+        assertTrue(long[4].getString("previous_result").contains("given up. Go on with goal 2"))
+    }
+
     @Test fun theNamesASearchPassedAreBounded() {
         val long = CustomScreen(1, "fixture.list", emptyList(), List(39) { Element("Row $it " + "x".repeat(60), 0, it * 10, 1000, it * 10 + 10) })
         val next = long.copy(elements = List(39) { Element("More $it", 0, it * 10, 1000, it * 10 + 10) })
