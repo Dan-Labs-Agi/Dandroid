@@ -401,6 +401,7 @@ class DashForeground : android.app.Service() {
                     result
                 }.apply {
                     onRefused = { steps.add("custom task: reply refused ($it)") }
+                    onRecord = { steps.add("custom task: $it") }
                     brief = { system, input -> ask(system, input, "none") }
                     onSought = { ended, scrolls, ms -> steps.add("custom task: scroll search ended after $scrolls scrolls, $ms ms ($ended)") }
                 }.run(task, history, apps)

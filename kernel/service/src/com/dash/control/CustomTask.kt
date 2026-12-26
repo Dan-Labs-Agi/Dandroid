@@ -64,7 +64,18 @@ internal data class CustomScreen(val window: Long, val app: String, val texts: L
         else taps.filterKeys { it.label == control.label }.values.sum().takeIf { it > 0 }
 
     /** The one control called [label]. Null when there is none, several, or the list may have been cut short. */
-    fun only(label: String): Element? = named(label).singleOrNull()
+    fun only(label: String): Element? = named(label).distinct().let { all ->
+        // A row and a part of it with the same name are one control: the row, which holds the others. Not a pane
+        // that also holds a control of another name: a tap in its middle could land on that one.
+        fun holds(row: Element, it: Element) = row.left <= it.left && row.top <= it.top && row.right >= it.right && row.bottom >= it.bottom
+        all.singleOrNull { row -> all.all { holds(row, it) } && elements.none { it !in all && holds(row, it) } }
+    }
+
+    /** For a model whose name fits several rows, or only a text: which refs carry it. Refs only, never a name. */
+    fun refs(label: String): String = named(label).map { elements.indexOf(it) + 1 }.distinct().let { refs ->
+        if (elements.size >= MAX_CONTROLS) "" else if (refs.isEmpty()) " No control has that name: it is only text. Tap the control it belongs to by its ref."
+        else " Controls with that name have ref ${refs.joinToString()}: tap the one you mean by its ref."
+    }
 
     /**
      * The controls called [label]; none when the list may have been cut short. A name of symbols only, such as
@@ -308,7 +319,8 @@ internal sealed interface CustomDecision {
  * proposes each change in the "record" field of a normal reply, and this class decides what is kept. It is
  * shown back inside the untrusted part of every request, and it never permits an action.
  */
-internal class TaskRecord {
+/** [log] is told each change of a goal's state: its number, the state and a fixed reason. Never a goal's or a screen's text. */
+internal class TaskRecord(private val log: (String) -> Unit = {}) {
     private class Goal(val text: String) { var state: String? = null; var failed = false }
     private val goals = mutableListOf<Goal>()
     private val facts = mutableListOf<String>()
@@ -318,6 +330,8 @@ internal class TaskRecord {
     /** How many goals are settled. They are always the first ones: only the current goal can be settled. */
     val position get() = goals.count { it.state != null }
     val active get() = current != null
+    /** There were goals and none is open any more. */
+    val settled get() = goals.isNotEmpty() && current == null
     val several get() = goals.size > 1
     val allDone get() = goals.none { it.state == null || it.failed }
     val failedInARow get() = goals.take(position).takeLastWhile { it.failed }.size
@@ -326,8 +340,16 @@ internal class TaskRecord {
      * Keeps what [note] asks for and returns what was refused, for the model. A goal is done only when the note
      * quotes text that [screen], a rested screen the model was shown, really has. Nothing Dash [typed] is kept.
      */
-    fun update(note: JsonObject, screen: CustomScreen, typed: List<String>): String {
+    fun update(note: JsonObject, screen: CustomScreen, typed: List<String>, read: Collection<String> = emptyList()): String {
         val shown = screen.texts + screen.elements.map { it.label }
+        // Evidence may come from any screen Dash read while this goal was the current one: a plan that reaches the
+        // goal and moves on leaves its page before the model can speak. How it is spaced or punctuated does not
+        // matter ("6,003" shows 6003), and a quote may run over neighbouring texts of the screen in front.
+        fun plain(text: String) = text.lowercase().filter(Char::isLetterOrDigit)
+        fun here(evidence: String) = plain(evidence).let { wanted -> wanted.length >= 2 && (shown.any { plain(it).contains(wanted) } ||
+            shown.joinToString(" ").contains(evidence.trim().replace(Regex("\\s+"), " "), true)) }
+        // On an earlier screen a quote must be longer: among hundreds of texts two letters are found by chance.
+        fun earlier(evidence: String) = plain(evidence).let { wanted -> wanted.length >= 4 && read.any { plain(it).contains(wanted) } }
         // Either way round: a quote of part of what was typed is typed text too.
         fun isTyped(text: String) = typed.any { if (it.length < 3) text.equals(it, true) else text.contains(it, true) || it.contains(text, true) }
         fun keeps(text: String) = CustomTask.allowed(text) && !isTyped(text)
@@ -336,13 +358,19 @@ internal class TaskRecord {
         // One reply settles one goal at most, so two quotes for one goal cannot tick the next one too.
         strings(note["done"]).firstOrNull()?.let { evidence ->
             val goal = current ?: return@let
-            if (evidence.length < 2 || shown.none { it.contains(evidence, true) })
-                refused = " record.done was refused: its text is not on this screen, so the goal is not done yet."
-            else goal.state = if (keeps(evidence)) "done, seen \"${evidence.take(EVIDENCE).replace('"', '\'')}\"" else "done"
+            if (!here(evidence) && !earlier(evidence)) {
+                refused = " record.done was refused: its text was on no screen since this goal began, so the goal is not done yet. " +
+                    "Copy a few words exactly as a screen showed them."
+                log("goal ${position + 1} done refused (evidence on no screen read for this goal)")
+            } else {
+                log("goal ${position + 1} done (evidence ${if (here(evidence)) "on this screen" else "on an earlier screen of this goal"})")
+                // The quote is kept only as a screen had it, letter for letter: the checks on it read the same letters.
+                goal.state = if (keeps(evidence) && (read + shown).any { it.contains(evidence, true) }) "done, seen \"${evidence.take(EVIDENCE).replace('"', '\'')}\"" else "done"
+            }
         }
         // An empty "failed" is a placeholder, and one beside an accepted "done" would settle a second goal.
         strings(note["failed"]).firstOrNull()?.takeIf { it.isNotBlank() && position == before }
-            ?.let { why -> current?.let { fail(it, why.takeIf(::keeps)) } }
+            ?.let { why -> current?.let { log("goal ${position + 1} failed (given up by the model)"); fail(it, why.takeIf(::keeps)) } }
         // The first list is the plan. A later one only adds goals at the end: an open goal can be given up, with
         // record.failed, but never dropped or reworded away, and a list sent again in full adds nothing.
         val listed = strings(note["goals"]).filter { it.isNotBlank() }.map { it.take(GOAL) }
@@ -375,6 +403,7 @@ internal class TaskRecord {
             rerouted = position
             return "Goal $number made no progress this way. Try a different route to it, or give it up with record.failed."
         }
+        log("goal $number failed (no progress on two routes)")
         fail(goal, "no progress on two routes")
         return if (!active || failedInARow >= MAX_FAILED) null
             else "Goal $number made no progress on two routes and was given up. Go on with goal ${number + 1}."
@@ -387,6 +416,7 @@ internal class TaskRecord {
     fun skip(): String? {
         val goal = current ?: return null
         val number = position + 1
+        log("goal $number failed (two replies Dash could not use)")
         fail(goal, "two replies Dash could not use")
         return if (!active || failedInARow >= MAX_FAILED) null
             else "Goal $number got two replies Dash could not use and was given up. Go on with goal ${number + 1}."
@@ -438,6 +468,8 @@ internal class CustomTask(
 ) {
     /** Asks the model without reasoning. Used for the one request after a reply that reasoning cut short. */
     var brief: (suspend (system: String, input: String) -> String)? = null
+    /** Told each change of a goal's state and why a finish did not count as completed: numbers and fixed words only. */
+    var onRecord: (String) -> Unit = {}
     /** Told why a model reply could not be used: the rule it broke, never its content. */
     var onRefused: (reason: String) -> Unit = {}
     /** Told why a scroll that looked for a name stopped, never the name. */
@@ -479,7 +511,13 @@ internal class CustomTask(
         val missed = mutableMapOf<Triple<String, Action.Direction, String>, Set<String>>()
         // What ran for this request, in order. Without it the model repeats a finished part after a Back or a new page.
         val done = mutableListOf<String>()
-        val record = TaskRecord()
+        val record = TaskRecord { onRecord(it) }
+        // What the screens read for the current goal showed. Evidence for that goal may be on any of them.
+        val read = linkedSetOf<String>()
+        suspend fun look(quick: Boolean) = observe(quick).also { now ->
+            read += now.texts; read += now.elements.map { it.label }
+            while (read.size > MAX_READ) read.remove(read.first())
+        }
         // What Dash typed. It never enters the record.
         val typed = mutableListOf<String>()
         val began = now()
@@ -493,6 +531,7 @@ internal class CustomTask(
             asked = false
             done.clear()
             missed.clear()
+            read.clear()
             executed = 0; idle = 0; refused = 0
         }
         // A goal without progress gets another route or is given up. With no goal left to try, the task stops.
@@ -518,7 +557,7 @@ internal class CustomTask(
                 cut = e.reason == CustomDecision.CUT_SHORT
                 // A long request may have been waiting a while: the next reply answers the screen as it is now.
                 val seen = screen
-                if (record.active) screen = observe(false)
+                if (record.active) screen = look(false)
                 if (!seen.matches(screen)) taps.clear()
                 if (unusable) {
                     // Two in a row cost the current goal, once, and the next goal goes on. Without goals, or with
@@ -537,10 +576,15 @@ internal class CustomTask(
             }
             unusable = false; cut = false
             // The model always answers a rested screen, so that is the screen its evidence is checked against.
-            val note = plan.record?.let { record.update(it, screen, typed) }.orEmpty()
+            val note = plan.record?.let { record.update(it, screen, typed, read) }.orEmpty()
             settled()
             if (record.failedInARow >= TaskRecord.MAX_FAILED)
                 throw LiveError("Dash stopped: ${TaskRecord.MAX_FAILED} goals in a row could not be reached." + record.summary())
+            // Once every goal is settled the request is over: whatever else the reply planned is not run.
+            if (plan.first is CustomDecision.Move && record.settled) {
+                if (!record.allDone) onRecord("finish not completed (a goal failed)")
+                return CustomDecision.Finish(record.allDone, record.summary().trim())
+            }
             var move = when (val first = plan.first) {
                 is CustomDecision.Finish -> {
                     // "Finished" is the record's word, not the model's. It is asked once to settle an open goal.
@@ -553,6 +597,11 @@ internal class CustomTask(
                         continue
                     }
                     val summary = record.summary()
+                    if (summary.isNotEmpty() && !(first.success && record.allDone)) onRecord("finish not completed (" + when {
+                        !first.success -> "the model said it could not finish"
+                        record.active -> "goal ${record.position + 1} still open"
+                        else -> "a goal failed"
+                    } + ")")
                     return if (summary.isEmpty()) first else if (record.allDone) first.copy(message = first.message + summary)
                         else CustomDecision.Finish(false, if (first.success) summary.trim() else first.message + summary)
                 }
@@ -589,7 +638,7 @@ internal class CustomTask(
                 // Never in the middle of a sequence of taps on one screen: its screen is only read again at its end.
                 if (step?.burst != true && executed >= (if (record.active) GOAL_STEPS else MAX_STEPS))
                     stuck("Dash reached the custom task's step limit. Continue by hand.")
-                if (!there) screen = observe(step?.burst == true)
+                if (!there) screen = look(step?.burst == true)
                 // A long task may take many steps, but not many that change nothing. Inside a sequence nothing is
                 // read between taps, so those do not count either way.
                 if (step?.burst != true) idle = if (result.problem == null && before.matches(screen)) idle + 1 else 0
@@ -604,7 +653,7 @@ internal class CustomTask(
                         result.problem != null -> "a scroll was refused"
                         screen.window != before.window || screen.app != before.app -> "the app or window changed"
                         screen.only(find) != null -> FOUND
-                        screen.shows(find) -> "the text is on this screen, but not as the name of exactly one control"
+                        screen.shows(find) -> NOT_ONE
                         screen.elements.size >= CustomScreen.MAX_CONTROLS -> "this screen has too many controls to be sure"
                         before.matches(screen) -> LIST_END
                         scrolls == MAX_SCROLLS -> "the text did not appear within the scroll limit"
@@ -627,6 +676,7 @@ internal class CustomTask(
                     // The steps after it were planned for a screen with that one control.
                     if (ended == FOUND && later.hasNext()) step = later.next()
                     else if (later.hasNext()) sought += " The later steps you planned were not run."
+                    if (ended == NOT_ONE) sought += screen.refs(find)
                     scrolls = 0
                 }
                 // The rejection string can include a screen label. Don't echo it back to a provider.
@@ -643,7 +693,7 @@ internal class CustomTask(
                 if (step == null) break
                 val next = if (step.burst || arrived(move.action, before, screen)) step.on(screen) else null
                 // A dropped burst was seen mid-change, so the model decides again from a rested screen.
-                if (next == null && step.burst) screen = observe(false)
+                if (next == null && step.burst) screen = look(false)
                 if (next == null) {
                     previous += " The later steps you planned did not fit this screen and were not run."
                     break
@@ -744,7 +794,9 @@ internal class CustomTask(
         fun keyboardExpected(move: CustomDecision.Move, waiting: Boolean) =
             !waiting || move.target?.place == Place.FIELD || move.action is Action.OpenApp
         private const val MAX_SCROLLS = 12
+        private const val MAX_READ = 400
         private const val LIST_END = "the list no longer moves"
+        private const val NOT_ONE = "the text is on this screen, but not as the name of exactly one control"
         private const val FOUND = "exactly one control has that name"
         fun allowed(text: String): Boolean = CloudGate.allowText(text) && !text.contains("{{vault", ignoreCase = true)
 

@@ -1024,6 +1024,84 @@ class CustomTaskTest {
         assertEquals("""["Share it"]""", record.json()!!.getJSONArray("later").toString())
     }
 
+    /** Runs [replies] on the test phone and returns the answer, the moves and the record's log. */
+    private fun longRun(vararg replies: String): Triple<CustomDecision.Finish, List<Action>, List<String>> {
+        val phone = Phone()
+        val log = mutableListOf<String>()
+        var asked = 0
+        val result = runBlocking { CustomTask({ _, _ -> replies.getOrElse(asked++) { finish } }, { phone.screen() }, { _, move -> phone.act(move) })
+            .apply { onRecord = { log += it } }.run("Do two things") }
+        return Triple(result, phone.moves, log)
+    }
+
+    @Test fun aGoalReachedOnAPageAlreadyLeftIsTickedFromWhatDashReadThere() {
+        // One plan reaches the first goal in Mail and moves on to Shop, so the model first speaks on Shop.
+        val (result, _, log) = longRun("""{"action":"open_app","name":"Mail","record":{"goals":["a","b"]}}""",
+            """{"steps":[{"action":"tap","ref":1},{"action":"open_app","name":"Shop"}]}""",
+            """{"action":"wait","record":{"done":"Mail page 1"}}""",
+            // Spacing and punctuation do not matter. A text from before this goal began does not count for it.
+            """{"action":"wait","record":{"done":"mail, page 1"}}""",
+            """{"action":"wait","record":{"done":"SHOP page-0"}}""")
+        assertEquals(CustomDecision.Finish(true, "Done: a; b."), result)
+        assertEquals(listOf("goal 1 done (evidence on an earlier screen of this goal)",
+            "goal 2 done refused (evidence on no screen read for this goal)", "goal 2 done (evidence on this screen)"), log)
+    }
+
+    @Test fun aQuoteIsKeptOnlyLetterForLetterAndAShortOneCountsOnlyOnTheScreenInFront() {
+        val shown = first.copy(texts = listOf("Total 6,003", "meet at noon"))
+        val record = TaskRecord()
+        fun note(json: String, read: List<String> = emptyList(), typed: List<String> = emptyList()) =
+            record.update(kotlinx.serialization.json.Json.parseToJsonElement(json) as kotlinx.serialization.json.JsonObject, shown, typed, read)
+        fun settled() = record.json()!!.getJSONArray("settled")
+        note("""{"goals":["a","b","c","d"]}""")
+        // Reworded punctuation ticks the goal but is not quoted, so typed text cannot slip past its check that way.
+        assertEquals("", note("""{"done":"meet-at-noon"}""", typed = listOf("meet at noon")))
+        assertEquals("1. a: done", settled().getString(0))
+        assertEquals("", note("""{"done":"6003"}"""))
+        assertEquals("2. b: done", settled().getString(1))
+        // Two letters from an earlier screen are too little. Four are enough, and a word-for-word quote is kept.
+        assertTrue(note("""{"done":"ok"}""", read = listOf("Look here")).contains("record.done was refused"))
+        assertEquals("", note("""{"done":"Look"}""", read = listOf("Look here")))
+        assertEquals("3. c: done, seen \"Look\"", settled().getString(2))
+    }
+
+    @Test fun onceEveryGoalIsSettledNothingMoreIsTapped() {
+        val (result, moves, log) = longRun("""{"action":"open_app","name":"Mail","record":{"goals":["a","b"]}}""",
+            """{"action":"tap","ref":1,"record":{"done":"Mail page 0"}}""",
+            // The last goal is settled by this reply, so its tap and everything after it stay undone.
+            """{"action":"tap","ref":1,"record":{"done":"Mail page 1"}}""", """{"action":"tap","ref":1}""")
+        assertEquals(CustomDecision.Finish(true, "Done: a; b."), result)
+        assertEquals(2, moves.size)
+        // With a failed goal the request ends the same way, says so, and the log has the reason.
+        val (failed, fewer, why) = longRun("""{"action":"open_app","name":"Mail","record":{"goals":["a","b"]}}""",
+            """{"action":"tap","ref":1,"record":{"done":"Mail page 0"}}""", """{"action":"tap","ref":1,"record":{"failed":"not there"}}""")
+        assertEquals(CustomDecision.Finish(false, "Not done: b (failed: not there). Done: a."), failed)
+        assertEquals(2, fewer.size)
+        assertEquals(listOf("goal 1 done (evidence on this screen)", "goal 2 failed (given up by the model)", "finish not completed (a goal failed)"), why)
+        // A finish with a goal still open is logged with that goal's number.
+        assertEquals("finish not completed (goal 2 still open)", longRun("""{"action":"open_app","name":"Mail","record":{"goals":["a","b"]}}""",
+            """{"action":"tap","ref":1,"record":{"done":"Mail page 0"}}""", finish, finish).third.last())
+    }
+
+    @Test fun aRowAndItsPartWithOneNameAreOneControlAndSeveralRowsAreNamedByRef() {
+        val row = Element("Display", 0, 100, 1000, 200)
+        val part = Element("Display", 800, 120, 950, 180)
+        val nested = CustomScreen(1, "fixture.list", listOf("Display"), listOf(Element("Sound", 0, 0, 1000, 100), row, part))
+        assertEquals(row, nested.only("Display"))
+        val twice = nested.copy(elements = listOf(row, Element("Display", 0, 300, 1000, 400)))
+        assertEquals(null, twice.only("Display"))
+        // A pane that also holds a control of another name is not a row: a tap in its middle could land there.
+        assertEquals(null, nested.copy(elements = listOf(Element("Display", 0, 0, 1000, 2000), Element("Sound", 0, 0, 1000, 100), part)).only("Display"))
+        assertEquals(" Controls with that name have ref 1, 2: tap the one you mean by its ref.", twice.refs("Display"))
+        assertEquals(" No control has that name: it is only text. Tap the control it belongs to by its ref.",
+            nested.copy(elements = listOf(Element("Sound", 0, 0, 1000, 100))).refs("Display"))
+        // A search that ends on several rows tells the model their refs, and taps none of them.
+        val find = """{"steps":[{"action":"scroll","direction":"down","find":"Display"},{"action":"tap","label":"Display"}]}"""
+        val run = play(listOf(find), listOf(nested.copy(elements = listOf(Element("Sound", 0, 0, 1000, 100)), texts = emptyList()), twice))
+        assertEquals(1, run.moves.size)
+        assertTrue(run.requests[1].getString("previous_result").endsWith("have ref 1, 2: tap the one you mean by its ref."))
+    }
+
     @Test fun textDashTriedToTypeStaysOutOfTheRecordEvenWhenTheTypingWasRefused() {
         val shown = first.copy(texts = listOf("Connections", "meet at noon"))
         val run = play(listOf("""{"action":"wait","record":{"goals":["Open the chat","Write the note"]}}""",
