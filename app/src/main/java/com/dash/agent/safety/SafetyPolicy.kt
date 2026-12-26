@@ -4,9 +4,8 @@ import com.dash.agent.Action
 import com.dash.agent.vault.Placeholders
 
 /**
- * plan2 P3: the one gate between Sico's parsed action and the device. Sico's output is untrusted;
- * every decision here comes from the action's shape and the locally read [ScreenInfo].
- * Step, time and repetition limits stay in [com.dash.agent.Orchestrator].
+ * The gate between a model's parsed action and the device. A model's output is untrusted, so it can
+ * only add to the risk: what permits an action is its shape and the locally read [ScreenInfo].
  */
 object SafetyPolicy {
     sealed interface Verdict {
@@ -20,7 +19,7 @@ object SafetyPolicy {
     /**
      * @param label text of the element under a tap (null for no label or non-tap actions).
      * @param place what that element is, read on the phone.
-     * @param summary Sico's one-line summary for this step.
+     * @param summary the model's one-line summary for this step.
      */
     fun check(action: Action, screen: ScreenInfo, label: String?, summary: String,
               place: Place = Place.BUTTON): Verdict {

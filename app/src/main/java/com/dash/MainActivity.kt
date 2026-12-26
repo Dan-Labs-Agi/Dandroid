@@ -994,8 +994,6 @@ class MainActivity : ComponentActivity() {
 
         private const val MICROPHONE = 1
         private const val SCREEN = 2
-        private const val NOTIFICATIONS = 4
-        private const val TASK_MICROPHONE = 5
         private const val GLASSES_SCREEN = 6
         private const val UPDATE_NOTIFICATIONS = 7
         private const val CUSTOM_MICROPHONE = 8

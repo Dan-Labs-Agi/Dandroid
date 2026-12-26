@@ -13,12 +13,6 @@ class LocalVoiceTest {
         assertEquals(emptyList<String>(), LocalVoice.toFetch(listOf("en-US"), listOf("en-US")))
     }
 
-    @Test fun aReplyIsSpokenInTheVoiceOfItsScript() {
-        assertEquals("kn-IN", LocalVoice.replyLocale("ಆಯಿತು।").toLanguageTag())
-        assertEquals("hi-IN", LocalVoice.replyLocale("हो गया").toLanguageTag())
-        assertEquals("en-IN", LocalVoice.replyLocale("Done").toLanguageTag())
-    }
-
     @Test fun aPinSaidInHindiOrKannadaIsASecretAndAPostcodeIsNot() {
         assertTrue(SecretPatterns.containsSecret("मेरा पिन 4821 है"))
         assertTrue(SecretPatterns.containsSecret("ನನ್ನ ಪಿನ್ 4821"))

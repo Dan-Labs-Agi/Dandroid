@@ -1,6 +1,6 @@
 package com.dash.agent
 
-/** Sico-GUI's twelve actions. Coordinates are normalised to 0..1000 of the screenshot. */
+/** What a model can do on the phone. Coordinates are normalised to 0..1000 of the screenshot. */
 sealed interface Action {
     data class Click(val x: Int, val y: Int) : Action
     data class DoubleTap(val x: Int, val y: Int) : Action
@@ -22,19 +22,4 @@ sealed interface Action {
     enum class Direction { UP, DOWN, LEFT, RIGHT }
 
     val terminal get() = this is Answer || this is Status
-}
-
-/** One step of local-model output: the action plus Sico's own one-line progress note. */
-data class Prediction(
-    val action: Action,
-    val summary: String,
-    val raw: String,
-    val ms: Long,
-    /** Which engine produced it, as reported by llama.cpp ("gpu"/"cpu"); null when unknown. */
-    val device: String? = null,
-)
-
-/** The local executor. Sico is the only component that chooses actions. */
-interface Executor {
-    suspend fun predict(task: String, history: List<String>, screenshot: java.io.File): Prediction
 }

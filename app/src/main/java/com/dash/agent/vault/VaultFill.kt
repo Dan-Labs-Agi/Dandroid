@@ -9,7 +9,7 @@ import com.dash.control.DashWindows
 import java.nio.CharBuffer
 
 /**
- * plan2 P9: the ONLY code path allowed to type into a password field. Fills `{{vault:id}}` into
+ * The ONLY code path allowed to type into a password field. Fills `{{vault:id}}` into
  * the focused field when every check passes; the value is never returned, logged or stored.
  */
 internal object VaultFill {

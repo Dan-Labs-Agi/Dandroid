@@ -10,7 +10,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * plan2 P6: asks the user before a risky action. Launched from the agent's service; apps with a
+ * Asks the user before a risky action. Launched from the session's service; apps with a
  * bound accessibility service may start activities from the background. No answer within
  * [TIMEOUT_MS], or leaving the dialog, counts as "no".
  */

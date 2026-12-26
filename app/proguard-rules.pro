@@ -11,8 +11,5 @@
 -keep class org.vosk.LibVosk { *; }
 -keep class com.sun.jna.** { *; }
 
-# QVAC's worker and Bare Kit are reached by name from native code and AIDL.
--keep class to.holepunch.bare.kit.** { *; }
-
 # JNA (via Vosk) has desktop AWT helpers that never run on Android.
 -dontwarn java.awt.**

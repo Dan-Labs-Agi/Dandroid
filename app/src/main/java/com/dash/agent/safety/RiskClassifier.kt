@@ -10,7 +10,7 @@ enum class Place {
 }
 
 /**
- * plan2 P6: offline replacement for a cloud "risky" flag. Classifies a tap from the label of
+ * Decides on the phone how risky a tap is, instead of trusting a model to flag it. Uses the label of
  * the element under it (from the accessibility tree) and the model's own one-line summary.
  */
 object RiskClassifier {
@@ -24,7 +24,7 @@ object RiskClassifier {
     /**
      * [label] is the text of the tapped element and its clickable ancestor, or null when it has
      * none (an unlabelled icon). Then only the summary decides: treating every unlabelled icon as
-     * risky would ask the user on nearly every step, so this is a deliberate relaxation of plan2 P6.
+     * risky would ask the user on nearly every step.
      */
     fun classify(label: String?, summary: String, place: Place = Place.BUTTON): Risk {
         val name = label?.takeIf { it.isNotBlank() }

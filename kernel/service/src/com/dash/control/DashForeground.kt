@@ -128,7 +128,7 @@ class DashForeground : android.app.Service() {
     private val timing by lazy { JSONObject(assets.open("dash/timing.json").bufferedReader()
         .use { it.readText() }) }
     private val transport get() = timing.getJSONObject("transport")
-    val handshake get() = transport.getInt("skydiveHandshakeMs")
+    val handshake get() = transport.getInt("handshakeMs")
     private val deadline = Runnable { end("Connection timed out") }
     private val start = SystemClock.elapsedRealtime()
     private lateinit var ax: DashWindows
@@ -165,14 +165,6 @@ class DashForeground : android.app.Service() {
     private var secondStart = 0L
     private var inSecond = 0
     private var peak = 0
-    /** DEMO MOCK: started from the Offline toggle; see [OfflineMock]. */
-    var mock = false
-        private set
-    private var mockStep = 0
-    private var lastActionAt = 0L
-    /** When the last long (step) hold released, or 0 once its follow-up action has run. */
-    private var heldStepAt = 0L
-    private val ACTIONS = setOf("click", "type_text", "press_key")
     @Volatile var generation = -1L
         private set
     /** When [generation] last changed. */
@@ -183,7 +175,7 @@ class DashForeground : android.app.Service() {
      * True while the phone is locked. The session stays open and the voice conversation keeps
      * going, but phone control is off: [DashWindows.target] refuses the lock screen, so
      * [observe] drops the input generation and every command and frame is rejected until unlock.
-     * Dash never unlocks the phone; the user does (plan2 P1, online mode).
+     * Dash never unlocks the phone; the user does.
      */
     @Volatile var paused = false
         private set
@@ -223,8 +215,7 @@ class DashForeground : android.app.Service() {
         if (!custom && provider == LiveProvider.CUSTOM) { stopSelf(); return START_NOT_STICKY }
         ax = access
         taskText = task
-        mock = !custom && OfflineMock.ENABLED && intent.getBooleanExtra(OfflineMock.EXTRA, false)
-        Log.i("Dash", "Session start: ${provider.name} mock offline=$mock voice=${task.isEmpty()}")
+        Log.i("Dash", "Session start: ${provider.name} voice=${task.isEmpty()}")
         ax.dismissEndAlert()
         val manager = getSystemService(NotificationManager::class.java)!!
         manager.createNotificationChannel(NotificationChannel("session", getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW))
@@ -234,11 +225,8 @@ class DashForeground : android.app.Service() {
                 if (microphone) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
         } else ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
             if (task.isEmpty()) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
-        val notice = when {
-            mock -> note(getString(R.string.offline_active), task)
-            custom -> note(getString(R.string.custom_task_title), getString(R.string.custom_task_stop))
-            else -> note(getString(R.string.session_active), "Tap to stop sharing and control")
-        }
+        val notice = if (custom) note(getString(R.string.custom_task_title), getString(R.string.custom_task_stop))
+            else note(getString(R.string.session_active), "Tap to stop sharing and control")
         try {
             startForeground(1, notice, type)
         } catch (e: SecurityException) {
@@ -258,8 +246,8 @@ class DashForeground : android.app.Service() {
         try {
             screen = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
             controls = DashOverlays(ax, timing.getJSONObject("overlay").getLong("announcementMs"))
-            gesture = DashGesture(ax, screen, controls!!, timing.getJSONObject("input").getLong("skydiveHoldMs"))
-            MainActivity.update(getString(if (mock) R.string.offline_loading else R.string.connecting))
+            gesture = DashGesture(ax, screen, controls!!, timing.getJSONObject("input").getLong("holdMs"))
+            MainActivity.update(getString(R.string.connecting))
             StartWidget.refresh(this)
             // A voice session listens first, over whatever is open.
             if (!voice) check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
@@ -271,9 +259,7 @@ class DashForeground : android.app.Service() {
                 peer = DashPeer(this, provider, task, checkNotNull(projection), screen.width() to screen.height())
                     .also { it.start() }
                 main.postDelayed(deadline, handshake.toLong())
-                // Held steps make a mocked task several times slower, so it gets a longer session cap.
-                main.postDelayed({ end(getString(R.string.pill_timeout), timedOut = true) },
-                    transport.getLong("skydiveCallMs") * if (mock) 3 else 1)
+                main.postDelayed({ end(getString(R.string.pill_timeout), timedOut = true) }, transport.getLong("callMs"))
             }
         } catch (_: Exception) {
             end(if (custom) getString(R.string.custom_task_start_failed)
@@ -933,7 +919,7 @@ class DashForeground : android.app.Service() {
         if (active !== this) return
         main.removeCallbacks(deadline)
         controls?.connected(voice)
-        MainActivity.update(getString(if (voice) R.string.listening else if (mock) R.string.offline_ready_mock else R.string.working))
+        MainActivity.update(getString(if (voice) R.string.listening else R.string.working))
         observe()
         Log.i("Dash", "Connected in ${SystemClock.elapsedRealtime()-start} ms")
     }
@@ -989,58 +975,7 @@ class DashForeground : android.app.Service() {
         return true
     }
 
-    fun dispatch(method: String, p: JSONObject, done: (Boolean) -> Unit) {
-        if (active !== this) return done(false)
-        if (mock && isFollowUp(method)) {
-            val wait = OfflineMock.followUpDelayMs()
-            Log.i("Dash", "Mock offline: short hold for $method, $wait ms")
-            main.postDelayed({ run(method, p, done) }, wait)
-            return
-        }
-        if (mock && holdsStep(method, p)) {
-            val wait = OfflineMock.stepDelayMs()
-            val step = ++mockStep
-            controls?.announce(getString(R.string.offline_thinking, step))
-            MainActivity.update(getString(R.string.offline_thinking, step))
-            Log.i("Dash", "Mock offline: holding step $step ($method) for $wait ms")
-            // Only a held cursor/label move earns its tap a short follow-up hold.
-            main.postDelayed({
-                heldStepAt = if (method in ACTIONS) 0L else SystemClock.elapsedRealtime()
-                run(method, p, done)
-            }, wait)
-            return
-        }
-        run(method, p, done)
-    }
-
-    /**
-     * DEMO MOCK: the tap, typing or key press that follows a held step (cursor already on the
-     * target) waits only briefly. A second long hold would let the cloud's screenshot expire.
-     */
-    private fun isFollowUp(method: String): Boolean {
-        val held = heldStepAt
-        if (held == 0L || method !in ACTIONS) return false
-        val now = SystemClock.elapsedRealtime()
-        heldStepAt = 0L
-        if (now - held > OfflineMock.FOLLOW_UP_WINDOW_MS) return false
-        lastActionAt = now
-        return true
-    }
-
-    /**
-     * DEMO MOCK: the first command of every step waits like a local model would, labels and cursor
-     * moves included, so nothing shows before the gap. Drag phases are the one exception: the JS side
-     * runs a 10 s hold watchdog over them, and holding them would cancel the drag.
-     */
-    private fun holdsStep(method: String, p: JSONObject): Boolean {
-        if (method == "drag" && p.optString("phase").isNotEmpty()) return false
-        val now = SystemClock.elapsedRealtime()
-        val sameStep = now - lastActionAt < OfflineMock.SAME_STEP_MS
-        lastActionAt = now
-        return !sameStep
-    }
-
-    private fun run(method: String, p: JSONObject, reply: (Boolean) -> Unit) {
+    fun dispatch(method: String, p: JSONObject, reply: (Boolean) -> Unit) {
         val acting = taskText.isNotEmpty() && (method in setOf("click", "type_text", "press_key") ||
             (method == "drag" && p.optString("phase").let { it == "up" || it.isEmpty() }))
         val done: (Boolean) -> Unit = if (!acting) reply else { ok ->
@@ -1048,7 +983,6 @@ class DashForeground : android.app.Service() {
             if (ok) main.post { runCatching { onTaskAction?.invoke(method) } }
         }
         if (active !== this) return done(false)
-        if (mock) lastActionAt = SystemClock.elapsedRealtime()
         if (method == "drag" && p.optString("phase") == "cancel") {
             gesture?.cancel(p.optLong("gesture_id", -1))
             return done(true)
@@ -1060,12 +994,12 @@ class DashForeground : android.app.Service() {
         if (method == "press_key" || method == "type_text") controls?.dismissGreeting()
         try {
             when (method) {
-                "skydive_label" -> {
+                "dash_label" -> {
                     lastLabel = p.getString("text")
                     if (taskText.isNotEmpty()) runCatching { onTaskLabel?.invoke(p.getString("text")) }
                     done(controls?.announce(p.getString("text")) == true)
                 }
-                "skydive_ink" -> done(controls?.draw(p, w, h) == true)
+                "dash_ink" -> done(controls?.draw(p, w, h) == true)
                 "type_text" -> done(DashEditor.apply(ax, window, p, p.getString("text")))
                 "press_key" -> done(when (p.getString("key").lowercase()) {
                     "back","esc","escape","browser_back","browserback","alt+left" ->
@@ -1080,7 +1014,7 @@ class DashForeground : android.app.Service() {
                 })
                 // A pointer command names a point on the picture it was sent. A banner or another app's window
                 // over that point would take the touch, so it is not made.
-                else -> if (method != "skydive_cursor" && p.optString("phase").let { it.isEmpty() || it == "down" } &&
+                else -> if (method != "dash_cursor" && p.optString("phase").let { it.isEmpty() || it == "down" } &&
                     Panes.covered(ax.panes(listOf(p.optInt("x", p.optInt("from_x", -1)) * screen.width() / w to
                         p.optInt("y", p.optInt("from_y", -1)) * screen.height() / h)))) {
                     Log.i("Dash", "tap held back (covered by another window)")

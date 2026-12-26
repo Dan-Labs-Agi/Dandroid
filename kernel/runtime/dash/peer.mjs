@@ -27,12 +27,12 @@ const timers = {setTimeout(ms, _, {signal}) {
 const Buffer = {byteLength: utf8Size};
 const console = {error() {}};
 function finish(error) {
-  endCall(Boolean(error), error?.code === 'SKYDIVE_ACCESS', typeof error?.reason === 'string' ? error.reason : '');
+  endCall(Boolean(error), error?.code === 'DASH_ACCESS', typeof error?.reason === 'string' ? error.reason : '');
 }
 function call(_, {method, params}) {
-  if (method === 'skydive_frame') return Promise.resolve(picture);
-  if (method === 'skydive_key_frame' || method === 'skydive_stop') return Promise.resolve(true);
-  if (method === 'skydive_open') return Promise.resolve({
+  if (method === 'dash_frame') return Promise.resolve(picture);
+  if (method === 'dash_key_frame' || method === 'dash_stop') return Promise.resolve(true);
+  if (method === 'dash_open') return Promise.resolve({
     app:'phone', stream_id:randomUUID(), cursor:true, foreground:true, live_voice:voice, ink,
   });
   const id = ++serial;

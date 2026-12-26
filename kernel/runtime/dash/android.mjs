@@ -12,7 +12,7 @@ function point(x, y, frame) {
 
 // DesktopCommandSyntax uses picture pixels. Keep Android-only gesture mapping
 // here so a transport cannot submit arbitrary device calls.
-function action(command, cursor, frame, wheel) {
+function action(command, cursor, frame) {
   if (typeof command !== 'string' || command.length > 8192 || /[\r\n]/.test(command))
     throw new InvalidCommand('Invalid command');
   const move = /^move\s*(\d+),(\d+)$/.exec(command);
@@ -34,14 +34,13 @@ function action(command, cursor, frame, wheel) {
     const dy = +scroll[1], dx = +(scroll[2] || 0);
     if ((!dx && !dy) || Math.abs(dx) >= frame.width || Math.abs(dy) >= frame.height)
       throw new InvalidCommand('Invalid scroll distance');
-    if (wheel) return {method:'skydive_scroll', params:{...cursor, dx, dy}};
     // Positive wheel deltas move the content down/right. Keep the swipe
     // inside the picture, shifting its origin near an edge if necessary.
     const start = (p,d,size) => Math.max(0, -d, Math.min(p, size - 1 - d));
     const x = start(cursor.x, dx, frame.width), y = start(cursor.y, dy, frame.height);
     return {method:'drag', params:{from_x:x, from_y:y, to_x:x+dx, to_y:y+dy}};
   }
-  throw new InvalidCommand('Unsupported Skydive command');
+  throw new InvalidCommand('Unsupported command');
 }
 
 // Supplied by the local task owner, never from the signaling or command
@@ -49,7 +48,7 @@ function action(command, cursor, frame, wheel) {
 export function dashTask(task) {
   const {sessionId, threadId = sessionId} = task ?? {};
   for (const id of [sessionId, threadId]) {
-    if (typeof id !== 'string' || !id.trim() || id.length > 512) throw Error('Skydive requires a task and thread');
+    if (typeof id !== 'string' || !id.trim() || id.length > 512) throw Error('Dash requires a task and thread');
   }
   return Object.freeze({sessionId, threadId});
 }
@@ -70,7 +69,7 @@ export async function openDash(app, call, signal, task, onFailure, retainDisplay
   if (typeof app !== 'string' || !app.trim()) throw Error('App required');
   const {sessionId, threadId} = dashTask(task);
   const rpc = (method, params) => call('cua.call', {method, params:{...params, app}}, sessionId, threadId);
-  let stopped, reading = false, acting = false, cursor, frame, stream_id, showCursor, foreground, wheel;
+  let stopped, reading = false, acting = false, cursor, frame, stream_id, showCursor, foreground;
   let drag, edit, sleeping, modifierTimer, modifiers = [];
   let liveVoice = false, ink = false;
   let sequence = -1, refresh, inputEpoch = 0, lastStamp = -1, resample = false;
@@ -90,18 +89,18 @@ export async function openDash(app, call, signal, task, onFailure, retainDisplay
     sleeping?.abort();
     endDrag();
     return stopped ??= Promise.resolve().then(() => stream_id
-      ? rpc('skydive_stop', {stream_id, ...(completed && retainDisplay && {retain_display:true})}) : undefined);
+      ? rpc('dash_stop', {stream_id, ...(completed && retainDisplay && {retain_display:true})}) : undefined);
   }
   function active() { if (stopped) throw Error('Stream closed'); }
   async function fail(error) {
     // Publish the failure before releasing the encoder. A simultaneous
-    // microphone read can otherwise report normal shutdown first.
+    // frame read can otherwise report normal shutdown first.
     if (!stopped) onFailure?.(error);
     await stop();
     throw error;
   }
   try {
-    const state = await observeWindow(() => rpc('skydive_open', {}), signal);
+    const state = await observeWindow(() => rpc('dash_open', {}), signal);
     if (typeof state.stream_id !== 'string' || !state.stream_id) throw Error('A live agent display is required. Check the installed service and app location.');
     app = state.app;
     stream_id = state.stream_id;
@@ -109,14 +108,13 @@ export async function openDash(app, call, signal, task, onFailure, retainDisplay
     foreground = state.foreground === true;
     liveVoice = foreground && state.live_voice === true;
     ink = foreground && state.ink === true;
-    wheel = !foreground && state.wheel === true;
     signal?.throwIfAborted();
   } catch (error) { await stop(); throw error; }
   // Coalesce concurrent decoder feedback. This request only wakes the
   // existing reader. It cannot open a display or start another frame read.
   async function requestKeyFrame() {
     active();
-    return refresh ??= rpc('skydive_key_frame', {stream_id}).finally(() => { refresh = undefined; });
+    return refresh ??= rpc('dash_key_frame', {stream_id}).finally(() => { refresh = undefined; });
   }
   async function next({video = false, keyFrame = false, publish} = {}) {
     const mimeType = video ? 'video/avc' : 'image/jpeg';
@@ -126,7 +124,7 @@ export async function openDash(app, call, signal, task, onFailure, retainDisplay
     const epoch = inputEpoch;
     if (video && resample) keyFrame = true;
     try {
-      const image = await rpc('skydive_frame', {stream_id, mimeType, key_frame:keyFrame, after:frame?.deviceFrame ?? -1});
+      const image = await rpc('dash_frame', {stream_id, mimeType, key_frame:keyFrame, after:frame?.deviceFrame ?? -1});
       active();
       if (image.stopped === true) return {stopped:true};
       if (image.unchanged) return image;
@@ -193,7 +191,7 @@ export async function openDash(app, call, signal, task, onFailure, retainDisplay
     // A structured text command is one insertion, even across newlines.
     // Keep it out of the line-oriented local viewer's command parser.
     const op = phase && phase !== 'move' ? {cursor:origin} : typedText === undefined
-      ? action(command, origin, frame, wheel) : {method:'type_text', params:{text:typedText}};
+      ? action(command, origin, frame) : {method:'type_text', params:{text:typedText}};
     if (phase) {
       op.method = 'drag';
       op.params = {...op.cursor, gesture_id:drag.gesture_id, phase};
@@ -214,7 +212,7 @@ export async function openDash(app, call, signal, task, onFailure, retainDisplay
           if (edit.replacement === 'deleted' && (typedText !== undefined || params.key === 'ctrl+v'))
             params.after_delete = true;
         }
-        const accepted = await rpc(op.method ?? 'skydive_cursor', params);
+        const accepted = await rpc(op.method ?? 'dash_cursor', params);
         if (accepted === false) {
           pictures.clear();
           events.interrupt();
@@ -248,7 +246,7 @@ export async function openDash(app, call, signal, task, onFailure, retainDisplay
     // Relative sleep never changes the active picture or extends the hold
     // watchdog. Stop, steering and window changes abort the wait immediately.
     if (body.type === 'computer.sleep') {
-      if (!Number.isSafeInteger(body.ms) || body.ms < 0 || body.ms >= timing.input.skydiveHoldMs)
+      if (!Number.isSafeInteger(body.ms) || body.ms < 0 || body.ms >= timing.input.holdMs)
         throw new InvalidCommand('Invalid sleep duration');
       if (drag && !pictures.has(input_video_capture_ntp_ms)) {
         events.interrupt();
@@ -288,7 +286,7 @@ export async function openDash(app, call, signal, task, onFailure, retainDisplay
       if (!keyboard.held.length) releaseModifiers();
       else {
         // Adding another modifier cannot extend the original deadline.
-        modifierTimer ??= setTimeout(() => events.interrupt(), timing.input.skydiveHoldMs);
+        modifierTimer ??= setTimeout(() => events.interrupt(), timing.input.holdMs);
         modifiers = keyboard.held;
       }
       return {};
@@ -320,7 +318,7 @@ export async function openDash(app, call, signal, task, onFailure, retainDisplay
         throw new InvalidCommand('Invalid drag start');
       // Begin the one gesture budget before DOWN crosses the device
       // boundary. Moves, fresh frames and sleeps cannot extend it.
-      const timer = setTimeout(() => events.interrupt(), timing.input.skydiveHoldMs);
+      const timer = setTimeout(() => events.interrupt(), timing.input.holdMs);
       drag = {gesture_id:command_id, input_window:frame.input_window, stamp:input_video_capture_ntp_ms,
         timer};
       return execute(source, undefined, 'down');
@@ -342,7 +340,7 @@ export async function openDash(app, call, signal, task, onFailure, retainDisplay
     if (body.type === 'computer.ink' || body.type === 'computer.annotations.clear') {
       if (!ink) throw new InvalidCommand('No ink surface');
       const picture = pictures.get(input_video_capture_ntp_ms);
-      const shown = await rpc('skydive_ink', {stream_id, input_window:picture.input_window,
+      const shown = await rpc('dash_ink', {stream_id, input_window:picture.input_window,
         ...desktopInk(body, picture)});
       return {interrupted:shown !== true};
     }
@@ -352,7 +350,7 @@ export async function openDash(app, call, signal, task, onFailure, retainDisplay
         return {invalid:true};
       if (foreground) {
         const picture = pictures.get(input_video_capture_ntp_ms);
-        const shown = await rpc('skydive_label', {stream_id, input_window:picture.input_window, text:body.text});
+        const shown = await rpc('dash_label', {stream_id, input_window:picture.input_window, text:body.text});
         return {interrupted:shown !== true};
       }
       if (!onLabel) return {invalid:true};
@@ -394,7 +392,7 @@ export async function openDash(app, call, signal, task, onFailure, retainDisplay
         pictures.clear();
         inputEpoch++;
       }
-      console.error('Skydive rejected command:', kind, reason);
+      console.error('Rejected command:', kind, reason);
       events.interrupt();
       return {invalid:true};
     }
@@ -441,8 +439,7 @@ export async function openDash(app, call, signal, task, onFailure, retainDisplay
   async function announce(text, stamp = lastStamp) {
     if (!foreground || stopped || !pictures.has(stamp) || events.paused) return;
     const picture = pictures.get(stamp);
-    await rpc('skydive_label', {stream_id, input_window:picture.input_window, text});
+    await rpc('dash_label', {stream_id, input_window:picture.input_window, text});
   }
-  function audio() { active(); return rpc('skydive_audio', {stream_id}); }
-  return {next, audio, announce, requestKeyFrame, execute:input => execute(input), receive, redirect, stop};
+  return {next, announce, requestKeyFrame, execute:input => execute(input), receive, redirect, stop};
 }

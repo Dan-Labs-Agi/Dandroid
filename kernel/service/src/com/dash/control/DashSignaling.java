@@ -15,7 +15,7 @@ import org.json.JSONObject;
 /** A single fresh, typed session. Neither the peer nor a tool can supply a URL,
  * headers, model, credentials or a session to resume. */
 final class DashSignaling implements AutoCloseable {
-    record Answer(String id, String sdp, String type) {}
+    record Answer(String id, String sdp) {}
     enum Platform {
         ANDROID("android"), MACOS_EVALUATION("macos");
         final String wire;
@@ -125,14 +125,14 @@ final class DashSignaling implements AutoCloseable {
         if (!"webrtc".equals(transport.opt("type")) || (transport.has("dcid") && !Integer.valueOf(0).equals(transport.opt("dcid")))
                 || !(session.opt("id") instanceof String id) || id.isBlank() || id.length() > 256
                 || !(transport.opt("sdp") instanceof String sdp) || !sdp.startsWith("v=0"))
-            throw new IOException("Invalid Skydive answer");
+            throw new IOException("Invalid answer");
         // The service's session identifier is needed only by the peer.
-        return new Answer(id, sdp, "skydive");
+        return new Answer(id, sdp);
     }
 
     private int remaining(long deadline) throws IOException {
         long ms = deadline - clock.getAsLong();
-        if (closed || ms <= 0) throw new IOException("Skydive ended");
+        if (closed || ms <= 0) throw new IOException("Session ended");
         return (int) ms;
     }
 
@@ -168,7 +168,7 @@ final class DashSignaling implements AutoCloseable {
                     request.setReadTimeout(remaining(deadline));
                     int n = in.read(chunk);
                     if (n < 0) break;
-                    if (bytes.size() + n > 131072) throw new IOException("Oversized Skydive answer");
+                    if (bytes.size() + n > 131072) throw new IOException("Oversized answer");
                     bytes.write(chunk, 0, n);
                 }
                 return parse(new JSONObject(bytes.toString("UTF-8")));

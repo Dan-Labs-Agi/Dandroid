@@ -50,7 +50,7 @@ internal class Description : SdpObserver {
 internal class DashPeer(private val owner: DashForeground, provider: LiveProvider, override val task: String,
     private val permission: Intent, screen: Pair<Int, Int>) : LiveHost, AutoCloseable {
     private val main = Handler(Looper.getMainLooper())
-    private val worker = Executors.newSingleThreadExecutor { Thread(it, "Skydive-WebRTC") }.asCoroutineDispatcher()
+    private val worker = Executors.newSingleThreadExecutor { Thread(it, "Dash-WebRTC") }.asCoroutineDispatcher()
     private val scope = CoroutineScope(worker + SupervisorJob())
     override val context: Context get() = owner
     override val handshakeMs get() = owner.handshake
@@ -120,10 +120,6 @@ internal class DashPeer(private val owner: DashForeground, provider: LiveProvide
         override fun onConnectionChange(state: PeerConnectionState) {
             if (state == PeerConnectionState.FAILED || state == PeerConnectionState.DISCONNECTED ||
                 state == PeerConnectionState.CLOSED) finish("Connection lost")
-        }
-        // DEMO MOCK: a local model has no cloud voice, so the spoken reply is muted in mocked Offline.
-        override fun onAddTrack(receiver: RtpReceiver, streams: Array<out MediaStream>) {
-            if (owner.mock) (receiver.track() as? AudioTrack)?.setEnabled(false)
         }
         override fun onDataChannel(channel: DataChannel) {
             if (!model.opensChannel || channel.label() != model.channelLabel) return
@@ -272,7 +268,7 @@ internal class DashPeer(private val owner: DashForeground, provider: LiveProvide
                         main.post { if (!closed) owner.observe() }
                     }
                 })
-                val helper = SurfaceTextureHelper.create("Skydive-screen", egl!!.eglBaseContext)
+                val helper = SurfaceTextureHelper.create("Dash-screen", egl!!.eglBaseContext)
                 texture = helper
                 val sink = video?.capturerObserver
                 capturer.initialize(helper, owner, object : CapturerObserver {
