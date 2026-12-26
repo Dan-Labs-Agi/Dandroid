@@ -46,6 +46,7 @@ import com.dash.control.CustomTask
 import com.dash.control.DashForeground
 import com.dash.control.DashWindows
 import com.dash.control.LiveProvider
+import com.dash.control.Routes
 import com.dash.update.Updates
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -552,6 +553,11 @@ class MainActivity : ComponentActivity() {
             signIn()
             true
         }
+        options.menu.add(R.string.clear_learned).setOnMenuItemClickListener {
+            Toast.makeText(this, if (Routes(this).clear()) R.string.clear_learned_done else R.string.clear_learned_failed,
+                Toast.LENGTH_SHORT).show()
+            true
+        }
         options.menu.add(R.string.sign_out).setOnMenuItemClickListener {
             accessDenied = false
             awaitingLogin = false
@@ -585,6 +591,7 @@ class MainActivity : ComponentActivity() {
             if (dialog === owner) dialog = null
         }) {
             CustomConversation.active.clear()
+            Routes(this).clear()
             if (CustomEndpointSettings.isConfigured(this)) chooseModel(LiveProvider.CUSTOM)
             else if (!signedIn) show(Page.SIGN_IN) else refresh()
         }

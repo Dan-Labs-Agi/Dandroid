@@ -38,6 +38,7 @@ import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
@@ -118,6 +119,7 @@ class DashForeground : android.app.Service() {
     /** Set only for a custom model, along with [customScope], which holds all of its work. */
     private var custom: CustomSession? = null
     private var customScope: CoroutineScope? = null
+    private var reviewing: Job? = null
     private var customShown: CustomSession.State? = null
     private var customEndpoint: CustomEndpoint? = null
     private var speechLocale = Locale.getDefault()
@@ -344,6 +346,8 @@ class DashForeground : android.app.Service() {
     private suspend fun runCustom(task: String, heardAt: Long) {
         val session = custom ?: return
         val endpoint = customEndpoint ?: return
+        // No request waits behind the reviewer of the one before it.
+        reviewing?.cancel()
         fun sinceSpeech(event: String) {
             if (session.loop) steps.add("custom task: speech-final to $event ${SystemClock.elapsedRealtime() - heardAt} ms")
         }
@@ -352,6 +356,7 @@ class DashForeground : android.app.Service() {
         var succeeded = false
         var timedOut = false
         var fatal = false
+        var planner: CustomTask? = null
         val message = try {
             if (endpoint.containsCredential(task))
                 throw LiveError("Remove the endpoint key from the task before sending it.")
@@ -426,7 +431,8 @@ class DashForeground : android.app.Service() {
                     onRecord = { steps.add("custom task: $it") }
                     if (endpoint.strict) brief = { system, input, schema -> ask(system, input, "none", schema) }
                     onSought = { ended, scrolls, ms -> steps.add("custom task: scroll search ended after $scrolls scrolls, $ms ms ($ended)") }
-                }.run(task, history, apps)
+                    routes = Routes(this@DashForeground, "${endpoint.baseUrl} ${endpoint.model}")
+                }.also { planner = it }.run(task, history, apps)
             }
             succeeded = result.success
             if (succeeded) remember(task, result.message)
@@ -451,6 +457,9 @@ class DashForeground : android.app.Service() {
             steps.add("custom task: ${e.javaClass.simpleName}")
             getString(R.string.custom_task_start_failed)
         }
+        // The reviewer reads the finished route beside the hand-back, never before it: nothing waits for it,
+        // and a failure of its own costs nothing.
+        reviewing = planner?.let { customScope?.launch { runCatching { it.review() } } }
         val next = session.finished(SystemClock.elapsedRealtime(), fatal)
         if (next is CustomSession.Step.Stop) {
             return if (succeeded) end(summary = message) else end(message, timedOut = timedOut)
@@ -852,6 +861,7 @@ class DashForeground : android.app.Service() {
         // Set when only the chosen control was found unchanged while other content had moved on. That is
         // enough for an ordinary tap, never for one the owner must approve.
         var onlyControl = false
+        var approved = false
         // Filtering a screen's text is the slow part of these checks, so this reading is filtered once.
         val shown by lazy { customScreen(custom!!.window, now) }
         fun matchesCustom(reading: ScreenReader.Seen, afterApproval: Boolean = false): Boolean {
@@ -911,6 +921,7 @@ class DashForeground : android.app.Service() {
                 if (onlyControl) return@withContext refuse(CHANGED).also { actParts = "failed check: needs approval on a changed screen" }
                 val app = target?.app
                 if (!ConfirmActivity.ask(ax, verdict.reason)) return@withContext refuse("The owner said no", Refusal.OWNER_NO)
+                approved = true
                 delay(CONFIRM_SETTLE_MS)
                 if (active !== this@DashForeground) return@withContext refuse("The session ended")
                 observe()
@@ -963,7 +974,7 @@ class DashForeground : android.app.Service() {
             is Action.Click, is Action.DoubleTap, is Action.LongPress -> "click"
             else -> "press_key"
         }) }
-        ActResult(null)
+        ActResult(null, approved = approved)
     }
 
     private suspend fun read() = withContext(Dispatchers.Default) { ScreenReader.look(ax, Rect(screen)) }

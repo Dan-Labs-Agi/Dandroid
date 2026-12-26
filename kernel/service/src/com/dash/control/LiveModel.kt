@@ -86,7 +86,9 @@ internal enum class Refusal { CHANGED, GONE, PRIVATE, SEND, SAFETY, OWNER_NO, NO
     TAKEN }
 
 /** [problem] is null when the action ran. Otherwise it tells the model why not. */
-internal data class ActResult(val problem: String?, val refusal: Refusal? = if (problem == null) null else Refusal.OTHER)
+internal data class ActResult(val problem: String?, val refusal: Refusal? = if (problem == null) null else Refusal.OTHER,
+                              /** The owner was asked and said yes. Such a run is never learned as a route. */
+                              val approved: Boolean = false)
 
 /** A failure whose message is safe to show the user. [denied]: access was refused, so trying again cannot help. */
 internal class LiveError(message: String, val denied: Boolean = false, val reason: String? = null, val hint: String = "") : Exception(message)
@@ -119,6 +121,7 @@ enum class LiveProvider(val label: String, val company: String) {
         override fun hasKey(context: Context) = CustomEndpointSettings.isConfigured(context)
         override fun signedIn(context: Context) = hasKey(context)
         override fun signOut(context: Context) {
+            Routes(context).clear()
             CustomEndpointSettings.clear(context)
             CustomConversation.active.clear()
         }
