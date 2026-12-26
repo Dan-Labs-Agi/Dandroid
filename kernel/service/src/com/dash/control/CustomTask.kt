@@ -531,6 +531,8 @@ internal class CustomTask(
         // The screen the last delivered action ran on, until the model has been told what it changed.
         var since: CustomScreen? = null
         var unusable = false
+        // Searches for the current goal, on its current route, that scrolled and did not find their name.
+        var searches = 0
         // How often each control was tapped on the page now showing. The model has no other memory of it.
         val taps = mutableMapOf<Element, Int>()
         // The names the last search scrolled past, for the one request after it.
@@ -560,12 +562,13 @@ internal class CustomTask(
             done.clear()
             missed.clear()
             read.clear()
+            searches = 0
             executed = 0; idle = 0; refused = 0
         }
         // A goal without progress gets another route or is given up. With no goal left to try, the task stops.
         fun stuck(why: String) {
             reroute = record.stuck() ?: throw LiveError(why + record.summary())
-            executed = 0; idle = 0; refused = 0
+            executed = 0; idle = 0; refused = 0; searches = 0
             settled()
         }
         while (true) {
@@ -670,7 +673,8 @@ internal class CustomTask(
                 // A screen that moved on is nobody's mistake: plan again from the new one. MAX_STEPS still ends it.
                 if (result.problem != null) { if (result.refusal != Refusal.CHANGED) refused++ } else if (!there) refused = 0
                 if (refused == 3) stuck("Dash stopped after three refused actions. Continue by hand.")
-                executed++
+                // A search is one step of the limit, however often it scrolls: its scrolls are Dash's, not the model's.
+                if (scrolls == 0) executed++
                 val before = screen
                 var step = if (find == null && result.problem == null && later.hasNext()) later.next() else null
                 // Never in the middle of a sequence of taps on one screen: its screen is only read again at its end.
@@ -715,6 +719,11 @@ internal class CustomTask(
                     if (ended == FOUND && later.hasNext()) step = later.next()
                     else if (later.hasNext()) sought += " The later steps you planned were not run."
                     if (ended == NOT_ONE) sought += screen.refs(find)
+                    // What bounds a goal that only searches: each search stops at MAX_SCROLLS, and after this many
+                    // without the name the goal gets another route or is given up, like any goal without progress.
+                    // Not when this search already ended the route for another reason: one search costs one route.
+                    if (ended != FOUND && scrolls > 0 && ++searches == MAX_SEARCHES && reroute == null)
+                        stuck("Dash stopped: three searches did not find what they looked for. Continue by hand.")
                     scrolls = 0
                 }
                 // The rejection string can include a screen label. Don't echo it back to a provider.
@@ -832,6 +841,7 @@ internal class CustomTask(
         fun keyboardExpected(move: CustomDecision.Move, waiting: Boolean) =
             !waiting || move.target?.place == Place.FIELD || move.action is Action.OpenApp
         private const val MAX_SCROLLS = 12
+        private const val MAX_SEARCHES = 3
         private const val MAX_READ = 400
         private const val LIST_END = "the list no longer moves"
         private const val NOT_ONE = "the text is on this screen, but not as the name of exactly one control"

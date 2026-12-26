@@ -692,6 +692,19 @@ class CustomTaskTest {
         assertEquals(4, play(listOf(seek, """{"action":"wait"}""", seek), listOf(row(0), row(1), row(1), row(1).copy(app = "other.app"))).moves.size)
     }
 
+    @Test fun aSearchIsOneStepOfTheGoalsLimitAndThreeWithoutTheNameEndTheRoute() {
+        // Two searches of 12 scrolls each used to be 24 of the goal's 25 steps. Now they are two.
+        val rows = List(60) { row(it) }
+        val run = play(listOf("""{"action":"wait","record":{"goals":["a","b"]}}""", seek, seek, seek, seek), rows)
+        fun told(request: Int) = run.requests[request].getString("previous_result")
+        assertTrue(told(2), told(2).contains("ran 12 times and stopped: the text did not appear within the scroll limit"))
+        assertTrue(told(3), told(3).contains("ran 12 times"))
+        // The third search without the name ends this route, and the count starts again for the next one.
+        assertTrue(told(4), told(4).startsWith("Goal 1 made no progress this way"))
+        assertTrue(told(5), told(5).contains("ran 12 times"))
+        assertEquals(1 + 4 * 12, run.moves.size)
+    }
+
     @Test fun theNamesASearchPassedAreBounded() {
         val long = CustomScreen(1, "fixture.list", emptyList(), List(39) { Element("Row $it " + "x".repeat(60), 0, it * 10, 1000, it * 10 + 10) })
         val next = long.copy(elements = List(39) { Element("More $it", 0, it * 10, 1000, it * 10 + 10) })
