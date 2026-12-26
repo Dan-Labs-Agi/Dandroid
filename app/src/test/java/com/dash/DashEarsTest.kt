@@ -44,6 +44,16 @@ class DashEarsTest {
         }
     }
 
+    @Test fun `speech without the wake word starts after 300 ms of sound, a knock does not`() {
+        val endpoint = endpoint()
+        endpoint.feed(speech); endpoint.feed(speech)
+        assertFalse(endpoint.speaking)
+        endpoint.feed(speech)
+        assertTrue(endpoint.speaking)
+        endpoint.feed(room)
+        assertFalse(endpoint.speaking)
+    }
+
     @Test fun `speech that never pauses is cut at 15 s`() {
         assertEquals(150, endpoint().length { speech })
     }

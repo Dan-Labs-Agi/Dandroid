@@ -192,4 +192,15 @@ class OrchestratorTest {
         assertEquals(null, decide(null).heard)
         assertFalse(sent.last().has("also_heard"))
     }
+
+    @Test fun aCorrectionIsJudgedWithTheRequestItCorrectsAndGivesTheWholeRequestBack() {
+        val sent = mutableListOf<JSONObject>()
+        fun decide(current: Orchestrator.Current?) = runBlocking { Orchestrator.decide("it is called Kesariya", emptyList(), memory, true,
+            current = current, addressed = false) { _, input -> sent += JSONObject(input); """{"kind":"do","task":"Play Kesariya on Spotify"}""" } }
+        assertEquals("Play Kesariya on Spotify", decide(Orchestrator.Current("Play Despacito on Spotify", listOf("OpenApp Spotify"))).task)
+        assertEquals("Play Despacito on Spotify", sent.single().getString("current_request"))
+        assertFalse(sent.single().getBoolean("addressed"))
+        // With nothing to correct, a made-up task is not taken.
+        assertEquals(null, decide(null).task)
+    }
 }

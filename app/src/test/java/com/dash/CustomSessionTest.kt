@@ -259,4 +259,22 @@ class CustomSessionTest {
         // Not the name, or too far in to be what woke it.
         for (other in listOf("Rani is coming", "Danish, go down", "and then we all went out and hey Dani go down")) assertEquals(other, Step.Idle, woken(other))
     }
+
+    @Test fun aRequestGoesOnWhenWhatCutIntoItWasNotForDash() {
+        val session = CustomSession(loop = true, woken = true)
+        session.startVoice(0)
+        session.said("play Despacito")
+        session.wake(10)
+        assertFalse(session.addressed("heading down the road"))
+        assertEquals(Step.Run(CustomSession.CARRY_ON), session.carryOn())
+        assertEquals(State.WORKING, session.state)
+        // Nothing to go on with twice.
+        assertEquals(Step.None, session.carryOn())
+        // Without the wake word every word is taken, for the orchestrator to judge.
+        session.finished(20)
+        session.overhear()
+        assertFalse(session.named)
+        assertEquals(Step.Run("open YouTube"), session.said("open YouTube"))
+        assertTrue(CustomSession.calls("arre wait, hey Dani stop")); assertFalse(CustomSession.calls("Danny is here"))
+    }
 }

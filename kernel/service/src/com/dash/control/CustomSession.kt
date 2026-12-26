@@ -41,7 +41,8 @@ internal class CustomSession(val loop: Boolean, private val woken: Boolean = fal
     private var music = false
     private var musicSince: Long? = null
     /** [woken]: the wake word opened the utterance being taken, so its words must begin with it too. */
-    private var named = false
+    var named = false
+        private set
     /** After [SILENCE_MS] the microphone stays on, but only what begins with the wake word is run. */
     var standby = false
         private set
@@ -64,14 +65,28 @@ internal class CustomSession(val loop: Boolean, private val woken: Boolean = fal
         return listen(now)
     }
 
-    /** The wake word, or words after it: the next utterance is for Dash. A running request is the caller's to cancel. */
-    fun wake(now: Long): Step {
+    /**
+     * The wake word: the next utterance is for Dash. A running request is the caller's to cancel. [within] an
+     * utterance, the wake word is not where that one begins.
+     */
+    fun wake(now: Long, within: Boolean = false): Step {
         if (!woken || state != State.LISTENING && state != State.WORKING) return Step.None
         state = State.LISTENING
         standby = false
-        named = true
+        named = !within
         quietSince = now
         return Step.Idle
+    }
+
+    /** Speech without the wake word is being taken. Whether it is for Dash is for the orchestrator to say. */
+    fun overhear() { named = false }
+
+    /** Goes on with a request that something which was not for Dash cut into. */
+    fun carryOn(): Step {
+        if (state != State.LISTENING) return Step.None
+        standby = false
+        state = State.WORKING
+        return Step.Run(CARRY_ON)
     }
 
     /** [woken]: words are still coming in. */
@@ -283,6 +298,11 @@ internal class CustomSession(val loop: Boolean, private val woken: Boolean = fal
         private const val NAMES = "dani|danny|dany|donny|dhani|daani|dhanni|दानी|डैनी|डेनी|डानी|धानी|ज्ञानी|ದಾನಿ|ಡ್ಯಾನಿ|ಡಾನಿ|ಡೇನಿ"
         private val WOKEN = Regex("^[^$WORD]*(?:(?:[$WORD]+[^$WORD]+){0,3}(?:hey|hi|he|hay|हे|ए|ಹೇ)[^$WORD]+(?:$NAMES|rani)|$NAMES)(?![$WORD])[^$WORD]*",
             RegexOption.IGNORE_CASE)
+        private val CALL = Regex("(?<![$WORD])(?:hey|hi|okay|ok|he|हे|ಹೇ)[^$WORD]+(?:$NAMES)(?![$WORD])", RegexOption.IGNORE_CASE)
+        /** Whether Dash is called by name anywhere in [text]. */
+        fun calls(text: String) = CALL.containsMatchIn(text)
+
+        const val CARRY_ON = "Carry on."
         private val STOP = setOf("stop", "cancel", "stop it", "wait", "enough", "ruk", "ruk jao", "bas",
             "रुको", "रहने दो", "बस", "ನಿಲ್ಲಿಸು", "ಸಾಕು", "ನಿಲ್ಲು")
         private val PUNCTUATION = charArrayOf(' ', '.', ',', '!', '?', '।', '॥')

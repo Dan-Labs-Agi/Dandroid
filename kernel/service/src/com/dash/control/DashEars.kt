@@ -20,7 +20,10 @@ internal class DashEars(context: Context, sarvamKey: String, fishKey: String, ke
     private val listener: Listener) : AutoCloseable {
     /** All on the main thread. */
     interface Listener {
-        fun onWake()
+        /** [within]: the wake word came in the middle of an utterance already being taken. */
+        fun onWake(within: Boolean)
+        /** Someone began to speak without the wake word, while [talking] is on. */
+        fun onSpeech()
         fun onPartial(text: String)
         /** The whole utterance, wake words included; "" when nothing was heard. [other]: the second recognizer's version. */
         fun onHeard(text: String, language: String?, other: String?)
@@ -49,6 +52,9 @@ internal class DashEars(context: Context, sarvamKey: String, fishKey: String, ke
 
     private fun begin() { utterance = Utterance(if (second == null) "" else null) }
 
+    /** The utterance before this one is not dropped only because its second version is still on its way. */
+    private fun hurry() { utterance?.takeIf { it.text != null }?.let { it.other = it.other ?: ""; settle(it) } }
+
     /** Reports [of] once both recognizers have answered, or the second has had its time. */
     private fun settle(of: Utterance) {
         if (closed || of !== utterance) return
@@ -61,9 +67,10 @@ internal class DashEars(context: Context, sarvamKey: String, fishKey: String, ke
         else listener.onHeard(text, of.language, other.ifEmpty { null })
     }
 
-    private fun askSecond(said: List<ByteArray>) {
+    private fun askSecond(said: List<ByteArray>, meant: Boolean) {
         val wav = FishFile.wav(said)
-        kept?.let { dir -> runCatching {
+        // What was overheard is not kept.
+        kept?.takeIf { meant }?.let { dir -> runCatching {
             dir.mkdirs()
             dir.listFiles()?.sortedBy { it.name }?.dropLast(KEPT - 1)?.forEach { it.delete() }
             java.io.File(dir, "${System.currentTimeMillis()}.wav").writeBytes(wav)
@@ -78,6 +85,8 @@ internal class DashEars(context: Context, sarvamKey: String, fishKey: String, ke
     }
     private var mic: AudioRecord? = null
     @Volatile private var captureAsked = false
+    /** While on, whatever is said is taken, with or without the wake word. Whether it was meant for Dash is judged later. */
+    @Volatile var talking = false
     @Volatile private var closed = false
 
     private fun tell(event: Listener.() -> Unit) {
@@ -120,6 +129,8 @@ internal class DashEars(context: Context, sarvamKey: String, fishKey: String, ke
         val endpoint = Endpoint()
         val said = mutableListOf<ByteArray>()
         var streaming = false
+        // Whether the utterance being taken was opened by Start or the wake word.
+        var meant = false
         try {
             while (!closed) {
                 val chunk = ByteArray(RATE / 10 * 2) // 100 ms
@@ -133,6 +144,7 @@ internal class DashEars(context: Context, sarvamKey: String, fishKey: String, ke
                     if (!streaming) {
                         streaming = true
                         endpoint.begin()
+                        meant = true
                         said.clear()
                         tell { begin() }
                         cloud.speechStart(emptyList())
@@ -142,20 +154,35 @@ internal class DashEars(context: Context, sarvamKey: String, fishKey: String, ke
                 if (streaming) {
                     cloud.audio(chunk)
                     said += chunk
+                    if (!meant && spotter.heard(chunk)) {
+                        meant = true
+                        tell { onWake(within = true) }
+                    }
                     if (over) {
                         streaming = false
-                        askSecond(said)
+                        askSecond(said, meant)
                         cloud.speechEnd(endpoint.silent)
                         spotter.reset()
                     }
                 } else if (spotter.heard(chunk)) {
                     streaming = true
+                    meant = true
                     endpoint.begin()
                     // One lock for both: no transcript of an earlier utterance can slip in between them.
                     said.clear()
                     said += recent
                     synchronized(cloud) {
-                        tell { begin(); onWake() }
+                        tell { begin(); onWake(within = false) }
+                        cloud.speechStart(recent)
+                    }
+                } else if (talking && endpoint.speaking) {
+                    streaming = true
+                    meant = false
+                    endpoint.begin()
+                    said.clear()
+                    said += recent
+                    synchronized(cloud) {
+                        tell { hurry(); begin(); onSpeech() }
                         cloud.speechStart(recent)
                     }
                 }
@@ -205,6 +232,10 @@ internal class Endpoint {
     private var chunks = 0
     private var voiced = 0
     private var quiet = 0
+    private var loud = 0
+
+    /** Sound above the noise for 300 ms: longer than a knock. */
+    val speaking get() = loud >= 3
 
     /** Nothing above the noise since [begin]. */
     val silent get() = voiced == 0
@@ -221,8 +252,12 @@ internal class Endpoint {
         chunks++
         if (level > maxOf(floor * 2.5, 150.0)) {
             voiced++
+            loud++
             quiet = 0
-        } else quiet++
+        } else {
+            quiet++
+            loud = 0
+        }
         // Under 300 ms of sound may be the tail of "Dani", not the command: wait up to 4 s for one.
         return chunks >= 150 || if (voiced >= 3) quiet >= 9 else chunks >= 40 && quiet >= 3
     }
