@@ -62,8 +62,8 @@ internal class CustomConversation(
     var store: File? = null
     private var session: Session? = null
 
-    /** Forgets this session and everything kept on the phone. */
-    fun clear() = synchronized(lock) { session = null; store?.delete(); Unit }
+    /** Forgets this session and everything kept on the phone. False when the file is still there. */
+    fun clear(): Boolean = synchronized(lock) { session = null; store?.let { it.delete() || !it.exists() } != false }
 
     fun keptIn(context: android.content.Context) { store = File(context.noBackupFilesDir, "memory.jsonl") }
 

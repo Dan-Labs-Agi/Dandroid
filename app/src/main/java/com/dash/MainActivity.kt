@@ -554,8 +554,8 @@ class MainActivity : ComponentActivity() {
             true
         }
         options.menu.add(R.string.clear_learned).setOnMenuItemClickListener {
-            CustomConversation.active.clear()
-            Toast.makeText(this, if (Routes(this).clear()) R.string.clear_learned_done else R.string.clear_learned_failed,
+            val forgotten = CustomConversation.active.clear()
+            Toast.makeText(this, if (Routes(this).clear() && forgotten) R.string.clear_learned_done else R.string.clear_learned_failed,
                 Toast.LENGTH_SHORT).show()
             true
         }

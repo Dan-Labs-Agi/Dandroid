@@ -282,9 +282,9 @@ internal object CustomConversationDialog {
         }
         clear.setOnClickListener {
             if (!idle()) return@setOnClickListener
-            engine.clear()
+            val forgotten = engine.clear()
             renderHistory(null)
-            showStatus(context.getText(R.string.conversation_cleared))
+            showStatus(context.getText(if (forgotten) R.string.conversation_cleared else R.string.clear_learned_failed))
         }
         withEndpoint(R.string.conversation_loading) { endpoint ->
             renderHistory(endpoint)

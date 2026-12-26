@@ -665,6 +665,10 @@ internal class CustomTask(
             val left = (if (record.several) LONG_MS else SHORT_MS) - (now() - began)
             // One reply Dash cannot use, or one cut short, costs one more request, not the task. Nothing ran, so
             // nothing is lost. Any other failure of the endpoint, and a reply it blocked, ends the task as before.
+            if (supervise && unchecked >= CHECK_EVERY) {
+                unchecked = 0
+                advice(task, done, screen)?.let { previous += " A check of your progress says: $it" }
+            }
             // A screen with nothing to read is looked at without being asked: the model could only guess at it.
             val shot = if (show != null && (looking || screen.texts.isEmpty() && screen.elements.isEmpty())) shoot?.invoke(screen) else null
             if (looking && shot == null) {
@@ -880,9 +884,6 @@ internal class CustomTask(
                     else -> "Previous ${operation(move)} was refused: ${hint(result.refusal, move)}. Do not repeat it blindly."
                 } + note
                 reroute?.let { previous = it + note; reroute = null }?.also { break }
-                if (supervise && unchecked >= CHECK_EVERY && step == null) advice(task, done, screen.also { unchecked = 0 })?.let {
-                    previous += " A check of your progress says: $it"
-                }
                 // A refused step may still have reached the app, so nothing planned after it can be trusted.
                 if (step == null) break
                 val next = if (step.burst || arrived(move.action, before, screen)) step.on(screen) else null
