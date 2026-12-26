@@ -400,9 +400,9 @@ class DashForeground : android.app.Service() {
             // Dash has touched nothing since the screen last changed, so stillness counts from that change.
             var idle = session.loop && !wentHome
             val conversation = CustomConversation.active
-            conversation.store = java.io.File(noBackupFilesDir, "memory.jsonl")
+            conversation.keptIn(this)
             val remember = conversation.taskMemory(endpoint)
-            val history = conversation.transcript(endpoint, task)
+            val history = conversation.recall(endpoint, task)
             // The last delivered action and the screen it ran on; null when nothing is known to have run.
             var acted: Pair<CustomScreen, Action>? = null
             // The screen the next model request describes.
@@ -502,6 +502,8 @@ class DashForeground : android.app.Service() {
             steps.add("custom task: ${e.javaClass.simpleName}")
             getString(R.string.custom_task_start_failed)
         }
+        // A request that "Hey Dani" cut into may still be here: it must not end the one that replaced it.
+        kotlin.coroutines.coroutineContext.ensureActive()
         val next = session.finished(SystemClock.elapsedRealtime(), fatal)
         if (next is CustomSession.Step.Stop) {
             return if (succeeded) end(summary = message) else end(message, timedOut = timedOut)
@@ -579,7 +581,9 @@ class DashForeground : android.app.Service() {
             observe()
             val now = read()
             generation == screen.window && now.info.pkg == screen.app && ax.appBounds() == area &&
-                customSensitivity(now.info) == CloudGate.Sensitivity.NOT_SENSITIVE
+                customSensitivity(now.info) == CloudGate.Sensitivity.NOT_SENSITIVE &&
+                // The words as read, before any were filtered out: a key on screen is in the picture too.
+                now.info.texts.none { CustomTask.CREDENTIAL.containsMatchIn(it) }
         }) { ax.jpeg() }
         val size = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
         jpeg?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size, size) }
@@ -971,8 +975,11 @@ class DashForeground : android.app.Service() {
             CustomTask.consentContext(before?.label ?: selected?.label, shown) else note
         val verdicts = listOfNotNull(before?.label, named).ifEmpty { listOf(null) }
             .map { SafetyPolicy.check(action, now.info, it, about, before?.place ?: Place.BUTTON) }
-        when (val verdict = verdicts.firstOrNull { it is SafetyPolicy.Verdict.Deny }
-            ?: verdicts.firstOrNull { it is SafetyPolicy.Verdict.Confirm } ?: verdicts[0]) {
+        // Nothing but the model says what is under a tap on a picture, so the owner is asked before each one.
+        val verdict = verdicts.firstOrNull { it is SafetyPolicy.Verdict.Deny }
+            ?: verdicts.firstOrNull { it is SafetyPolicy.Verdict.Confirm }
+            ?: if (named == null) verdicts[0] else SafetyPolicy.Verdict.Confirm("Dash wants to tap what it thinks is \"${named.take(60)}\" in a picture.")
+        when (verdict) {
             is SafetyPolicy.Verdict.Deny -> return@withContext refuse(verdict.reason, Refusal.SAFETY)
             is SafetyPolicy.Verdict.Confirm -> {
                 if (onlyControl) return@withContext refuse(CHANGED).also { actParts = "failed check: needs approval on a changed screen" }
@@ -1014,8 +1021,8 @@ class DashForeground : android.app.Service() {
             // sequence the first touch since the reading is the one kept.
             if (touchedIn == null) { touchedIn = target?.app; touchedStirs = stirs }
         }
-        // The picture shows the app's own window, never a keyboard floating over it.
-        if (named != null && ax.panes(spots).any { it.keyboard && it.covers })
+        // A keyboard floating over the spot would take the tap: no reading of the app shows it.
+        if (custom != null && ax.panes(spots).any { it.keyboard && it.covers })
             return@withContext refuse(CHANGED).also { actParts = "tap held back (keyboard over that spot)" }
         val checkedAt = SystemClock.elapsedRealtime()
         touch.tapMs = if (sequence) sequenceTapMs else TAP_MS

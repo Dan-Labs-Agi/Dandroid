@@ -599,6 +599,8 @@ internal class CustomTask(
         var unusable = false
         // The forced reply was refused only for a name several controls share: asked once more, freely, it can say which.
         var shared = false
+        // Actions since the last progress check, over the whole request: goals and plans must not reset it.
+        var unchecked = 0
         // With eyes, one extra try per run of bad replies: see the screen and point instead of naming.
         var rescued = false
         // The model asked to see the screen, or its last tap was placed on a picture.
@@ -665,7 +667,7 @@ internal class CustomTask(
             // nothing is lost. Any other failure of the endpoint, and a reply it blocked, ends the task as before.
             // A screen with nothing to read is looked at without being asked: the model could only guess at it.
             val shot = if (show != null && (looking || screen.texts.isEmpty() && screen.elements.isEmpty())) shoot?.invoke(screen) else null
-                        if (looking && shot == null) {
+            if (looking && shot == null) {
                 blind = true; looking = false
                 previous = "No picture of this screen can be had now. Use the controls and text, or go back."
             }
@@ -804,7 +806,7 @@ internal class CustomTask(
                 if (result.refusal == Refusal.OWNER_NO) { struck = true; throw LiveError("You said no, so Dash stopped." + record.summary()) }
                 if (result.problem == null) move.target?.let { taps[it] = (taps[it] ?: 0) + 1 }
                 if (result.refusal == Refusal.NO_APP && app != null) { noApp += app; similar = similarApps(app, apps) }
-                if (result.problem == null && !there && scrolls == 0) { done += done(move); if (move.action != Action.Wait) route += kept(move) }
+                if (result.problem == null && !there && scrolls == 0) { unchecked++; done += done(move); if (move.action != Action.Wait) route += kept(move) }
                 // A step that could not run is not in the route, so it does not spoil it. A safety refusal does.
                 if (result.refusal in setOf(Refusal.SAFETY, Refusal.SEND, Refusal.OWNER_NO)) struck = true
                 if (struck || result.approved || result.refusal == Refusal.PRIVATE) clean = false
@@ -878,7 +880,7 @@ internal class CustomTask(
                     else -> "Previous ${operation(move)} was refused: ${hint(result.refusal, move)}. Do not repeat it blindly."
                 } + note
                 reroute?.let { previous = it + note; reroute = null }?.also { break }
-                if (supervise && executed % CHECK_EVERY == 0 && step == null) advice(task, done, screen)?.let {
+                if (supervise && unchecked >= CHECK_EVERY && step == null) advice(task, done, screen.also { unchecked = 0 })?.let {
                     previous += " A check of your progress says: $it"
                 }
                 // A refused step may still have reached the app, so nothing planned after it can be trusted.
@@ -901,7 +903,8 @@ internal class CustomTask(
      */
     private fun arrived(action: Action, before: CustomScreen, now: CustomScreen) = when (action) {
         is Action.OpenApp -> now.app != before.app &&
-            AppLauncher.match(action.name, AppLauncher.known).let { named -> named.isEmpty() || named.any { it.pkg == now.app } }
+            AppLauncher.known.let { apps -> apps.isEmpty() || AppLauncher.match(action.name, apps)
+                .ifEmpty { listOfNotNull(AppLauncher.soundsLike(action.name, apps)) }.any { it.pkg == now.app } }
         is Action.Click, Action.Enter, Action.Back, Action.Home -> !before.matches(now)
         else -> true
     }
@@ -1101,7 +1104,7 @@ internal class CustomTask(
             val words = Words.tokens(label ?: return "")
             if (words.isEmpty() || words.size > 2 || words.none { it in CONSENT }) return ""
             val buttons = screen.elements.map { it.label }.toSet()
-            return screen.texts.filter { it !in buttons && Words.tokens(it).size <= 30 }.joinToString(". ")
+            return screen.texts.filter { it !in buttons }.joinToString(". ")
         }
 
         /**

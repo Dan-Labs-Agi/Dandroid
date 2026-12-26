@@ -109,6 +109,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        CustomConversation.active.keptIn(this)
         if (CustomEndpointSettings.seedFromBuild(this)) LiveProvider.choose(this, LiveProvider.CUSTOM)
         container = ScrollView(this).apply {
             isFillViewport = true
@@ -553,7 +554,7 @@ class MainActivity : ComponentActivity() {
             true
         }
         options.menu.add(R.string.clear_learned).setOnMenuItemClickListener {
-            CustomConversation.active.run { store = java.io.File(noBackupFilesDir, "memory.jsonl"); forget() }
+            CustomConversation.active.clear()
             Toast.makeText(this, if (Routes(this).clear()) R.string.clear_learned_done else R.string.clear_learned_failed,
                 Toast.LENGTH_SHORT).show()
             true
@@ -590,7 +591,7 @@ class MainActivity : ComponentActivity() {
             phoneInputs--
             if (dialog === owner) dialog = null
         }) {
-            CustomConversation.active.run { store = java.io.File(noBackupFilesDir, "memory.jsonl"); forget() }
+            CustomConversation.active.clear()
             Routes(this).clear()
             if (CustomEndpointSettings.isConfigured(this)) chooseModel(LiveProvider.CUSTOM)
             else if (!signedIn) show(Page.SIGN_IN) else refresh()

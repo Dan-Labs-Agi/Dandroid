@@ -62,14 +62,18 @@ internal class CustomConversation(
     var store: File? = null
     private var session: Session? = null
 
-    fun clear() = synchronized(lock) { session = null }
+    /** Forgets this session and everything kept on the phone. */
+    fun clear() = synchronized(lock) { session = null; store?.delete(); Unit }
 
-    /** Deletes everything kept, for "clear what Dash learned" and sign-out. */
-    fun forget() = synchronized(lock) { session = null; store?.delete(); Unit }
+    fun keptIn(context: android.content.Context) { store = File(context.noBackupFilesDir, "memory.jsonl") }
 
-    /** The last few requests, and older ones that share a word with [task]. */
-    fun transcript(endpoint: CustomEndpoint, task: String = ""): List<Turn> = synchronized(lock) {
-        val kept = store ?: return@synchronized session?.takeIf { it.route == Route(endpoint) }?.snapshot().orEmpty()
+    fun transcript(endpoint: CustomEndpoint): List<Turn> = synchronized(lock) {
+        session?.takeIf { it.route == Route(endpoint) }?.snapshot().orEmpty()
+    }
+
+    /** For a phone request: the last few requests, and older ones that share a word with [task]. */
+    fun recall(endpoint: CustomEndpoint, task: String): List<Turn> = synchronized(lock) {
+        val kept = store ?: return@synchronized transcript(endpoint)
         val route = Route(endpoint).toString().hashCode()
         // ponytail: the whole file is read for each request; index it if that ever shows in the timings.
         val all = runCatching { kept.readLines() }.getOrDefault(emptyList()).mapNotNull { line ->
