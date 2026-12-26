@@ -72,6 +72,17 @@ internal data class CustomScreen(val window: Long, val app: String, val texts: L
         else elements.filter { it.label == label.trim() || Elements.named(listOf(it), label) }
 
     /**
+     * For a model that asked for a name no control has: where the controls sharing a word with [label] are.
+     * Only their refs, so no screen text leaves the untrusted part of the request, and nothing is tapped by guess.
+     */
+    fun near(label: String): String {
+        val words = WORD.findAll(label.lowercase()).map { it.value }.toSet()
+        val close = elements.indices.filter { i -> WORD.findAll(elements[i].label.lowercase()).any { it.value in words } }.take(5)
+        return if (close.isEmpty()) " No control on this screen has a similar name."
+            else " Controls with a similar name have ref ${close.joinToString { "${it + 1}" }}."
+    }
+
+    /**
      * Whether [now] is still this screen. Everything must match except the text of a playback clock, which
      * ticks every second and would otherwise make every action on a playing song or video look stale.
      */
@@ -142,6 +153,7 @@ internal data class CustomScreen(val window: Long, val app: String, val texts: L
         private const val SPOKEN = "(?:\\d+ (?:hours?|minutes?|seconds?)(?:, | and | )?)+"
         /** `1:05`, `1:05 / 3:40`, or `1 minute 5 seconds of 3 minutes 40 seconds`, and nothing else. */
         private val STOPWATCH = Regex("\\d{1,2}(?::\\d{2}){1,2}(?:[.,]\\d{1,3})?")
+        private val WORD = Regex("[\\p{L}\\p{N}]{3,}")
         private val MONEY = Regex("\\p{Sc}|\\brs\\.?\\s?\\d|\\b(?:rs|inr|usd|eur|gbp|aed|sub ?totals?|totals?|amounts?|pay\\w*|paid|" +
             "pric\\w+|balance|fees?|fares?|costs?|bills?|billing|due|bids?|charges?|tips?|deposits?|transfer\\w*|checkout|" +
             "buy|purchase\\w*|orders?|rupees?|dollars?|refund\\w*|wallet|upi|emi|cart)\\b|भुगतान|रुपये|रुपए|कुल|राशि",
@@ -170,6 +182,8 @@ internal sealed interface CustomDecision {
 
     companion object {
         private const val MAX_BATCH = 20
+        /** The log's and the retry's name for a reply that ran past the endpoint's length limit. */
+        const val CUT_SHORT = "reply cut short"
         private const val MAX_PREDICTED = 3
 
         fun parse(raw: String, screen: CustomScreen): CustomPlan {
@@ -200,8 +214,8 @@ internal sealed interface CustomDecision {
         }
 
         /** [reason] goes to the step log. It names the rule a reply broke and never holds any of the reply. */
-        private fun invalid(reason: String): Nothing =
-            throw LiveError("The custom model did not return one valid Dash action.", reason = reason)
+        private fun invalid(reason: String, hint: String = ""): Nothing =
+            throw LiveError("The custom model did not return one valid Dash action.", reason = reason, hint = hint)
 
         private fun later(step: JsonElement, shown: CustomScreen?): CustomPlan.Later? = try {
             val json = step as? JsonObject ?: invalid("step is not an object")
@@ -237,7 +251,7 @@ internal sealed interface CustomDecision {
                         screen.elements.size >= CustomScreen.MAX_CONTROLS -> "label on a screen with too many controls to be sure"
                         screen.named(label).isEmpty() -> "label matches no control on this screen"
                         else -> "label matches several controls on this screen"
-                    }))
+                    }, screen?.takeIf { it.named(label).isEmpty() }?.near(label).orEmpty()))
                 } else {
                     json.fields("ref")
                     val ref = (json["ref"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull ?: invalid("ref is not a number")
@@ -363,6 +377,18 @@ internal class TaskRecord {
             else "Goal $number made no progress on two routes and was given up. Go on with goal ${number + 1}."
     }
 
+    /**
+     * Gives the current goal up after two replies in a row that Dash could not use. Returns what to tell the
+     * model, or null when the task must stop: no goal is being worked on, none is left, or too many failed.
+     */
+    fun skip(): String? {
+        val goal = current ?: return null
+        val number = position + 1
+        fail(goal, "two replies Dash could not use")
+        return if (!active || failedInARow >= MAX_FAILED) null
+            else "Goal $number got two replies Dash could not use and was given up. Go on with goal ${number + 1}."
+    }
+
     private fun fail(goal: Goal, why: String?) {
         goal.failed = true
         goal.state = "failed" + why?.let { ": ${it.take(EVIDENCE)}" }.orEmpty()
@@ -407,6 +433,8 @@ internal class CustomTask(
     private val observe: suspend (quick: Boolean) -> CustomScreen,
     private val act: suspend (CustomScreen, CustomDecision.Move) -> ActResult,
 ) {
+    /** Asks the model without reasoning. Used for the one request after a reply that reasoning cut short. */
+    var brief: (suspend (system: String, input: String) -> String)? = null
     /** Told why a model reply could not be used: the rule it broke, never its content. */
     var onRefused: (reason: String) -> Unit = {}
     /** Told why a scroll that looked for a name stopped, never the name. */
@@ -439,6 +467,7 @@ internal class CustomTask(
         // The screen the last delivered action ran on, until the model has been told what it changed.
         var since: CustomScreen? = null
         var unusable = false
+        var cut = false
         // How often each control was tapped on the page now showing. The model has no other memory of it.
         val taps = mutableMapOf<Element, Int>()
         // What ran for this request, in order. Without it the model repeats a finished part after a Back or a new page.
@@ -467,23 +496,38 @@ internal class CustomTask(
         while (true) {
             // A short request times out as it always did. A long one says what it reached.
             val left = (if (record.several) LONG_MS else SHORT_MS) - (now() - began)
-            val reply = try {
-                withTimeout(left) { complete(SYSTEM, screen.input(task, previous, history, since, taps, done, record)) }
-            } catch (e: TimeoutCancellationException) {
-                throw if (record.several) LiveError("Dash stopped at its time limit." + record.summary()) else e
-            }
-            // One reply Dash cannot use costs one more request, not the task. Nothing ran, so nothing is lost.
-            val plan = try { CustomDecision.parse(reply, screen) } catch (e: LiveError) {
+            // One reply Dash cannot use, or one cut short, costs one more request, not the task. Nothing ran, so
+            // nothing is lost. Any other failure of the endpoint, and a reply it blocked, ends the task as before.
+            val plan = try {
+                CustomDecision.parse(try {
+                    withTimeout(left) { (brief?.takeIf { cut } ?: complete)(SYSTEM, screen.input(task, previous, history, since, taps, done, record)) }
+                } catch (e: TimeoutCancellationException) {
+                    throw if (record.several) LiveError("Dash stopped at its time limit." + record.summary()) else e
+                }, screen)
+            } catch (e: LiveError) {
                 e.reason?.let(onRefused)
-                // Two in a row end the task, with what was reached before them.
-                if (unusable || e.denied) throw if (e.denied) e else LiveError(e.message + record.summary(), reason = e.reason)
-                unusable = true
-                // The reason is one of Dash's own fixed phrases, so the model can put right exactly what was wrong.
-                previous = "Your previous reply was not a valid Dash action (${e.reason ?: "no reason"}), so nothing ran. " +
-                    "Controls on this screen are tapped by their ref. Reply with one valid JSON object."
+                if (e.denied || e.reason == null) throw e
+                cut = e.reason == CustomDecision.CUT_SHORT
+                // A long request may have been waiting a while: the next reply answers the screen as it is now.
+                val seen = screen
+                if (record.active) screen = observe(false)
+                if (!seen.matches(screen)) taps.clear()
+                if (unusable) {
+                    // Two in a row cost the current goal, once, and the next goal goes on. Without goals, or with
+                    // none left to try, they end the task with what was reached before them.
+                    previous = record.skip() ?: throw LiveError(e.message + record.summary(), reason = e.reason)
+                    settled()
+                } else previous = if (e.reason == CustomDecision.CUT_SHORT)
+                    "Your previous reply was cut short before it ended, so nothing ran. Think briefly and reply with one short JSON object."
+                    // The reason is one of Dash's own fixed phrases, so the model can put right exactly what was wrong.
+                    else "Your previous reply was not a valid Dash action (${e.reason}), so nothing ran. " +
+                        "Controls on this screen are tapped by their ref." +
+                        // Refs of similar names are only right while the screen they were counted on still shows.
+                        "${e.hint.takeIf { seen.matches(screen) }.orEmpty()} Reply with one valid JSON object."
+                unusable = !unusable
                 continue
             }
-            unusable = false
+            unusable = false; cut = false
             // The model always answers a rested screen, so that is the screen its evidence is checked against.
             val note = plan.record?.let { record.update(it, screen, typed) }.orEmpty()
             settled()

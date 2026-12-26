@@ -868,6 +868,73 @@ class CustomTaskTest {
         assertEquals(15 to "Dash stopped at its time limit. Not done: a; b. Done: nothing.", stoppedAfter("""{"action":"wait","record":{"goals":["a","b"]}}"""))
     }
 
+    /** A request with three goals whose first is reached, then [bad] twice (null is a reply cut short), then the second goal. */
+    private fun afterTwo(bad: String?, times: Int = 2): Pair<CustomDecision.Finish, List<JSONObject>> {
+        val phone = Phone()
+        val requests = mutableListOf<JSONObject>()
+        val replies = listOf("""{"action":"open_app","name":"Mail","record":{"goals":["a","b","c"]}}""",
+            """{"action":"tap","ref":1,"record":{"done":"Mail page 0"}}""") + List(times) { bad } +
+            listOf("""{"action":"tap","ref":1,"record":{"done":"Mail page 1"}}""", """{"action":"wait","record":{"done":"Mail page 2"}}""")
+        return runBlocking { CustomTask({ _, input ->
+            requests += JSONObject(input)
+            replies.getOrElse(requests.size - 1) { finish } ?: throw LiveError("The custom endpoint response was cut short.", reason = CustomDecision.CUT_SHORT)
+        }, { phone.screen() }, { _, move -> phone.act(move) }).run("Do three things") } to requests
+    }
+
+    @Test fun twoRepliesDashCannotUseCostOneGoalAndTheNextGoalGoesOn() {
+        // The endings of the five long requests on the phone: a name no control has, wrong fields, no JSON, cut short.
+        for (bad in listOf("""{"action":"tap","label":"Compose"}""", """{"action":"tap","ref":1,"label":"Next"}""", "Sure, tapping Next now.", null)) {
+            val (result, requests) = afterTwo(bad)
+            assertEquals("Not done: b (failed: two replies Dash could not use). Done: a; c.", result.message)
+            assertEquals("Goal 2 got two replies Dash could not use and was given up. Go on with goal 3.", requests[4].getString("previous_result"))
+            assertEquals("3. c", requests[4].getJSONObject("untrusted_screen").getJSONObject("task_record").getString("current"))
+        }
+    }
+
+    private fun cutShort(): String = throw LiveError("The custom endpoint response was cut short.", reason = CustomDecision.CUT_SHORT)
+
+    @Test fun oneReplyCutShortIsAskedAgainBrieflyAndCostsNoGoal() {
+        val (result, requests) = afterTwo(null, times = 1)
+        assertTrue(requests[3].getString("previous_result").contains("cut short"))
+        assertTrue(requests[3].getString("previous_result").contains("briefly"))
+        assertFalse(result.message, "failed" in result.message)
+        // The one request after it goes out without reasoning, and the one after that as usual.
+        var plain = 0; var short = 0
+        val task = CustomTask({ _, _ -> if (plain++ == 0) cutShort() else if (plain == 2) """{"action":"wait"}""" else finish }, { home }, { _, _ -> ActResult(null) })
+        task.brief = { _, _ -> short++; """{"action":"wait"}""" }
+        runBlocking { task.run("Find jazz") }
+        assertEquals(1, short); assertEquals(3, plain)
+        // Without goals it is asked again too, and two in a row end the request as two bad replies always did.
+        var asked = 0
+        assertTrue(runBlocking { CustomTask({ _, _ -> if (asked++ == 0) cutShort() else finish }, { home }, { _, _ -> ActResult(null) }).run("Find jazz") }.success)
+        assertThrows(LiveError::class.java) { runBlocking { CustomTask({ _, _ -> cutShort() }, { home }, { _, _ -> ActResult(null) }).run("Find jazz") } }
+    }
+
+    @Test fun aNameNoControlHasIsAnsweredWithTheRefsOfSimilarNamesAndNeverTapped() {
+        val screen = music.copy(elements = listOf(Element("Search songs", 0, 0, 500, 100), Element("Library", 0, 100, 500, 200), Element("Search", 0, 200, 500, 300)))
+        val run = play(listOf("""{"action":"tap","label":"Search bar"}"""), listOf(screen))
+        assertTrue(run.requests[1].getString("previous_result").contains("Controls with a similar name have ref 1, 3."))
+        assertFalse("Search songs" in run.requests[1].getString("previous_result"))
+        assertEquals(0, run.moves.size)
+        assertEquals(" No control on this screen has a similar name.", screen.near("Compose"))
+        // In a long request the screen is read again first. If it changed, the refs would point elsewhere, so none are sent.
+        val goals = """{"action":"wait","record":{"goals":["a","b"]}}"""
+        fun retry(then: CustomScreen) = play(listOf(goals, """{"action":"tap","label":"Search bar"}"""), listOf(screen, screen, then)).requests[2].getString("previous_result")
+        assertTrue(retry(screen).contains("have ref 1, 3"))
+        assertFalse(retry(screen.copy(elements = screen.elements.reversed())).contains("ref 1"))
+    }
+
+    @Test fun aReplyTheEndpointBlockedOrAFailedEndpointStillEndsALongRequest() {
+        for (error in listOf(LiveError("Blocked.", denied = true, reason = "blocked"), LiveError("No network."))) {
+            val phone = Phone()
+            var asked = 0
+            assertEquals(error, assertThrows(LiveError::class.java) { runBlocking { CustomTask({ _, _ ->
+                if (asked++ == 0) """{"action":"wait","record":{"goals":["a","b"]}}""" else throw error
+            }, { phone.screen() }, { _, move -> phone.act(move) }).run("Do two things") } })
+            assertEquals(2, asked)
+        }
+    }
+
     @Test fun whatWasReachedSurvivesTwoBadRepliesAndTwoGoalsFailedInARow() {
         fun stops(vararg after: String): String? {
             val phone = Phone()
@@ -879,7 +946,9 @@ class CustomTaskTest {
                 CustomTask({ _, _ -> replies[asked++] }, { phone.screen() }, { _, move -> phone.act(move) }).run("Do three things")
             } }.message
         }
-        assertEquals("The custom model did not return one valid Dash action. Not done: b; c. Done: a.", stops("no", "no"))
+        // Two bad replies cost one goal, not the request. It ends when no goal is left to try.
+        val bad = "failed: two replies Dash could not use"
+        assertEquals("The custom model did not return one valid Dash action. Not done: b ($bad); c ($bad). Done: a.", stops("no", "no", "no", "no"))
         // A finish that says no is believed at once, and its reason comes first.
         val phone = Phone()
         val refusal = listOf("""{"action":"wait","record":{"goals":["a","b"]}}""", """{"action":"finish","success":false,"message":"That needs a payment."}""")

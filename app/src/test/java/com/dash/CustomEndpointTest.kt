@@ -228,6 +228,17 @@ class CustomEndpointTest {
         }
     }
 
+    @Test fun aReasoningEffortOnlyGoesToAHostKnownToTakeIt() {
+        fun takes(url: String) = CustomEndpoint.takesEffort(with(okhttp3.HttpUrl.Companion) { url.toHttpUrl() })
+        assertTrue(takes("https://api.fireworks.ai/inference/v1/chat/completions"))
+        assertFalse(takes("http://api.fireworks.ai/inference/v1/chat/completions"))
+        assertFalse(takes("https://api.deepseek.com/chat/completions"))
+        Server { Reply(body = CHAT_ANSWER) }.use { server ->
+            runBlocking { server.endpoint(CustomApi.OPENAI, "/v1", "fake-test-key").complete("instructions", "typed task", effort = "none") }
+            assertFalse(server.requests.remove().body.has("reasoning_effort"))
+        }
+    }
+
     @Test fun reportsConnectionReuseAndTheProvidersOwnTime() {
         Server { Reply(body = CHAT_ANSWER, headers = mapOf("fireworks-server-processing-time" to "0.127")) }.use { server ->
             val endpoint = server.endpoint(CustomApi.OPENAI, "/v1", "fake-test-key")

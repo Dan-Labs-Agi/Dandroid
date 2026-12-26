@@ -365,15 +365,16 @@ class DashForeground : android.app.Service() {
             val apps = AppLauncher.known
             val local = CustomTask.local(task) != null || CustomTask.opens(task, apps) != null
             val result = withTimeout(CUSTOM_TIMEOUT_MS) {
-                CustomTask({ system, input ->
+                suspend fun ask(system: String, input: String, effort: String?): String {
                     if (!requested) sinceSpeech("first model request")
                     requested = true
                     val began = SystemClock.elapsedRealtime()
-                    (script?.invoke(input) ?: endpoint.complete(system, input, picture(sent))).also {
+                    return (script?.invoke(input) ?: endpoint.complete(system, input, picture(sent), effort)).also {
                         steps.add("custom task: model ${SystemClock.elapsedRealtime() - began} ms (${endpoint.lastCall})" +
-                            ", planned ${Regex("\"action\"").findAll(it).count()}")
+                            ", planned ${Regex("\"action\"").findAll(it).count()}" + effort?.let { ", effort $it" }.orEmpty())
                     }
-                }, { quick ->
+                }
+                CustomTask({ system, input -> ask(system, input, com.dash.BuildConfig.STEP_EFFORT.ifEmpty { null }) }, { quick ->
                     // Between two taps of a sequence on one screen nothing is read here: act() reads the screen
                     // itself and checks the window, the control and every safety rule before it taps.
                     val shown = acted?.first
@@ -399,6 +400,7 @@ class DashForeground : android.app.Service() {
                     result
                 }.apply {
                     onRefused = { steps.add("custom task: reply refused ($it)") }
+                    brief = { system, input -> ask(system, input, "none") }
                     onSought = { ended, scrolls, ms -> steps.add("custom task: scroll search ended after $scrolls scrolls, $ms ms ($ended)") }
                 }.run(task, history, apps)
             }

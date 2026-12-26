@@ -91,7 +91,7 @@ internal class CustomEndpoint private constructor(
     }
 
     /** [jpeg]: a picture of the screen to send beside [input], for a screen that has no readable controls. */
-    suspend fun complete(system: String, input: String, jpeg: ByteArray? = null): String {
+    suspend fun complete(system: String, input: String, jpeg: ByteArray? = null, effort: String? = null): String {
         if (containsCredential(input)) throw LiveError("Remove the endpoint key from the message before sending it.")
         val content: Any = if (jpeg == null) input else {
             val data = java.util.Base64.getEncoder().encodeToString(jpeg)
@@ -113,6 +113,8 @@ internal class CustomEndpoint private constructor(
                 if (url.isOfficial("api.openai.com")) body.put("max_completion_tokens", 4096)
                 else body.put("max_tokens", 4096)
                 if (url.isOfficial("api.deepseek.com")) body.put("thinking", JSONObject().put("type", "disabled"))
+                // How long the model may reason. Left to the model unless asked, and only sent where it is known to be taken.
+                if (effort != null && takesEffort(url)) body.put("reasoning_effort", effort)
                 if (key.isNotEmpty()) request.header("Authorization", "Bearer $key")
             }
             CustomApi.ANTHROPIC -> {
@@ -221,6 +223,7 @@ internal class CustomEndpoint private constructor(
         internal fun forLoopbackTest(api: CustomApi, baseUrl: String, model: String, apiKey: String = "") =
             CustomEndpoint(api, baseUrl, model, apiKey, allowLoopback = true)
 
+        fun takesEffort(url: HttpUrl) = url.isOfficial("api.fireworks.ai")
         private fun HttpUrl.isOfficial(hostname: String) = isHttps && host == hostname && port == 443
 
         private fun parseBaseUrl(value: String, api: CustomApi, allowLoopback: Boolean): HttpUrl {
@@ -247,7 +250,7 @@ internal class CustomEndpoint private constructor(
             when (json.opt(field)) {
                 normal, other -> Unit
                 "content_filter", "refusal" -> throw blocked()
-                "length", "max_tokens" -> throw LiveError("The custom endpoint response was cut short.")
+                "length", "max_tokens" -> throw LiveError("The custom endpoint response was cut short.", reason = CustomDecision.CUT_SHORT)
                 else -> throw invalidResponse()
             }
         }

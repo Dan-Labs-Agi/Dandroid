@@ -87,7 +87,7 @@ internal enum class Refusal { CHANGED, GONE, PRIVATE, SEND, SAFETY, OWNER_NO, NO
 internal data class ActResult(val problem: String?, val refusal: Refusal? = if (problem == null) null else Refusal.OTHER)
 
 /** A failure whose message is safe to show the user. [denied]: access was refused, so trying again cannot help. */
-internal class LiveError(message: String, val denied: Boolean = false, val reason: String? = null) : Exception(message)
+internal class LiveError(message: String, val denied: Boolean = false, val reason: String? = null, val hint: String = "") : Exception(message)
 
 /** The models a user can choose. The choice also decides what counts as signed in. */
 enum class LiveProvider(val label: String, val company: String) {
