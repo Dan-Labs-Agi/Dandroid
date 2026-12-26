@@ -365,13 +365,13 @@ class DashForeground : android.app.Service() {
             val apps = AppLauncher.known
             val local = CustomTask.local(task) != null || CustomTask.opens(task, apps) != null
             val result = withTimeout(CUSTOM_TIMEOUT_MS) {
-                suspend fun ask(system: String, input: String, effort: String?): String {
+                suspend fun ask(system: String, input: String, effort: String?, schema: String? = null): String {
                     if (!requested) sinceSpeech("first model request")
                     requested = true
                     val began = SystemClock.elapsedRealtime()
-                    return (script?.invoke(input) ?: endpoint.complete(system, input, picture(sent), effort)).also {
+                    return (script?.invoke(input) ?: endpoint.complete(system, input, picture(sent), effort, schema)).also {
                         steps.add("custom task: model ${SystemClock.elapsedRealtime() - began} ms (${endpoint.lastCall})" +
-                            ", planned ${Regex("\"action\"").findAll(it).count()}" + effort?.let { ", effort $it" }.orEmpty())
+                            ", planned ${Regex("\"action\"").findAll(it).count()}" + effort?.let { ", effort $it" }.orEmpty() + if (schema != null) ", forced shape" else "")
                     }
                 }
                 CustomTask({ system, input -> ask(system, input, com.dash.BuildConfig.STEP_EFFORT.ifEmpty { null }) }, { quick ->
@@ -402,7 +402,7 @@ class DashForeground : android.app.Service() {
                 }.apply {
                     onRefused = { steps.add("custom task: reply refused ($it)") }
                     onRecord = { steps.add("custom task: $it") }
-                    brief = { system, input -> ask(system, input, "none") }
+                    if (endpoint.strict) brief = { system, input, schema -> ask(system, input, "none", schema) }
                     onSought = { ended, scrolls, ms -> steps.add("custom task: scroll search ended after $scrolls scrolls, $ms ms ($ended)") }
                 }.run(task, history, apps)
             }

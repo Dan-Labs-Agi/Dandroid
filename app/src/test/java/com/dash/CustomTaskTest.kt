@@ -929,6 +929,55 @@ class CustomTaskTest {
         }
     }
 
+    @Test fun theRequestAfterAnUnusableReplyIsHeldToTheShapeOfOneActionOnThatScreen() {
+        val schemas = mutableListOf<JSONObject>()
+        var plain = 0
+        val task = CustomTask({ _, _ -> if (plain++ == 0) "Sure, tapping it now." else finish }, { first }, { _, _ -> ActResult(null) })
+        task.brief = { _, _, schema -> schemas += JSONObject(schema); """{"action":"tap","ref":2}""" }
+        runBlocking { task.run("Show settings") }
+        // One forced request, then plain ones again.
+        assertEquals(1, schemas.size); assertEquals(2, plain)
+        val shapes = schemas[0].getJSONArray("anyOf").let { all -> List(all.length()) { all.getJSONObject(it) } }
+        fun shape(action: String) = shapes.single { it.getJSONObject("properties").getJSONObject("action").getJSONArray("enum").getString(0) == action }
+        // A tap only by a ref that is on the screen: no name, no list of steps, nothing else.
+        assertEquals("[1,2]", shape("tap").getJSONObject("properties").getJSONObject("ref").getJSONArray("enum").toString())
+        assertEquals(setOf("action", "ref", "record"), shape("tap").getJSONObject("properties").keys().asSequence().toSet())
+        assertTrue(shapes.all { !it.getBoolean("additionalProperties") })
+        assertTrue(shapes.none { it.getJSONObject("properties").has("label") || it.getJSONObject("properties").has("steps") })
+        assertEquals(300, shape("finish").getJSONObject("properties").getJSONObject("message").getInt("maxLength"))
+        // A screen without controls offers no tap at all.
+        assertFalse(CustomDecision.schema(second).contains("\"tap\""))
+        // What the shape allows, the parser takes.
+        for (reply in listOf("""{"action":"tap","ref":1,"record":{"done":"Connections","goals":["a","b"],"facts":["x: Connections"]}}""",
+            """{"action":"scroll","direction":"down","find":"Battery"}""", """{"action":"scroll","direction":"up"}""", """{"action":"type","text":"jazz"}""",
+            """{"action":"open_app","name":"Clock"}""", """{"action":"finish","success":false,"message":"No."}""", """{"action":"enter"}"""))
+            CustomDecision.parse(reply, first)
+    }
+
+    @Test fun aForcedReplyDoesNotTapAControlWhoseNameAnotherShares() {
+        val twin = first.copy(elements = first.elements + first.elements[0].copy(top = 900, bottom = 1000))
+        val refused = mutableListOf<String>()
+        var plain = 0
+        val moves = mutableListOf<CustomDecision.Move>()
+        fun task() = CustomTask({ _, _ -> if (plain++ == 0) "no json" else finish }, { twin }, { _, move -> moves += move; ActResult(null) })
+            .apply { onRefused = { refused += it } }
+        // The forced reply picks one of the twins: it is refused, and as the second bad reply it ends this short request.
+        assertThrows(LiveError::class.java) { runBlocking { task().apply { brief = { _, _, _ -> """{"action":"tap","ref":1}""" } }.run("Show settings") } }
+        assertEquals(listOf("not a JSON object", "forced reply chose a name several controls share"), refused)
+        assertEquals(0, moves.size)
+        // An endpoint that refuses the shape is asked again plainly, and the request goes on.
+        plain = 0
+        runBlocking { task().apply { brief = { _, _, _ -> throw LiveError("The custom endpoint returned HTTP 400.") } }.run("Show settings") }
+        assertEquals(2, plain)
+        // A control with a name of its own is tapped, and without a forced reply a ref to a twin is as good as ever.
+        plain = 0
+        runBlocking { task().apply { brief = { _, _, _ -> """{"action":"tap","ref":2}""" } }.run("Show settings") }
+        assertEquals(1, moves.size)
+        plain = 0
+        runBlocking { CustomTask({ _, _ -> if (plain++ == 0) """{"action":"tap","ref":1}""" else finish }, { twin }, { _, move -> moves += move; ActResult(null) }).run("Show settings") }
+        assertEquals(2, moves.size)
+    }
+
     private fun cutShort(): String = throw LiveError("The custom endpoint response was cut short.", reason = CustomDecision.CUT_SHORT)
 
     @Test fun oneReplyCutShortIsAskedAgainBrieflyAndCostsNoGoal() {
@@ -939,7 +988,7 @@ class CustomTaskTest {
         // The one request after it goes out without reasoning, and the one after that as usual.
         var plain = 0; var short = 0
         val task = CustomTask({ _, _ -> if (plain++ == 0) cutShort() else if (plain == 2) """{"action":"wait"}""" else finish }, { home }, { _, _ -> ActResult(null) })
-        task.brief = { _, _ -> short++; """{"action":"wait"}""" }
+        task.brief = { _, _, _ -> short++; """{"action":"wait"}""" }
         runBlocking { task.run("Find jazz") }
         assertEquals(1, short); assertEquals(3, plain)
         // Without goals it is asked again too, and two in a row end the request as two bad replies always did.

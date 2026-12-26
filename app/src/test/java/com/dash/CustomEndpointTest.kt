@@ -234,8 +234,14 @@ class CustomEndpointTest {
         assertFalse(takes("http://api.fireworks.ai/inference/v1/chat/completions"))
         assertFalse(takes("https://api.deepseek.com/chat/completions"))
         Server { Reply(body = CHAT_ANSWER) }.use { server ->
-            runBlocking { server.endpoint(CustomApi.OPENAI, "/v1", "fake-test-key").complete("instructions", "typed task", effort = "none") }
-            assertFalse(server.requests.remove().body.has("reasoning_effort"))
+            val endpoint = server.endpoint(CustomApi.OPENAI, "/v1", "fake-test-key")
+            runBlocking { endpoint.complete("instructions", "typed task", effort = "none", schema = """{"anyOf":[]}""") }
+            val body = server.requests.remove().body
+            assertFalse(body.has("reasoning_effort"))
+            // Nor a reply shape: an endpoint that does not know the field could refuse the whole request.
+            assertFalse(body.has("response_format"))
+            assertFalse(endpoint.strict)
+            assertTrue(CustomEndpoint(CustomApi.OPENAI, "https://api.fireworks.ai/inference/v1", "m", "k").strict)
         }
     }
 

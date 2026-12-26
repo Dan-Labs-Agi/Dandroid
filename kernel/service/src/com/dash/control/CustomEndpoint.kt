@@ -65,6 +65,8 @@ internal class CustomEndpoint private constructor(
         ).build()
     }
 
+    /** Whether this endpoint can be held to a reply shape and told not to reason. */
+    internal val strict get() = baseUrl.toHttpUrlOrNull()?.let(::takesEffort) == true
     internal fun containsCredential(text: String): Boolean = key.isNotEmpty() && text.contains(key)
 
     private val client get() = if (url.isHttps) HTTP else LOOPBACK_HTTP
@@ -91,7 +93,7 @@ internal class CustomEndpoint private constructor(
     }
 
     /** [jpeg]: a picture of the screen to send beside [input], for a screen that has no readable controls. */
-    suspend fun complete(system: String, input: String, jpeg: ByteArray? = null, effort: String? = null): String {
+    suspend fun complete(system: String, input: String, jpeg: ByteArray? = null, effort: String? = null, schema: String? = null): String {
         if (containsCredential(input)) throw LiveError("Remove the endpoint key from the message before sending it.")
         val content: Any = if (jpeg == null) input else {
             val data = java.util.Base64.getEncoder().encodeToString(jpeg)
@@ -115,6 +117,9 @@ internal class CustomEndpoint private constructor(
                 if (url.isOfficial("api.deepseek.com")) body.put("thinking", JSONObject().put("type", "disabled"))
                 // How long the model may reason. Left to the model unless asked, and only sent where it is known to be taken.
                 if (effort != null && takesEffort(url)) body.put("reasoning_effort", effort)
+                // The reply is then generated inside this shape, so it cannot be malformed. Same hosts only.
+                if (schema != null && takesEffort(url)) body.put("response_format", JSONObject().put("type", "json_schema")
+                    .put("json_schema", JSONObject().put("name", "action").put("schema", JSONObject(schema))))
                 if (key.isNotEmpty()) request.header("Authorization", "Bearer $key")
             }
             CustomApi.ANTHROPIC -> {

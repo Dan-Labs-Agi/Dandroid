@@ -227,6 +227,29 @@ internal sealed interface CustomDecision {
                 .withIndex().takeWhile { it.index < MAX_PREDICTED || it.value.burst }.map { it.value }, record)
         }
 
+        /**
+         * The shape of one action on [screen], as a JSON schema: a tap only by a ref that is there, never by name,
+         * no list of steps, and the record beside it. What the parser checks beyond shape, it still checks.
+         */
+        fun schema(screen: CustomScreen): String {
+            fun text(max: Int) = JSONObject().put("type", "string").put("minLength", 1).put("maxLength", max)
+            fun texts(max: Int) = JSONObject().put("type", "array").put("items", text(max))
+            val record = JSONObject().put("type", "object").put("additionalProperties", false).put("properties", JSONObject()
+                .put("goals", texts(80)).put("done", text(80)).put("failed", text(80)).put("facts", texts(60)))
+            fun action(name: String, required: Map<String, JSONObject> = emptyMap(), optional: Map<String, JSONObject> = emptyMap()) =
+                JSONObject().put("type", "object").put("additionalProperties", false)
+                    .put("required", JSONArray(listOf("action") + required.keys))
+                    .put("properties", JSONObject().put("action", JSONObject().put("enum", JSONArray(listOf(name)))).put("record", record)
+                        .apply { (required + optional).forEach { (key, value) -> put(key, value) } })
+            return JSONObject().put("anyOf", JSONArray(listOfNotNull(
+                if (screen.elements.isEmpty()) null
+                    else action("tap", mapOf("ref" to JSONObject().put("enum", JSONArray((1..screen.elements.size).toList())))),
+                action("type", mapOf("text" to text(1_000))), action("enter"), action("back"), action("home"), action("wait"),
+                action("scroll", mapOf("direction" to JSONObject().put("enum", JSONArray(listOf("up", "down")))), mapOf("find" to text(200))),
+                action("open_app", mapOf("name" to text(80))),
+                action("finish", mapOf("success" to JSONObject().put("type", "boolean"), "message" to text(300)))))).toString()
+        }
+
         /** [reason] goes to the step log. It names the rule a reply broke and never holds any of the reply. */
         private fun invalid(reason: String, hint: String = ""): Nothing =
             throw LiveError("The custom model did not return one valid Dash action.", reason = reason, hint = hint)
@@ -466,8 +489,11 @@ internal class CustomTask(
     private val observe: suspend (quick: Boolean) -> CustomScreen,
     private val act: suspend (CustomScreen, CustomDecision.Move) -> ActResult,
 ) {
-    /** Asks the model without reasoning. Used for the one request after a reply that reasoning cut short. */
-    var brief: (suspend (system: String, input: String) -> String)? = null
+    /**
+     * Asks the model without reasoning for a reply that can only have the given shape. Used for the one request
+     * after a reply Dash could not use or one that reasoning cut short. Null where the endpoint cannot do it.
+     */
+    var brief: (suspend (system: String, input: String, schema: String) -> String)? = null
     /** Told each change of a goal's state and why a finish did not count as completed: numbers and fixed words only. */
     var onRecord: (String) -> Unit = {}
     /** Told why a model reply could not be used: the rule it broke, never its content. */
@@ -502,7 +528,6 @@ internal class CustomTask(
         // The screen the last delivered action ran on, until the model has been told what it changed.
         var since: CustomScreen? = null
         var unusable = false
-        var cut = false
         // How often each control was tapped on the page now showing. The model has no other memory of it.
         val taps = mutableMapOf<Element, Int>()
         // The names the last search scrolled past, for the one request after it.
@@ -547,14 +572,24 @@ internal class CustomTask(
             // nothing is lost. Any other failure of the endpoint, and a reply it blocked, ends the task as before.
             val plan = try {
                 CustomDecision.parse(try {
-                    withTimeout(left) { (brief?.takeIf { cut } ?: complete)(SYSTEM, screen.input(task, previous, history, since, taps, done, record, passed.also { passed = emptySet() })) }
+                    val input = screen.input(task, previous, history, since, taps, done, record, passed.also { passed = emptySet() })
+                    withTimeout(left) {
+                        // An endpoint that will not take the shape must not cost the request: it is asked plainly, as before.
+                        try { brief?.takeIf { unusable }?.invoke(SYSTEM, input, CustomDecision.schema(screen)) }
+                        catch (e: LiveError) { if (e.denied || e.reason != null) throw e else null } ?: complete(SYSTEM, input)
+                    }
                 } catch (e: TimeoutCancellationException) {
                     throw if (record.several) LiveError("Dash stopped at its time limit." + record.summary()) else e
-                }, screen)
+                }, screen).also { plan ->
+                    // A forced reply is always well formed, so a ref is no proof the model meant that control. Where
+                    // several controls share its name, a wrong one looks just as right: that tap is not made.
+                    val control = (plan.first as? CustomDecision.Move)?.target
+                    if (unusable && brief != null && control != null && screen.elements.count { it.label.trim().equals(control.label.trim(), true) } > 1)
+                        throw LiveError("The custom model did not return one valid Dash action.", reason = "forced reply chose a name several controls share")
+                }
             } catch (e: LiveError) {
                 e.reason?.let(onRefused)
                 if (e.denied || e.reason == null) throw e
-                cut = e.reason == CustomDecision.CUT_SHORT
                 // A long request may have been waiting a while: the next reply answers the screen as it is now.
                 val seen = screen
                 if (record.active) screen = look(false)
@@ -574,7 +609,7 @@ internal class CustomTask(
                 unusable = !unusable
                 continue
             }
-            unusable = false; cut = false
+            unusable = false
             // The model always answers a rested screen, so that is the screen its evidence is checked against.
             val note = plan.record?.let { record.update(it, screen, typed, read) }.orEmpty()
             settled()
