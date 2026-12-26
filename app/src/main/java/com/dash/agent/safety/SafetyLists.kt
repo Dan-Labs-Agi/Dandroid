@@ -9,7 +9,7 @@ object SafetyLists {
      * Payment and UPI apps the agent never operates (plan2 P4). Package names are from memory:
      * verify each on a real phone with `adb shell pm list packages` and extend for banking apps.
      */
-    val paymentPackages = setOf(
+    val knownPaymentPackages = setOf(
         "com.google.android.apps.nbu.paisa.user", // Google Pay (India)
         "com.phonepe.app",                        // PhonePe
         "net.one97.paytm",                        // Paytm
@@ -28,11 +28,15 @@ object SafetyLists {
         "com.dreamplug.androidapp",               // CRED
     )
 
+    /** What the checks read: [knownPaymentPackages], plus the owner's own payment apps once they are found. */
+    @Volatile var paymentPackages: Set<String> = knownPaymentPackages
+
     /** Screen text that means "this is a payment or secret-entry screen" (P4, P5). */
     val paymentScreenPhrases = listOf(
         "upi pin", "enter pin", "enter your pin", "enter upi pin", "atm pin", "mpin", "cvv", "cvc",
         "confirm payment", "payment of", "pay securely", "card number", "expiry date",
-        "भुगतान", "यूपीआई पिन",
+        "भुगतान", "यूपीआई पिन", "पिन दर्ज करें", "पिन डालें", "कार्ड नंबर", "सीवीवी",
+        "ಪಾವತಿ", "ಪಾವತಿಸಿ", "ಯುಪಿಐ ಪಿನ್", "ಪಿನ್ ನಮೂದಿಸಿ", "ಕಾರ್ಡ್ ಸಂಖ್ಯೆ", "ಸಿವಿವಿ",
     )
 
     /**
@@ -45,6 +49,9 @@ object SafetyLists {
         "enter password", "enter your password", "enter the password", "current password", "new password",
         "confirm password", "your password is", "your pin", "current pin", "new pin", "confirm pin",
         "security code", "recovery phrase", "seed phrase", "private key",
+        "ओटीपी", "सत्यापन कोड", "पासवर्ड दर्ज करें", "पासवर्ड डालें", "आपका पिन",
+        // Kannada screens write "password" with or without a joiner inside it.
+        "ಒಟಿಪಿ", "ಪರಿಶೀಲನಾ ಕೋಡ್", "ಪಾಸ್‌ವರ್ಡ್ ನಮೂದಿಸಿ", "ಪಾಸ್ವರ್ಡ್ ನಮೂದಿಸಿ", "ನಿಮ್ಮ ಪಿನ್",
     )
 
     /** Tapping these is never done by the agent, in any mode: the user finishes it (P4). */
@@ -52,6 +59,8 @@ object SafetyLists {
         "pay", "pay now", "proceed to pay", "make payment", "confirm payment", "send money",
         "transfer", "transfer money", "add money", "withdraw",
         "bhugtan", "bhugtaan", "paise bhejo", "भुगतान", "पैसे भेजें",
+        "पैसे भेजो", "पैसे भेज दो", "पे करें", "पे करो", "पेमेंट करें", "पैसे ट्रांसफर करें", "पैसे निकालें", "पैसे जोड़ें",
+        "ಪಾವತಿ", "ಪಾವತಿಸಿ", "ಪಾವತಿಸು", "ಪೇ ಮಾಡಿ", "ಹಣ ಕಳುಹಿಸಿ", "ಹಣ ಕಳಿಸಿ", "ಹಣ ಕಳಿಸು", "ಹಣ ವರ್ಗಾಯಿಸಿ", "ಹಣ ಸೇರಿಸಿ",
     )
 
     /**
@@ -65,6 +74,10 @@ object SafetyLists {
         "subscribe", "submit", "confirm", "sign out", "log out", "logout", "voice call", "video call", "audio call",
         "bhejo", "bhejein", "bhej do", "hatao", "hata do", "mitao", "delete karo", "kharido", "order karo",
         "भेजें", "भेजो", "हटाएं", "मिटाएं", "खरीदें", "पुष्टि करें", "इंस्टॉल करें",
+        "भेज दो", "भेजिए", "हटाएँ", "हटाओ", "हटा दो", "मिटाओ", "डिलीट करें", "डिलीट करो",
+        "खरीदो", "खरीद लो", "ऑर्डर करें", "ऑर्डर करो",
+        "ಕಳುಹಿಸಿ", "ಕಳುಹಿಸು", "ಕಳಿಸಿ", "ಕಳಿಸು", "ಅಳಿಸಿ", "ಅಳಿಸು", "ತೆಗೆದುಹಾಕಿ", "ಡಿಲೀಟ್ ಮಾಡಿ",
+        "ಖರೀದಿಸಿ", "ಖರೀದಿಸು", "ಖರೀದಿ ಮಾಡಿ", "ಆರ್ಡರ್ ಮಾಡಿ", "ದೃಢೀಕರಿಸಿ",
     )
 
     /** These need the user's OK too, but are as often nouns, so [RiskClassifier] looks at the words around them. */
@@ -78,6 +91,8 @@ object SafetyLists {
     val removalVerbs = listOf(
         "delete", "remove", "erase", "clear data", "factory reset", "install", "uninstall",
         "hatao", "hata do", "mitao", "delete karo", "हटाएं", "मिटाएं", "इंस्टॉल करें",
+        "हटाएँ", "हटाओ", "हटा दो", "मिटाओ", "डिलीट करें", "डिलीट करो",
+        "ಅಳಿಸಿ", "ಅಳಿಸು", "ತೆಗೆದುಹಾಕಿ", "ಡಿಲೀಟ್ ಮಾಡಿ",
     )
 
     /** A summary that starts with one of these is about getting somewhere. */

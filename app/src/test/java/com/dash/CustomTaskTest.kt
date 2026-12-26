@@ -314,7 +314,9 @@ class CustomTaskTest {
 
     @Test fun aTaskStopsAfterSixActionsThatChangeNothingButMayRunLongWhenTheScreenMoves() {
         val tap = """{"action":"tap","ref":1}"""
-        val stuck = assertThrows(LiveError::class.java) { play(List(30) { tap }, listOf(music)) }
+        val other = """{"action":"tap","ref":2}"""
+        val back = """{"action":"back"}"""
+        val stuck = assertThrows(LiveError::class.java) { play(listOf(tap, tap, other, other, back, back), listOf(music)) }
         assertTrue(stuck.message!!.contains("changed nothing"))
         // Thirty taps, each on a screen that differs from the one before: all run.
         val pages = List(31) { music.copy(texts = listOf("Page $it")) }
@@ -401,10 +403,10 @@ class CustomTaskTest {
         assertEquals(3, count)
     }
 
-    @Test fun aChangedScreenIsPlannedAgainWithoutCountingAsARefusalUpToTheStepLimit() {
+    @Test fun aChangedScreenIsPlannedAgainAndThreeInARowAreStuck() {
         var tries = 0
         val run = play(List(6) { """{"action":"tap","ref":2}""" }, listOf(first)) {
-            if (++tries <= 5) ActResult("detail", Refusal.CHANGED) else ActResult(null)
+            if (++tries % 3 != 0) ActResult("detail", Refusal.CHANGED) else ActResult(null)
         }
         assertEquals(6, run.moves.size)
         assertTrue(run.requests[1].getString("previous_result").contains("did not run"))
@@ -414,7 +416,7 @@ class CustomTaskTest {
         val task = CustomTask({ _, _ -> """{"action":"tap","ref":2}""" }, { first },
             { _, _ -> stuck++; ActResult("detail", Refusal.CHANGED) })
         assertThrows(LiveError::class.java) { runBlocking { task.run("Show settings") } }
-        assertEquals(60, stuck)
+        assertEquals(3, stuck)
     }
 
     @Test fun onlyATickingPlaybackClockMayDifferFromTheObservedScreen() {
@@ -982,7 +984,7 @@ class CustomTaskTest {
         var actions = 0
         val three = List(3) { """{"action":"wait"}""" }.joinToString(",")
         val task = CustomTask({ _, _ -> """{"steps":[{"action":"back"},$three]}""" },
-            { first.copy(window = actions.toLong()) }, { _, _ -> actions++; ActResult(null) })
+            { first.copy(texts = listOf("Page $actions")) }, { _, _ -> actions++; ActResult(null) })
         assertThrows(LiveError::class.java) { runBlocking { task.run("Show settings") } }
         assertEquals(60, actions)
     }
@@ -1032,14 +1034,14 @@ class CustomTaskTest {
             """{"action":"wait","record":{"done":["Mail page 2","K7Q9"]}}""", // 5: two quotes settle one goal, not two
             """{"action":"open_app","name":"Shop","record":{"done":"K7Q9","facts":["code: K7Q9","made up: 42"]}}""",
             next(done("Shop page 0")),
-            """{"action":"tap","ref":2${done("Shop page 1")}}""", dead, dead, dead, dead, dead,   // 8-13: one route, six taps that change nothing
-            dead, dead, dead, dead, dead, dead,                   // 14-19: the same again, so the goal is given up
-            next(),                                               // 20
+            """{"action":"tap","ref":2${done("Shop page 1")}}""", dead, dead,   // 8-10: one route, a third tap on the same screen
+            dead, dead, dead,                                     // 11-13: the same again, so the goal is given up
+            next(),                                               // 14
             """{"action":"open_app","name":"Maps"${done("Shop page 2")}}""",
             next(done("Maps page 0")),
-            """{"action":"wait"${done("Maps page 9")}}""",        // 23: evidence that is not on the screen
+            """{"action":"wait"${done("Maps page 9")}}""",        // 17: evidence that is not on the screen
             next(done("Maps page 1")), next(done("Maps page 2")),
-            finish,                                               // 26: "finished" with a goal still open
+            finish,                                               // 20: "finished" with a goal still open
             """{"action":"finish","success":true,"message":"All done"${done("Maps page 3")}}""")
         val phone = Phone()
         val requests = mutableListOf<JSONObject>()
@@ -1056,18 +1058,18 @@ class CustomTaskTest {
         assertEquals("Shop", requests[7].getJSONObject("untrusted_screen").getString("app"))
         assertEquals("""["code: K7Q9"]""", record(requests[7]).getJSONArray("facts").toString())
         // No progress: another route first, then the goal is given up and the next one goes on.
-        assertTrue(requests[14].getString("previous_result").startsWith("Goal 7 made no progress this way"))
-        assertTrue(requests[20].getString("previous_result").contains("given up. Go on with goal 8"))
-        assertEquals("8. Shop second page", record(requests[20]).getString("current"))
+        assertTrue(requests[11].getString("previous_result").startsWith("Goal 7 made no progress this way"))
+        assertTrue(requests[14].getString("previous_result").contains("given up. Go on with goal 8"))
+        assertEquals("8. Shop second page", record(requests[14]).getString("current"))
         // Done needs evidence from the screen, and finish needs every goal settled.
-        assertTrue(requests[24].getString("previous_result").contains("record.done was refused"))
-        assertEquals("10. Maps first page", record(requests[24]).getString("current"))
-        assertTrue(requests[27].getString("previous_result").startsWith("Not finished"))
+        assertTrue(requests[18].getString("previous_result").contains("record.done was refused"))
+        assertEquals("10. Maps first page", record(requests[18]).getString("current"))
+        assertTrue(requests[21].getString("previous_result").startsWith("Not finished"))
         assertEquals(CustomDecision.Finish(false, "Not done: Use the dead control (failed: no progress on two routes). Done: " +
             (goals - "Use the dead control").joinToString("; ") + "."), result)
         // Only the current goal keeps its actions, so the last request is no longer than an early one.
-        assertEquals(1, requests[27].getJSONObject("untrusted_screen").getJSONArray("actions_done_so_far").length())
-        assertTrue(requests[27].toString().length < requests[1].toString().length + 12 * 80)
+        assertEquals(1, requests[21].getJSONObject("untrusted_screen").getJSONArray("actions_done_so_far").length())
+        assertTrue(requests[21].toString().length < requests[1].toString().length + 12 * 80)
     }
 
     @Test fun stopEndsALongRequestAtOnce() = runBlocking {
@@ -1113,7 +1115,7 @@ class CustomTaskTest {
 
     @Test fun twoRepliesDashCannotUseCostOneGoalAndTheNextGoalGoesOn() {
         // The endings of the five long requests on the phone: a name no control has, wrong fields, no JSON, cut short.
-        for (bad in listOf("""{"action":"tap","label":"Compose"}""", """{"action":"tap","ref":1,"label":"Next"}""", "Sure, tapping Next now.", null)) {
+        for (bad in listOf("""{"action":"tap","label":"Compose"}""", "Sure, tapping Next now.", null)) {
             val (result, requests) = afterTwo(bad)
             assertEquals("Not done: b (failed: two replies Dash could not use). Done: a; c.", result.message)
             assertEquals("Goal 2 got two replies Dash could not use and was given up. Go on with goal 3.", requests[4].getString("previous_result"))
@@ -1361,6 +1363,63 @@ class CustomTaskTest {
         val run = play(listOf(find), listOf(nested.copy(elements = listOf(Element("Sound", 0, 0, 1000, 100)), texts = emptyList()), twice))
         assertEquals(1, run.moves.size)
         assertTrue(run.requests[1].getString("previous_result").endsWith("have ref 1, 2: tap the one you mean by its ref."))
+    }
+
+    @Test fun theSameActionOnTheSameScreenIsNotRunAThirdTimeWhateverItsWindow() {
+        var looks = 0
+        var taps = 0
+        // The window is numbered anew at every look; what it shows never changes.
+        val task = CustomTask({ _, _ -> """{"action":"tap","ref":2}""" }, { first.copy(window = (++looks).toLong()) },
+            { _, _ -> taps++; ActResult(null) })
+        val stopped = assertThrows(LiveError::class.java) { runBlocking { task.run("Show settings") } }
+        assertTrue(stopped.message, "third time" in stopped.message!!)
+        assertEquals(2, taps)
+    }
+
+    @Test fun aScrollSearchStopsAtANameThatContainsTheTextAndGivesItsRef() {
+        val album = Element("Battery saver, Settings", 0, 500, 1000, 600)
+        val run = play(listOf(seekAndTap), listOf(row(0), row(1), row(2, album), row(3)))
+        assertEquals(listOf(scroll, scroll), run.moves.map { it.second })
+        val told = run.requests[1].getString("previous_result")
+        assertTrue(told, "contains it have ref 2" in told && "were not run" in told)
+        assertFalse("saver" in told)
+    }
+
+    @Test fun aScrollSearchStopsAfterTwoScrollsWithNoNewName() {
+        // The text ticks, so the screen never matches the one before, but the list shows the same names.
+        val run = play(listOf(seek), List(30) { row(0).copy(texts = listOf("Tick $it")) })
+        assertEquals(2, run.moves.size)
+        assertTrue(run.requests[1].getString("previous_result").contains("showed no new name"))
+    }
+
+    @Test fun aSharedNameIsAnsweredWithItsRefsAndARefBesideALabelDecides() {
+        val twins = first.copy(elements = listOf(wrong, wanted, wanted.copy(top = 900, bottom = 1000)))
+        val run = play(listOf("""{"action":"tap","label":"Bluetooth"}""", """{"action":"tap","ref":3,"label":"Bluetooth"}"""), listOf(twins))
+        assertTrue(run.requests[1].getString("previous_result").contains("Controls with that name have ref 2, 3"))
+        assertEquals(listOf(twins.elements[2]), run.moves.map { it.second.target })
+    }
+
+    @Test fun goalsReadInTheRequestSeedTheRecordAndFactsTravelAsContext() {
+        val phone = Phone()
+        val requests = mutableListOf<JSONObject>()
+        val replies = listOf("""{"action":"open_app","name":"Mail","record":{"goals":["Open the mail app","Open the shop app"]}}""",
+            """{"action":"open_app","name":"Shop","record":{"done":"Mail page 0"}}""", """{"action":"wait","record":{"done":"Shop page 0"}}""")
+        val result = runBlocking { CustomTask({ _, input -> requests += JSONObject(input); replies[requests.size - 1] }, { phone.screen() },
+            { _, move -> phone.act(move) }).run("Open Mail then Shop", goals = listOf("Mail", "Shop"), facts = listOf("shop: corner store")) }
+        // The model's own list, in other words, adds nothing to the two goals already there.
+        assertEquals(CustomDecision.Finish(true, "Done: Mail; Shop."), result)
+        assertEquals("1. Mail", record(requests[0]).getString("current"))
+        assertEquals("""["shop: corner store"]""", requests[0].getJSONArray("owner_memory").toString())
+    }
+
+    @Test fun hindiAndKannadaWordsKeepTheirMarksAndCountForMoneySendingAndYes() {
+        assertEquals(listOf("संगीत बॉक्स"), CustomTask.similarApps("मेरा संगीत", listOf(App("संगीत बॉक्स", "a"))))
+        listOf("भेजो", "भेज दें", "ಕಳುಹಿಸಿ").forEach { assertTrue(it, CustomTask.sends(it)) }
+        listOf("पैसे", "ಹಣ ಪಾವತಿಸಿ", "ಒಟ್ಟು").forEach { assertTrue(it, first.copy(texts = listOf(it)).money()) }
+        assertFalse(first.copy(texts = listOf("ಹಣ್ಣು")).money())
+        val asked = CustomScreen(1, "app", listOf("सब हटाएँ?"), listOf(Element("हाँ", 0, 0, 100, 100)))
+        assertEquals("सब हटाएँ?", CustomTask.consentContext("हाँ", asked))
+        assertEquals("सब हटाएँ?", CustomTask.consentContext("ಸರಿ", asked))
     }
 
     @Test fun textDashTriedToTypeStaysOutOfTheRecordEvenWhenTheTypingWasRefused() {

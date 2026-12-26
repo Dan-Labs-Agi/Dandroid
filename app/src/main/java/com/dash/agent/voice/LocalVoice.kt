@@ -2,7 +2,10 @@ package com.dash.agent.voice
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognitionSupport
 import android.speech.RecognitionSupportCallback
@@ -35,6 +38,11 @@ internal object LocalVoice {
     /** English (India) recognises Hinglish and Indian names best of the built-in options; Hindi voices are used for Devanagari replies. */
     private val listenLocale = Locale.forLanguageTag("en-IN")
     private val hindi = Locale.forLanguageTag("hi-IN")
+    private val kannada = Locale.forLanguageTag("kn-IN")
+    /** How long a recognizer that was asked to fetch models is kept before it is destroyed. */
+    private const val FETCH_MS = 5_000L
+    /** The on-device languages [sessionLocale] last found installed. */
+    @Volatile private var installed: List<String> = emptyList()
 
     fun onDeviceAvailable(context: Context) = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
 
@@ -77,32 +85,39 @@ internal object LocalVoice {
      * installed, else the phone's own language, also when it does not answer. Call on the main thread.
      */
     suspend fun sessionLocale(context: Context): Locale = try {
-        val installed = if (!onDeviceAvailable(context)) null else {
+        if (onDeviceAvailable(context)) {
             val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            var fetching = false
             try {
-                val wanted = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                     .putExtra(RecognizerIntent.EXTRA_LANGUAGE, listenLocale.toLanguageTag())
-                withTimeoutOrNull(1_000) {
-                    suspendCancellableCoroutine<List<String>> { answer ->
-                        recognizer.checkRecognitionSupport(wanted, context.mainExecutor,
+                val support = withTimeoutOrNull(1_000) {
+                    suspendCancellableCoroutine<RecognitionSupport?> { answer ->
+                        recognizer.checkRecognitionSupport(intent, context.mainExecutor,
                             object : RecognitionSupportCallback {
                                 override fun onSupportResult(support: RecognitionSupport) {
-                                    if (answer.isActive) answer.resume(support.installedOnDeviceLanguages)
+                                    if (answer.isActive) answer.resume(support)
                                 }
-                                override fun onError(error: Int) { if (answer.isActive) answer.resume(emptyList()) }
+                                override fun onError(error: Int) { if (answer.isActive) answer.resume(null) }
                             })
                     }
-                }.also { found ->
-                    // An English phone without the Indian model hears Indian names badly: ask Android to fetch it.
+                }
+                if (support != null) {
+                    installed = support.installedOnDeviceLanguages
+                    // Without its model a language is heard badly or not at all: ask Android to fetch it.
                     // It is Android's own download and nothing said is sent anywhere.
-                    if (found != null && Locale.getDefault().language == "en" && found.none { Locale.forLanguageTag(it) == listenLocale })
-                        recognizer.triggerModelDownload(wanted)
+                    for (tag in toFetch(installed, support.supportedOnDeviceLanguages)) {
+                        recognizer.triggerModelDownload(Intent(intent).putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag))
+                        fetching = true
+                    }
                 }
             } finally {
-                recognizer.destroy()
+                // The download request is only posted to the main thread; destroying at once would drop it.
+                if (fetching) Handler(Looper.getMainLooper()).postDelayed({ recognizer.destroy() }, FETCH_MS)
+                else recognizer.destroy()
             }
         }
-        sessionLocale(installed.orEmpty())
+        sessionLocale(installed)
     } catch (e: RuntimeException) {
         if (e is kotlinx.coroutines.CancellationException) throw e
         // A recogniser that will not answer must never end the session: listen as the phone is set.
@@ -112,6 +127,12 @@ internal object LocalVoice {
     /** A phone set to another language, such as Hindi, keeps it. */
     internal fun sessionLocale(installed: List<String>, phone: Locale = Locale.getDefault()): Locale =
         if (phone.language == "en" && installed.any { Locale.forLanguageTag(it) == listenLocale }) listenLocale else phone
+
+    /** The languages voice input is offered in that the phone can hear on its own but has not installed yet. */
+    internal fun toFetch(installed: List<String>, supported: List<String>): List<String> =
+        listOf(listenLocale, hindi, kannada).filter { wanted ->
+            installed.none { Locale.forLanguageTag(it) == wanted } && supported.any { Locale.forLanguageTag(it) == wanted }
+        }.map { it.toLanguageTag() }
 
     /**
      * Starts on-device recognition only, never the phone's default recognizer. [partial] gets live
@@ -123,8 +144,22 @@ internal object LocalVoice {
         partial: ((String) -> Unit)? = null,
         locale: Locale = Locale.getDefault(),
         done: (text: String?, failure: SpeechFailure?) -> Unit,
+    ): Listening? = listenOnDevice(context, partial, locale, done, emptyList(), null)
+
+    /**
+     * The same, favouring the words in [bias] (app and contact names). [language] gets the tag of the
+     * language heard, where Android can tell (API 34 with more than one installed language).
+     * A separate overload so that [done] can still be passed as a trailing lambda above.
+     */
+    fun listenOnDevice(
+        context: Context,
+        partial: ((String) -> Unit)?,
+        locale: Locale,
+        done: (text: String?, failure: SpeechFailure?) -> Unit,
+        bias: List<String> = emptyList(),
+        language: ((String) -> Unit)? = null,
     ): Listening? = try {
-        if (onDeviceAvailable(context)) startListening(context, true, locale, partial, done) else null
+        if (onDeviceAvailable(context)) startListening(context, true, locale, partial, done, bias, language) else null
     } catch (_: UnsupportedOperationException) {
         null
     } catch (_: SecurityException) {
@@ -137,6 +172,8 @@ internal object LocalVoice {
         locale: Locale,
         partial: ((String) -> Unit)?,
         done: (text: String?, failure: SpeechFailure?) -> Unit,
+        bias: List<String> = emptyList(),
+        language: ((String) -> Unit)? = null,
     ): Listening {
         val recognizer = if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
             else SpeechRecognizer.createSpeechRecognizer(context)
@@ -153,6 +190,9 @@ internal object LocalVoice {
             override fun onError(error: Int) {
                 if (listening.close()) done(null, SpeechFailure(describe(error, locale), kind(error)))
             }
+            override fun onLanguageDetection(results: Bundle) {
+                if (language != null && !listening.closed) results.getString(SpeechRecognizer.DETECTED_LANGUAGE)?.let(language)
+            }
             override fun onReadyForSpeech(params: Bundle?) = Unit
             override fun onBeginningOfSpeech() = Unit
             override fun onRmsChanged(rmsdB: Float) = Unit
@@ -160,12 +200,22 @@ internal object LocalVoice {
             override fun onEndOfSpeech() = Unit
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
         })
-        recognizer.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale.toLanguageTag())
             .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, partial != null)
             .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1))
+            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        if (bias.isNotEmpty()) intent.putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(bias))
+        // Lets one session follow the speaker between the languages this phone can hear on its own.
+        if (Build.VERSION.SDK_INT >= 34 && onDevice && installed.size > 1) {
+            val languages = ArrayList(installed)
+            intent.putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+                .putStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES, languages)
+                .putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, RecognizerIntent.LANGUAGE_SWITCH_HIGH_PRECISION)
+                .putStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES, languages)
+        }
+        recognizer.startListening(intent)
         return listening
     }
 
@@ -215,8 +265,15 @@ internal object LocalVoice {
         }
     }
 
+    /** The script of a reply picks its voice. Kannada first: its text may still carry a Devanagari danda. */
+    internal fun replyLocale(text: String): Locale = when {
+        text.any { it in '\u0C80'..'\u0CFF' } -> kannada
+        text.any { it in '\u0900'..'\u097F' } -> hindi
+        else -> listenLocale
+    }
+
     private fun say(engine: TextToSpeech, text: String) {
-        val locale = if (text.any { it in '\u0900'..'\u097F' }) hindi else listenLocale
+        val locale = replyLocale(text)
         // Prefer an installed voice so replies work offline and the text stays on the phone.
         val voice = engine.voices?.filter { it.locale.language == locale.language && !it.isNetworkConnectionRequired }
             ?.minByOrNull { if (it.locale.country == locale.country) 0 else 1 }

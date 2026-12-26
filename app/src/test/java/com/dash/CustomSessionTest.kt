@@ -64,12 +64,51 @@ class CustomSessionTest {
         }
     }
 
-    @Test fun twoMinutesWithoutSpeechEndOnceAndSpeechRestartsTheClock() {
+    @Test fun twoMinutesWithoutSpeechStandByAndThirtyMoreEndOnce() {
         session.startVoice(0)
         session.partial(1, 60_000)
         assertEquals(Step.None, session.tick(179_999, false))
-        assertEquals(Step.Stop(Why.SILENCE), session.tick(180_000, false))
-        assertEquals(Step.None, session.tick(180_250, false))
+        assertFalse(session.standby)
+        assertEquals(Step.None, session.tick(180_000, false))
+        assertTrue(session.standby)
+        assertEquals(State.LISTENING, session.state)
+        val end = 180_000 + CustomSession.STANDBY_MS
+        assertEquals(Step.None, session.tick(end - 1, false))
+        assertEquals(Step.Stop(Why.SILENCE), session.tick(end, false))
+        assertEquals(Step.None, session.tick(end + 250, false))
+    }
+
+    @Test fun standbyRunsOnlyWhatStartsWithTheWakeWord() {
+        session.startVoice(0)
+        session.tick(CustomSession.SILENCE_MS, false)
+        assertEquals(Step.None, session.heard(1, "Danny said open Spotify"))
+        assertEquals(Step.Listen(2), session.tick(121_000, false))
+        assertTrue(session.standby)
+        // A song passes, and it is still only listening for its name.
+        assertEquals(listOf(Step.Pause), session.play(121_000, 123_000, music = true))
+        assertEquals(listOf(Step.Listen(3)), session.play(123_000, 126_000, music = false))
+        assertTrue(session.standby)
+        assertEquals(Step.Listen(4), session.heard(3, "Hey Dani"))
+        assertFalse(session.standby)
+        assertEquals(Step.Run("open Spotify"), session.heard(4, "open Spotify"))
+        session.finished(130_000)
+        session.tick(130_000 + CustomSession.SILENCE_MS, false)
+        assertEquals(Step.Run("गाना चलाओ"), session.heard(5, "हे दानी, गाना चलाओ"))
+        assertFalse(session.standby)
+    }
+
+    @Test fun theWakeAndStopWordsWorkInHindiAndKannada() {
+        assertEquals("गाना चलाओ", CustomSession.afterWake("हाय डैनी गाना चलाओ"))
+        assertEquals("", CustomSession.afterWake("ओके डेनी।"))
+        assertEquals("ಹಾಡು ಹಾಕು", CustomSession.afterWake("ಹೇ ದಾನಿ, ಹಾಡು ಹಾಕು"))
+        assertEquals("", CustomSession.afterWake("ಓಕೆ ಡ್ಯಾನಿ"))
+        assertEquals(null, CustomSession.afterWake("दानी ने कहा गाना चलाओ"))
+        assertEquals(null, CustomSession.afterWake("हे दानीश"))
+        assertEquals(null, CustomSession.afterWake("ಹೇ ದಾನಿಗಳು"))
+        for (word in listOf("stop.", "रुको।", "रहने दो", "बस॥", "ನಿಲ್ಲಿಸು", "ಸಾಕು.", "ನಿಲ್ಲು")) {
+            val working = CustomSession(loop = true).apply { startVoice(0); heard(1, "request") }
+            assertTrue(word, working.interrupt(word, 10) is Step.Listen)
+        }
     }
 
     @Test fun silentRecognizerRestartsDoNotExtendTheTwoMinutes() {
@@ -81,7 +120,7 @@ class CustomSessionTest {
             stopped = session.tick(now, false)
             if (stopped is Step.Listen) turn = stopped.turn
         }
-        assertEquals(Step.Stop(Why.SILENCE), stopped)
+        assertTrue(session.standby)
     }
 
     @Test fun musicPausesListeningAndOneTapListensOnce() {

@@ -35,6 +35,12 @@ internal class CustomSession(val loop: Boolean) {
     private var tapped = false
     private var music = false
     private var musicSince: Long? = null
+    /** After [SILENCE_MS] the microphone stays on, but only what begins with the wake word is run. */
+    var standby = false
+        private set
+    private var standbySince = 0L
+    /** The time of the last [tick] or [partial], for [heard], which is told none. */
+    private var clock = 0L
 
     /** The owner tapped Start. */
     fun startVoice(now: Long): Step {
@@ -51,14 +57,23 @@ internal class CustomSession(val loop: Boolean) {
 
     /** Call often. [playing] is whether any app is playing media right now. */
     fun tick(now: Long, playing: Boolean): Step {
+        clock = now
         followMusic(now, playing)
         return when (state) {
-            State.PAUSED -> if (music) Step.None else listen(now)
-            State.LISTENING -> when {
-                music && !tapped -> pause()
-                now - quietSince >= SILENCE_MS -> stop(Why.SILENCE)
-                !open && now >= retryAt -> openMicrophone(now)
-                else -> Step.None
+            // A song does not end standby: the words after it were not necessarily meant for Dash.
+            State.PAUSED -> if (music) Step.None else listen(now, standby)
+            State.LISTENING -> {
+                if (!standby && now - quietSince >= SILENCE_MS) {
+                    standby = true
+                    standbySince = now
+                    tapped = false
+                }
+                when {
+                    music && !tapped -> pause()
+                    standby && now - standbySince >= STANDBY_MS -> stop(Why.SILENCE)
+                    !open && now >= retryAt -> openMicrophone(now)
+                    else -> Step.None
+                }
             }
             else -> Step.None
         }
@@ -72,15 +87,28 @@ internal class CustomSession(val loop: Boolean) {
     }
 
     fun partial(turn: Int, now: Long) {
+        clock = now
         if (current(turn)) quietSince = now
     }
 
+    /** [text] is what the recognizer made of it, wake word and all. */
     fun heard(turn: Int, text: String): Step {
         if (!current(turn)) return Step.None
         open = false
         failures = 0
+        val after = afterWake(text)
+        if (standby && after == null) {
+            // Not said to Dash: dropped here, and the next tick listens again.
+            retryAt = clock
+            return Step.None
+        }
+        if (after != null && after.isEmpty()) {
+            tapped = true
+            return listen(clock)
+        }
+        standby = false
         state = State.WORKING
-        return Step.Run(text)
+        return Step.Run(after ?: text)
     }
 
     fun missed(turn: Int, kind: SpeechFailure.Kind, now: Long): Step {
@@ -103,7 +131,7 @@ internal class CustomSession(val loop: Boolean) {
     /** "Hey Dani, ..." while a request runs: [said] is what followed. Nothing or "stop" ends it and listens. */
     fun interrupt(said: String, now: Long): Step {
         if (state != State.WORKING || !loop) return Step.None
-        if (said.isNotEmpty() && said.lowercase().trim(' ', '.', ',', '!') !in STOP) return Step.Run(said)
+        if (said.isNotEmpty() && said.lowercase().trim(*PUNCTUATION) !in STOP) return Step.Run(said)
         tapped = true
         return listen(now)
     }
@@ -125,8 +153,10 @@ internal class CustomSession(val loop: Boolean) {
 
     private fun current(turn: Int) = state == State.LISTENING && open && turn == this.turn
 
-    private fun listen(now: Long): Step {
+    private fun listen(now: Long, standby: Boolean = false): Step {
         state = State.LISTENING
+        this.standby = standby
+        standbySince = now
         quietSince = now
         failures = 0
         return openMicrophone(now)
@@ -147,6 +177,7 @@ internal class CustomSession(val loop: Boolean) {
 
     private fun stop(why: Why): Step {
         open = false
+        standby = false
         state = State.ENDED
         return Step.Stop(why)
     }
@@ -161,14 +192,23 @@ internal class CustomSession(val loop: Boolean) {
     }
 
     companion object {
+        // Not \W or \b: they may count only ASCII as a word, and a Devanagari or Kannada vowel sign is part of one.
+        private const val WORD = "\\p{L}\\p{M}\\p{N}"
         // How the recogniser may spell the name. A greeting is required, so talk about a Danny is left alone.
-        private val WAKE = Regex("^\\W*(?:hey|hi|okay|ok)\\W+(?:dani|danny|dany|danni|denny|daniel|dash)\\b\\W*", RegexOption.IGNORE_CASE)
-        private val STOP = setOf("stop", "cancel", "stop it", "wait", "enough", "ruk", "ruk jao", "bas")
+        private val WAKE = Regex(
+            "^[^$WORD]*(?:hey|hi|okay|ok|हे|हाय|ओके|ಹೇ|ಹಾಯ್|ಓಕೆ)[^$WORD]+" +
+                "(?:dani|danny|dany|danni|denny|daniel|dash|दानी|डैनी|डेनी|ದಾನಿ|ಡ್ಯಾನಿ)(?![$WORD])[^$WORD]*",
+            RegexOption.IGNORE_CASE,
+        )
+        private val STOP = setOf("stop", "cancel", "stop it", "wait", "enough", "ruk", "ruk jao", "bas",
+            "रुको", "रहने दो", "बस", "ನಿಲ್ಲಿಸು", "ಸಾಕು", "ನಿಲ್ಲು")
+        private val PUNCTUATION = charArrayOf(' ', '.', ',', '!', '?', '।', '॥')
 
         /** What followed the wake word, or null when [said] does not start with it. */
         fun afterWake(said: String): String? = WAKE.find(said)?.let { said.substring(it.range.last + 1).trim() }
 
         const val SILENCE_MS = 120_000L
+        const val STANDBY_MS = 30 * 60_000L
         const val MAX_FAILURES = 5
         private const val BACKOFF_MS = 500L
         private const val MIN_LISTEN_MS = 1_000L

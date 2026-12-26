@@ -49,6 +49,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 class DashForeground : android.app.Service() {
@@ -89,6 +90,10 @@ class DashForeground : android.app.Service() {
         internal const val CUSTOM_VOICE = "com.dash.control.CUSTOM_VOICE"
         private const val TALK = "talk"
         private const val CUSTOM_TICK_MS = 250L
+        /** How long the orchestrator may take before the request is simply carried out. */
+        private const val DECIDE_MS = 2_500L
+        /** How many app names the recognizer is told to expect. */
+        private const val MAX_BIAS = 100
         /**
          * One request. A voice session goes on after it. A backstop only: CustomTask ends a request at its own
          * time limit, three minutes for a short one.
@@ -133,6 +138,9 @@ class DashForeground : android.app.Service() {
     /** Whether the microphone is open or about to be, so nothing should be read out loud. */
     internal val listening get() = custom?.state == CustomSession.State.LISTENING
     private val steps by lazy { StepLog(this) }
+    private val transcript by lazy { Transcript(this) }
+    /** The language tag the recognizer detected for what it is hearing, when it says. */
+    private var heardLanguage: String? = null
     private var target: DashWindows.Target? = null
     private var serial = 0L
     private var w = 0
@@ -258,6 +266,7 @@ class DashForeground : android.app.Service() {
             if (voice) speechLocale = LocalVoice.sessionLocale(this@DashForeground)
             connected(voice = false)
             steps.add("custom session: ready, voice=$voice" + if (voice) ", listening in ${speechLocale.toLanguageTag()}" else "")
+            transcript.add("start", "voice" to voice, "locale" to speechLocale.toLanguageTag())
             follow(if (voice) session.startVoice(SystemClock.elapsedRealtime()) else session.startTask(task))
             if (!voice) return@launch
             val audio = getSystemService(AudioManager::class.java)!!
@@ -314,14 +323,21 @@ class DashForeground : android.app.Service() {
         }, failed = { failure -> if (failure?.kind != SpeechFailure.Kind.UNUSABLE) again() }, warm = {},
             later = { delay, block -> main.postDelayed(block, delay) })
         talk = request
-        request.begin { partial, done ->
-            val standIn = hear
-            if (standIn != null) standIn(partial, done) else LocalVoice.listenOnDevice(this, partial, speechLocale, done)?.let { it::cancel }
-        }
+        request.begin(::recognize)
+    }
+
+    /** Opens the recognizer, told the installed apps' names so that it can spell them. Returns how to release it. */
+    private fun recognize(partial: (String) -> Unit, done: (String?, SpeechFailure?) -> Unit): (() -> Unit)? {
+        heardLanguage = null
+        val standIn = hear
+        return if (standIn != null) standIn(partial, done) else LocalVoice.listenOnDevice(this, partial, speechLocale,
+            bias = AppLauncher.known.asSequence().map { it.label }.distinct().take(MAX_BIAS).toList(),
+            language = { heardLanguage = it }, done = done)?.let { it::cancel }
     }
 
     private fun interrupt(session: CustomSession, said: String) {
         steps.add("custom session: interrupted by the wake word")
+        transcript.add("interrupt", "text" to said, "language" to heardLanguage)
         running?.cancel()
         // What was being done travels with the correction, so "go down" or "search this instead" make sense.
         customEndpoint?.let { endpoint -> working?.let { CustomConversation.active.taskMemory(endpoint)(it,
@@ -335,23 +351,31 @@ class DashForeground : android.app.Service() {
         val request = TalkRequest(
             show = { words ->
                 session.partial(turn, SystemClock.elapsedRealtime())
-                showCustom(words)
+                // In standby, what is overheard is neither shown nor kept.
+                if (!session.standby) {
+                    transcript.add("partial", "text" to words, "language" to heardLanguage)
+                    showCustom(words)
+                }
             },
-            run = { text -> follow(session.heard(turn, CustomSession.afterWake(text)?.ifEmpty { null } ?: text)) },
+            run = { text ->
+                if (!session.standby || CustomSession.afterWake(text) != null)
+                    transcript.add("heard", "text" to text, "language" to heardLanguage)
+                follow(session.heard(turn, text))
+            },
             failed = { failure ->
                 val kind = failure?.kind ?: SpeechFailure.Kind.RETRY
-                if (kind != SpeechFailure.Kind.NO_SPEECH) steps.add("custom session: recognizer failed, $kind")
+                if (kind != SpeechFailure.Kind.NO_SPEECH) {
+                    steps.add("custom session: recognizer failed, $kind")
+                    transcript.add("error", "text" to "recognizer failed, $kind")
+                }
                 speechFailure = failure?.message
                 follow(session.missed(turn, kind, SystemClock.elapsedRealtime()))
             },
-            warm = { customScope?.launch(Dispatchers.IO) { customEndpoint?.warm() } },
+            warm = { if (!session.standby) customScope?.launch(Dispatchers.IO) { customEndpoint?.warm() } },
             later = { delay, block -> main.postDelayed(block, delay) },
         )
         talk = request
-        request.begin { partial, done ->
-            val standIn = hear
-            if (standIn != null) standIn(partial, done) else LocalVoice.listenOnDevice(this, partial, speechLocale, done)?.let { it::cancel }
-        }
+        request.begin(::recognize)
     }
 
     /** Shows a voice session's state in the pill, on Dash's home screen and in the notification. */
@@ -392,133 +416,170 @@ class DashForeground : android.app.Service() {
         var succeeded = false
         var timedOut = false
         var fatal = false
+        var ignored = false
+        var remember: ((String, String) -> Unit)? = null
+        // A request that failed is one the owner may well come back to.
+        fun failed(why: String) = why.also {
+            transcript.add("error", "text" to it)
+            remember?.invoke(task, "Not completed. $it")
+        }
         val message = try {
             if (endpoint.containsCredential(task))
                 throw LiveError("Remove the endpoint key from the task before sending it.")
-            val wentHome = session.loop && dashInFront()
-            if (wentHome) check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
-            // Dash has touched nothing since the screen last changed, so stillness counts from that change.
-            var idle = session.loop && !wentHome
+            transcript.add("request", "text" to task)
             val conversation = CustomConversation.active
             conversation.keptIn(this)
-            val remember = conversation.taskMemory(endpoint)
+            remember = conversation.taskMemory(endpoint)
             val history = conversation.recall(endpoint, task)
-            // The last delivered action and the screen it ran on; null when nothing is known to have run.
-            var acted: Pair<CustomScreen, Action>? = null
-            // The screen the next model request describes.
-            var sent: CustomScreen? = null
-            // Nothing was touched for this request yet, and its first touch is judged from the windows as they are now.
-            touchedIn = null
-            windowsMoved()
-            stirsRead = stirs
             val apps = AppLauncher.known
             val local = CustomTask.local(task) != null || CustomTask.opens(task, apps) != null
-            val result = withTimeout(CUSTOM_TIMEOUT_MS) {
-                suspend fun ask(system: String, input: String, effort: String?, schema: String? = null, jpeg: ByteArray? = null): String {
-                    if (!requested) sinceSpeech("first model request")
-                    requested = true
-                    val began = SystemClock.elapsedRealtime()
-                    return (script?.invoke(input) ?: endpoint.complete(system, input, jpeg, effort, schema)).also {
-                        steps.add("custom task: model ${SystemClock.elapsedRealtime() - began} ms (${endpoint.lastCall})" +
-                            ", planned ${Regex("\"action\"").findAll(it).count()}" + effort?.let { ", effort $it" }.orEmpty() + if (schema != null) ", forced shape" else "")
-                    }
+            // Decided before anything on the phone moves. Too slow counts as "do it".
+            val memory = conversation.memory()
+            val decision = if (local || memory == null || !CustomTask.allowed(task)) null else withTimeoutOrNull(DECIDE_MS) {
+                Orchestrator.decide(task, history, memory, session.loop) { system, input ->
+                    (script?.invoke(input) ?: endpoint.complete(system, input, effort = "none")).also(transcript::reply)
                 }
-                CustomTask({ system, input -> ask(system, input, com.dash.BuildConfig.STEP_EFFORT.ifEmpty { null }) }, { quick ->
-                    // Between two taps of a sequence on one screen nothing is read here: act() reads the screen
-                    // itself and checks the window, the control and every safety rule before it taps.
-                    val shown = acted?.first
-                    fast = quick && shown != null
-                    (if (fast) shown!! else observeCustom(acted, idle, quick).also { idle = false }
-                        .also { read ->
-                            windowsMoved()
-                            // The windows may have been read a moment too early at the touch, or the banner was
-                            // gone again right after it. Then an app nobody asked for, in front after a touch
-                            // during which the system's windows moved, gives it away. No more touches, no Back.
-                            // An icon on the home screen is there to open another app, and that redraws the bars.
-                            if (Panes.strayed(touchedIn, read.app, stirs != touchedStirs) && touchedIn != ScreenReader.home(ax)) {
-                                touchedIn = null
-                                steps.add("custom task: stopped (another app opened)")
-                                throw LiveError("Dash stopped: another app opened as something came over the screen. Check the phone.")
-                            }
-                            touchedIn = null
-                            stirsRead = stirs
-                        }
-                        .also { read -> onScreen?.invoke(read.app, read.texts + read.elements.map { it.label }) }).also { sent = it }
-                }) { snapshot, move ->
-                    val began = SystemClock.elapsedRealtime()
-                    val input = move.action as? Action.InputText
-                    actParts = ""
-                    // A calculator keeps its display focused and never shows a keyboard: no key press there brings one.
-                    val waiting = target?.editor != null && target?.keyboard == null
-                    val result = if (input != null && endpoint.containsCredential(input.text))
-                        ActResult("Dash will not type the endpoint key", Refusal.SAFETY)
-                    else act(move.action, move.name.orEmpty(), "", null, snapshot, move.target, fast)
-                    acted = if (result.problem == null) snapshot to move.action else null
-                    keyboardExpected = CustomTask.keyboardExpected(move, waiting)
-                    // "other" is nearly always Android saying no to the action itself, so the log names the kind of action.
-                    steps.add("custom task: action ${result.refusal?.let { "refused (${it.name.lowercase()}${if (it == Refusal.OTHER) ", " + when (move.action) { is Action.Scroll -> "scroll"; is Action.InputText -> "type"; else -> "press" } else ""})" } ?: "delivered"}, " +
-                        "act ${SystemClock.elapsedRealtime() - began} ms${if (fast) " in sequence" else ""} ($actParts)")
-                    if (result.problem == null && !delivered) {
-                        delivered = true
-                        sinceSpeech("first action delivered")
-                    }
-                    result
-                }.apply {
-                    onRefused = { steps.add("custom task: reply refused ($it)") }
-                    supervise = true
-                    // The owner's one switch. Off, the model is never told it could look.
-                    if (getSharedPreferences(PICTURES, MODE_PRIVATE).getBoolean(LOOK, false)) {
-                        shoot = ::shot
-                        // Without reasoning: it points well, and a screen that moves does not wait for thought.
-                        show = { system, input, jpeg -> ask(system, input, "none", jpeg = jpeg) }
-                    }
-                    onRecord = { steps.add("custom task: $it") }
-                    if (endpoint.strict) brief = { system, input, schema -> ask(system, input, "none", schema) }
-                    onSought = { ended, scrolls, ms -> steps.add("custom task: scroll search ended after $scrolls scrolls, $ms ms ($ended)") }
-                    routes = Routes(this@DashForeground, "${endpoint.baseUrl} ${endpoint.model}")
-                }.run(task, history, apps)
             }
-            succeeded = result.success
-            // Kept whether it worked or not: the owner may well mean it again, or want it done differently.
-            remember(task, if (succeeded) result.message else "Not completed. " + result.message)
-            // A local rule is Dash's own doing, and is reported apart from what the model decided. An "open X"
-            // whose app did not come to the front went to the model after all.
-            val byRule = local && !requested
-            if (byRule) steps.add("custom task: local rule, no model request")
-            steps.add("custom task: " + (if (byRule) "local rule" else "model") + if (succeeded) " reported completion" else " did not complete")
-            result.message
+            decision?.let {
+                steps.add("custom task: orchestrator ${it.kind}")
+                transcript.add("decision", "kind" to it.kind.name, "say" to it.say,
+                    "goals" to it.goals.joinToString("; "), "facts" to it.facts.joinToString("; "))
+            }
+            if (decision?.kind == Orchestrator.Kind.IGNORE) {
+                ignored = true
+                ""
+            } else if (decision?.kind == Orchestrator.Kind.ANSWER) {
+                succeeded = true
+                remember(task, decision.say)
+                decision.say
+            } else {
+                val wentHome = session.loop && dashInFront()
+                if (wentHome) check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
+                // Dash has touched nothing since the screen last changed, so stillness counts from that change.
+                var idle = session.loop && !wentHome
+                // The last delivered action and the screen it ran on; null when nothing is known to have run.
+                var acted: Pair<CustomScreen, Action>? = null
+                // The screen the next model request describes.
+                var sent: CustomScreen? = null
+                // Nothing was touched for this request yet, and its first touch is judged from the windows as they are now.
+                touchedIn = null
+                windowsMoved()
+                stirsRead = stirs
+                val result = withTimeout(CUSTOM_TIMEOUT_MS) {
+                    suspend fun ask(system: String, input: String, effort: String?, schema: String? = null, jpeg: ByteArray? = null): String {
+                        if (!requested) sinceSpeech("first model request")
+                        requested = true
+                        val began = SystemClock.elapsedRealtime()
+                        return (script?.invoke(input) ?: endpoint.complete(system, input, jpeg, effort, schema)).also {
+                            transcript.reply(it)
+                            steps.add("custom task: model ${SystemClock.elapsedRealtime() - began} ms (${endpoint.lastCall})" +
+                                ", planned ${Regex("\"action\"").findAll(it).count()}" + effort?.let { ", effort $it" }.orEmpty() + if (schema != null) ", forced shape" else "")
+                        }
+                    }
+                    CustomTask({ system, input -> ask(system, input, com.dash.BuildConfig.STEP_EFFORT.ifEmpty { null }) }, { quick ->
+                        // Between two taps of a sequence on one screen nothing is read here: act() reads the screen
+                        // itself and checks the window, the control and every safety rule before it taps.
+                        val shown = acted?.first
+                        fast = quick && shown != null
+                        // [sent] is null only for the request's first reading.
+                        (if (fast) shown!! else observeCustom(acted, idle, quick, first = sent == null).also { idle = false }
+                            .also { read ->
+                                windowsMoved()
+                                // The windows may have been read a moment too early at the touch, or the banner was
+                                // gone again right after it. Then an app nobody asked for, in front after a touch
+                                // during which the system's windows moved, gives it away. No more touches, no Back.
+                                // An icon on the home screen is there to open another app, and that redraws the bars.
+                                if (Panes.strayed(touchedIn, read.app, stirs != touchedStirs) && touchedIn != ScreenReader.home(ax)) {
+                                    touchedIn = null
+                                    steps.add("custom task: stopped (another app opened)")
+                                    throw LiveError("Dash stopped: another app opened as something came over the screen. Check the phone.")
+                                }
+                                touchedIn = null
+                                stirsRead = stirs
+                            }
+                            .also { read -> onScreen?.invoke(read.app, read.texts + read.elements.map { it.label }) }).also { sent = it }
+                    }) { snapshot, move ->
+                        val began = SystemClock.elapsedRealtime()
+                        val input = move.action as? Action.InputText
+                        actParts = ""
+                        // A calculator keeps its display focused and never shows a keyboard: no key press there brings one.
+                        val waiting = target?.editor != null && target?.keyboard == null
+                        val result = if (input != null && endpoint.containsCredential(input.text))
+                            ActResult("Dash will not type the endpoint key", Refusal.SAFETY)
+                        else act(move.action, move.name.orEmpty(), "", null, snapshot, move.target, fast)
+                        acted = if (result.problem == null) snapshot to move.action else null
+                        transcript.action(move, snapshot.app in SafetyLists.paymentPackages || result.refusal == Refusal.PRIVATE,
+                            result.refusal?.name ?: "delivered")
+                        keyboardExpected = CustomTask.keyboardExpected(move, waiting)
+                        // "other" is nearly always Android saying no to the action itself, so the log names the kind of action.
+                        steps.add("custom task: action ${result.refusal?.let { "refused (${it.name.lowercase()}${if (it == Refusal.OTHER) ", " + when (move.action) { is Action.Scroll -> "scroll"; is Action.InputText -> "type"; else -> "press" } else ""})" } ?: "delivered"}, " +
+                            "act ${SystemClock.elapsedRealtime() - began} ms${if (fast) " in sequence" else ""} ($actParts)")
+                        if (result.problem == null && !delivered) {
+                            delivered = true
+                            sinceSpeech("first action delivered")
+                        }
+                        result
+                    }.apply {
+                        onRefused = { steps.add("custom task: reply refused ($it)") }
+                        supervise = true
+                        // The owner's one switch. Off, the model is never told it could look.
+                        if (getSharedPreferences(PICTURES, MODE_PRIVATE).getBoolean(LOOK, false)) {
+                            shoot = ::shot
+                            // Without reasoning: it points well, and a screen that moves does not wait for thought.
+                            show = { system, input, jpeg -> ask(system, input, "none", jpeg = jpeg) }
+                        }
+                        onRecord = { steps.add("custom task: $it") }
+                        if (endpoint.strict) brief = { system, input, schema -> ask(system, input, "none", schema) }
+                        onSought = { ended, scrolls, ms -> steps.add("custom task: scroll search ended after $scrolls scrolls, $ms ms ($ended)") }
+                        routes = Routes(this@DashForeground, "${endpoint.baseUrl} ${endpoint.model}")
+                    }.run(task, history, apps, decision?.goals.orEmpty(), decision?.facts.orEmpty())
+                }
+                succeeded = result.success
+                // Kept whether it worked or not: the owner may well mean it again, or want it done differently.
+                remember(task, if (succeeded) result.message else "Not completed. " + result.message)
+                // A local rule is Dash's own doing, and is reported apart from what the model decided. An "open X"
+                // whose app did not come to the front went to the model after all.
+                val byRule = local && !requested
+                if (byRule) steps.add("custom task: local rule, no model request")
+                steps.add("custom task: " + (if (byRule) "local rule" else "model") + if (succeeded) " reported completion" else " did not complete")
+                result.message
+            }
         } catch (_: TimeoutCancellationException) {
             timedOut = true
             steps.add("custom task: timed out")
-            getString(R.string.custom_task_timeout)
+            failed(getString(R.string.custom_task_timeout))
         } catch (e: CancellationException) {
             throw e
         } catch (e: LiveError) {
             fatal = e.denied
             steps.add("custom task: stop reason: ${e.message?.take(80)}")
             steps.add("custom task: stopped safely")
-            e.message ?: getString(R.string.custom_task_start_failed)
+            failed(e.message ?: getString(R.string.custom_task_start_failed))
         } catch (e: Exception) {
             steps.add("custom task: ${e.javaClass.simpleName}")
+            transcript.add("error", "text" to e.javaClass.simpleName)
             getString(R.string.custom_task_start_failed)
         }
         // A request that "Hey Dani" cut into may still be here: it must not end the one that replaced it.
         kotlin.coroutines.coroutineContext.ensureActive()
+        if (!ignored) transcript.add("result", "text" to message, "success" to succeeded)
         val next = session.finished(SystemClock.elapsedRealtime(), fatal)
         if (next is CustomSession.Step.Stop) {
             return if (succeeded) end(summary = message) else end(message, timedOut = timedOut)
         }
         follow(next)
-        controls?.announce(message.take(160))
+        if (!ignored) controls?.announce(message.take(160))
     }
 
     /**
      * Waits for the effect of [acted] to finish drawing and returns that screen. Until something visibly
      * changes it waits [SETTLE_MS], as other models do, and after a launch it waits for the new app.
      * An [idle] screen has been waiting since its window last changed, not since this call. A [quick] look
-     * returns the first reading that the next poll repeats: act() checks it again before the tap.
+     * returns the first reading that the next poll repeats: act() checks it again before the tap. A request's
+     * [first] reading waits no longer than [SETTLE_MAX_MS] for a screen that never rests: nothing was touched yet.
      */
-    private suspend fun observeCustom(acted: Pair<CustomScreen, Action>?, idle: Boolean = false, quick: Boolean = false): CustomScreen {
+    private suspend fun observeCustom(acted: Pair<CustomScreen, Action>?, idle: Boolean = false, quick: Boolean = false,
+                                      first: Boolean = false): CustomScreen {
         val began = SystemClock.elapsedRealtime()
         var window = generation
         var windowSince = if (idle) generationAt else began
@@ -554,7 +615,7 @@ class DashForeground : android.app.Service() {
                 // At the cap, a screen whose controls are still moving would be refused by act() a moment later.
                 // Wait for a short stillness, but only so long: some screens never rest.
                 if (settled || now - began >= SETTLE_MAX_MS && now - lastSince >= CUSTOM_QUIET_MS ||
-                    now - began >= 2 * SETTLE_MAX_MS) {
+                    now - began >= (if (first) 1 else 2) * SETTLE_MAX_MS) {
                     val safety = customSensitivity(current.info)
                     if (safety == CloudGate.Sensitivity.SENSITIVE)
                         throw LiveError(getString(R.string.custom_task_private))
@@ -1095,6 +1156,7 @@ class DashForeground : android.app.Service() {
         // Android can drop Dash Controls at any time, and only the user can bring it back.
         val why = reason ?: if (custom != null && summary == null && DashWindows.instance == null)
             getString(R.string.custom_session_no_controls) else null
+        if (custom != null) transcript.add("end", "reason" to (why ?: summary))
         ax.clearBinding()
         ax.watchContent(false)
         generation = -1

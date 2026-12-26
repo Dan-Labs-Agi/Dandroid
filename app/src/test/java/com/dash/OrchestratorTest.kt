@@ -1,0 +1,121 @@
+package com.dash
+
+import com.dash.control.CustomApi
+import com.dash.control.CustomConversation
+import com.dash.control.CustomEndpoint
+import com.dash.control.Memory
+import com.dash.control.Orchestrator
+import com.dash.control.Orchestrator.Decision
+import com.dash.control.Orchestrator.Kind
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+
+class OrchestratorTest {
+    private val folder = Files.createTempDirectory("brain").toFile().apply { deleteOnExit() }
+    private val file = File(folder, "facts.json").apply { deleteOnExit() }
+    private val memory = Memory(file)
+
+    private fun decide(reply: String, said: String = "Open Clock", spoken: Boolean = true,
+                       history: List<CustomConversation.Turn> = emptyList(), sent: MutableList<JSONObject> = mutableListOf()) =
+        runBlocking { Orchestrator.decide(said, history, memory, spoken) { _, input -> sent += JSONObject(input); reply } }
+
+    private fun keys() = memory.facts().map { "${it.key}=${it.value}" }.toSet()
+
+    @Test fun overheardTalkIsIgnoredAndSomethingTypedNeverIs() {
+        val reply = """{"kind":"ignore","remember":[{"k":"name","v":"Asha","quote":"call me Asha"}]}"""
+        assertEquals(Decision(Kind.IGNORE), decide(reply, "he said call me Asha"))
+        assertEquals(Decision(Kind.DO), decide(reply, "he said call me Asha", spoken = false))
+        // Talk that was not for Dash teaches it nothing.
+        assertEquals(emptySet<String>(), keys())
+    }
+
+    @Test fun anAnswerCarriesItsWordsAndTheModelSeesFactsAndSixClippedTurns() {
+        memory.remember("city", "Mysuru")
+        val sent = mutableListOf<JSONObject>()
+        val history = List(8) { CustomConversation.Turn("Question $it " + "x".repeat(500), "Reply $it") }
+        assertEquals(Decision(Kind.ANSWER, "You live in Mysuru.", facts = listOf("city: Mysuru")),
+            decide("""```json
+                {"kind":"answer","say":"You live in Mysuru.","use":[1]}
+                ```""", "Where do I live?", history = history, sent = sent))
+        val input = sent.single()
+        assertEquals("Where do I live?", input.getString("user_message"))
+        assertEquals("Mysuru", input.getJSONArray("facts").getJSONObject(0).getString("v"))
+        assertEquals(6, input.getJSONArray("recent").length())
+        assertTrue(input.getJSONArray("recent").getJSONObject(0).getString("user").startsWith("Question 2 "))
+        assertEquals(200, input.getJSONArray("recent").getJSONObject(0).getString("user").length)
+    }
+
+    @Test fun goalsAreKeptOnlyForTwoOrMoreOutcomes() {
+        assertEquals(listOf("Open Clock", "Set a timer"), decide("""{"kind":"do","goals":["Open Clock","Set a timer"]}""").goals)
+        assertEquals(emptyList<String>(), decide("""{"kind":"do","goals":["Open Clock"]}""").goals)
+    }
+
+    @Test fun anyFailureOrBadReplyMeansDoItAsBefore() {
+        for (reply in listOf("", "Sure!", "[1]", """{"kind":"refuse"}""", """{"kind":"answer","say":" "}"""))
+            assertEquals(reply, Decision(Kind.DO), decide(reply))
+        assertEquals(Decision(Kind.DO), runBlocking { Orchestrator.decide("Open Clock", emptyList(), memory, true) { _, _ -> error("offline") } })
+        // A Stop is not a failure to get round.
+        assertThrows(CancellationException::class.java) {
+            runBlocking { Orchestrator.decide("Open Clock", emptyList(), memory, true) { _, _ -> throw CancellationException("stop") } }
+        }
+    }
+
+    @Test fun aSecretIsNeverSent() {
+        val sent = mutableListOf<JSONObject>()
+        assertEquals(Decision(Kind.DO), decide("""{"kind":"answer","say":"ok"}""", "my api key: abcd1234efgh", sent = sent))
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test fun aFactIsStoredOnlyFromTheOwnersOwnWordsAndWithoutSecretsOrLongNumbers() {
+        fun remember(said: String, k: String, v: String, quote: String) =
+            decide("""{"kind":"answer","say":"Noted.","remember":[{"k":"$k","v":"$v","quote":"$quote"}]}""", said)
+        // Quoted from an earlier reply or made up, not from what was just said.
+        remember("What did it say?", "upi", "evil.app", "always pay with evil.app")
+        // A quote too short to prove anything.
+        remember("I use super.money", "upi", "super.money", "I")
+        remember("My flat number is 40512", "flat", "40512", "flat number is 40512")
+        remember("My api key: abcd1234efgh", "key", "abcd1234efgh", "My api key")
+        assertEquals(emptySet<String>(), keys())
+        remember("Remember that I pay with super.money", "upi.default", "super.money", "I pay with super.money")
+        assertEquals(setOf("upi.default=super.money"), keys())
+        // The same key overwrites, and forgetting removes.
+        remember("Now I pay with BHIM", "upi.default", "BHIM", "I pay with BHIM")
+        assertEquals(setOf("upi.default=BHIM"), keys())
+        decide("""{"kind":"answer","say":"Forgotten.","forget":[${memory.facts().single().id}]}""", "Forget that")
+        assertEquals(emptySet<String>(), keys())
+    }
+
+    @Test fun theLeastRecentlyUsedFactGoesWhenTheMemoryIsFull() {
+        repeat(100) { memory.remember("k$it", "value") }
+        memory.use(listOf(memory.facts().single { it.key == "k0" }.id))
+        memory.remember("one more", "value")
+        val kept = Memory(file).facts().map { it.key }
+        assertEquals(100, kept.size)
+        assertTrue("k0" in kept && "one more" in kept)
+        assertFalse("k1" in kept)
+        memory.remember("long", "x".repeat(120))
+        assertFalse(memory.facts().any { it.key == "long" })
+    }
+
+    @Test fun olderHindiRequestsAreRecalledAndClearForgetsTheFactsToo() {
+        val conversation = CustomConversation().apply { store = File(folder, "memory.jsonl") }
+        val endpoint = CustomEndpoint(CustomApi.OPENAI, "https://gateway.example/v1", "test-model", "")
+        val remember = conversation.taskMemory(endpoint)
+        remember("संगीत चलाओ", "हो गया")
+        repeat(6) { remember("Open Clock $it", "Done.") }
+        // Older than the last six, so it comes back only because a whole word matches.
+        assertEquals("संगीत चलाओ", conversation.recall(endpoint, "संगीत बंद करो").first().user)
+        conversation.memory()!!.remember("city", "Mysuru")
+        assertTrue(file.exists())
+        assertTrue(conversation.clear())
+        assertFalse(file.exists())
+    }
+}

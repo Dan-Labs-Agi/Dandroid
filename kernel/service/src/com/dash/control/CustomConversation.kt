@@ -62,8 +62,15 @@ internal class CustomConversation(
     var store: File? = null
     private var session: Session? = null
 
-    /** Forgets this session and everything kept on the phone. False when the file is still there. */
-    fun clear(): Boolean = synchronized(lock) { session = null; store?.let { it.delete() || !it.exists() } != false }
+    /** Forgets this session and everything kept on the phone. False when a file is still there. */
+    fun clear(): Boolean = synchronized(lock) {
+        session = null
+        // Both are tried, even when the first cannot be removed.
+        listOfNotNull(store, store?.resolveSibling(FACTS)).map { it.delete() || !it.exists() }.all { it }
+    }
+
+    /** What the owner asked Dash to remember. Null without a place to keep it. */
+    fun memory(): Memory? = store?.let { Memory(it.resolveSibling(FACTS)) }
 
     fun keptIn(context: android.content.Context) { store = File(context.noBackupFilesDir, "memory.jsonl") }
 
@@ -81,7 +88,8 @@ internal class CustomConversation(
                 ?.takeIf { it["m"]?.jsonPrimitive?.intOrNull == route }
                 ?.let { Turn(it.getValue("u").jsonPrimitive.content, it.getValue("r").jsonPrimitive.content) }
         }
-        fun words(text: String) = text.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 4 }.toSet()
+        // Marks are part of a word: without them Hindi and Kannada break apart at every vowel sign.
+        fun words(text: String) = text.lowercase().split(Regex("[^\\p{L}\\p{M}\\p{N}]+")).filter { it.length >= 4 }.toSet()
         val wanted = words(task)
         all.dropLast(RECENT).filter { turn -> words(turn.user).any { it in wanted } }.takeLast(RELATED) + all.takeLast(RECENT)
     }
@@ -207,6 +215,7 @@ internal class CustomConversation(
     companion object {
         val active = CustomConversation()
 
+        private const val FACTS = "facts.json"
         private const val MAX_TURNS = 6
         private const val MAX_INPUT = 4_000
         private const val MAX_REPLY = 6_000

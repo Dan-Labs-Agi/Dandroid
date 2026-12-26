@@ -1,11 +1,10 @@
 package com.dash.control
 
+import com.dash.agent.safety.PayApps
 import com.dash.agent.safety.SafetyLists
-import android.provider.Settings
-import android.app.PendingIntent
-import android.app.NotificationManager
-import android.app.NotificationChannel
-import android.app.Notification
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.InputMethod
 import android.app.KeyguardManager
@@ -19,19 +18,25 @@ import android.view.accessibility.*
 import android.view.inputmethod.EditorInfo
 import com.dash.MainActivity
 import com.dash.StartWidget
-import com.dash.R
 
 class DashWindows : AccessibilityService() {
     companion object {
-        private const val PAYMENT_NOTICE = 41
         var instance: DashWindows? = null
             private set
     }
+    // A UPI app installed while Dash Controls is on counts from then, not from the next connect.
+    private val installed = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = PayApps.refresh(context)
+    }
     override fun onServiceConnected() {
         instance = this
+        registerReceiver(installed, IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply { addDataScheme("package") },
+            RECEIVER_NOT_EXPORTED)
         // Android remembers the request across a killed app, and no session survives one.
         watchContent(false)
         try {
+            PayApps.refresh(this)
+            PayWatch.finished(this)
             // Restore the widget if Android killed the previous process before the session could end.
             StartWidget.refresh(this)
             MainActivity.update()
@@ -43,6 +48,7 @@ class DashWindows : AccessibilityService() {
         }
     }
     override fun onUnbind(intent: Intent): Boolean {
+        unregisterReceiver(installed)
         dismissEndAlert()
         binding = null
         instance = null
@@ -81,18 +87,12 @@ class DashWindows : AccessibilityService() {
 
     /**
      * Ends any session and switches Dash Controls off, so the payment app finds nothing reading or capturing the
-     * screen. Android does not let an app switch its own service back on: the notice leads the owner to the switch.
+     * screen. [PayWatch] switches it back on if the owner has granted that; otherwise the notice leads to the switch.
      */
     private fun stepAside(app: String) {
         DashForeground.active?.endForPayment(app)
-        val notices = getSystemService(NotificationManager::class.java)!!
-        notices.createNotificationChannel(NotificationChannel("payment", getString(R.string.payment_channel), NotificationManager.IMPORTANCE_DEFAULT))
-        val settings = PendingIntent.getActivity(this, 0, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), PendingIntent.FLAG_IMMUTABLE)
-        // Without the notification permission this does nothing; the switch-off still happens.
-        notices.notify(PAYMENT_NOTICE, Notification.Builder(this, "payment").setSmallIcon(R.drawable.notification_cursor)
-            .setContentTitle(getString(R.string.payment_off_title)).setContentText(getString(R.string.payment_off_text))
-            .setStyle(Notification.BigTextStyle().bigText(getString(R.string.payment_off_text)))
-            .setContentIntent(settings).setAutoCancel(true).build())
+        // Before disableSelf: Android lets a bound accessibility service start a foreground service.
+        if (!PayWatch.start(this, app)) PayWatch.askOwner(this)
         disableSelf()
     }
 
