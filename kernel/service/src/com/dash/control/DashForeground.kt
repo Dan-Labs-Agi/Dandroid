@@ -270,8 +270,10 @@ class DashForeground : android.app.Service() {
         scope.launch {
             customEndpoint = withContext(Dispatchers.IO) { CustomEndpointSettings.load(this@DashForeground) }
                 ?: return@launch end(getString(R.string.custom_task_configure))
-            if (voice) speechLocale = LocalVoice.sessionLocale(this@DashForeground)
+            if (voice && !cloud) speechLocale = LocalVoice.sessionLocale(this@DashForeground)
             connected(voice = false)
+            // connected() may have ended the session, for a payment app: then no microphone is opened.
+            ensureActive()
             steps.add("custom session: ready, voice=$voice" + if (voice) ", listening in ${speechLocale.toLanguageTag()}" else "")
             transcript.add("start", "voice" to voice, "locale" to speechLocale.toLanguageTag())
             if (cloud) {
@@ -324,6 +326,15 @@ class DashForeground : android.app.Service() {
             heardLanguage = language
             if (session.addressed(text)) transcript.add("heard", "text" to text, "language" to language)
             follow(session.said(text))
+        }
+
+        /** Nothing more can be heard, so the session ends rather than wait for a wake word that cannot arrive. */
+        override fun onBroken(message: String) {
+            if (custom == null) return
+            steps.add("custom session: hearing stopped")
+            transcript.add("error", "text" to message)
+            MainActivity.offerTyping(message)
+            end(message)
         }
 
         override fun onTrouble(message: String) {

@@ -39,9 +39,11 @@ internal class WakeSpotter(private val context: Context) : AutoCloseable {
             it.setEndpointerMode(Recognizer.EndpointerMode.SHORT)
             recognizer = it
         }
-        decoder.acceptWaveForm(pcm, pcm.size)
+        // When an utterance ends on this very chunk its words are in the result, no longer in the partial.
+        val ended = decoder.acceptWaveForm(pcm, pcm.size)
         // Whole words: "hey daniel" is someone else.
-        val words = JSONObject(decoder.partialResult).optString("partial").split(' ')
+        val words = JSONObject(if (ended) decoder.result else decoder.partialResult)
+            .optString(if (ended) "text" else "partial").split(' ')
         val woke = words.size >= 2 && words[0] == "hey" && (words[1] == "dani" || words[1] == "danny")
         if (woke) decoder.reset()
         return woke

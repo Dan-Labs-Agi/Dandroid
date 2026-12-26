@@ -23,6 +23,8 @@ internal class DashEars(context: Context, sarvamKey: String, keyterms: () -> Lis
         fun onPartial(text: String)
         /** The whole utterance, wake words included; "" when nothing was heard. */
         fun onHeard(text: String, language: String?)
+        /** The microphone or the wake word is gone for good. */
+        fun onBroken(message: String)
         fun onTrouble(message: String)
     }
 
@@ -61,7 +63,7 @@ internal class DashEars(context: Context, sarvamKey: String, keyterms: () -> Lis
         mic = record
         thread(name = "Dash-ears") { listen(record) }
         thread(name = "Dash-wake-model") {
-            if (!spotter.load()) tell { onTrouble("Hey Dani wake word is unavailable.") }
+            if (!spotter.load()) tell { onBroken("Hey Dani wake word is unavailable.") }
         }
         return true
     }
@@ -100,16 +102,19 @@ internal class DashEars(context: Context, sarvamKey: String, keyterms: () -> Lis
                         spotter.reset()
                     }
                 } else if (spotter.heard(chunk)) {
-                    tell { onWake() }
                     streaming = true
                     endpoint.begin()
-                    cloud.speechStart(recent)
+                    // One lock for both: no transcript of an earlier utterance can slip in between them.
+                    synchronized(cloud) {
+                        tell { onWake() }
+                        cloud.speechStart(recent)
+                    }
                 }
                 cloud.tick()
             }
         } catch (e: Exception) {
             Log.w("Dash", "Ears failed: ${e.javaClass.simpleName}")
-            tell { onTrouble("The microphone stopped.") }
+            tell { onBroken("The microphone stopped.") }
         } finally {
             record.release()
             spotter.close()

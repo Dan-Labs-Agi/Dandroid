@@ -675,7 +675,9 @@ class MainActivity : ComponentActivity() {
 
     /** Starts the voice session while Dash is visible, which Android requires for the microphone. */
     private fun startTalk() {
-        if (!LocalVoice.onDeviceAvailable(this)) return refuseTalk(R.string.custom_task_no_speech)
+        // With a cloud speech key the phone's own recognizer is not needed.
+        if (BuildConfig.SARVAM_API_KEY.isBlank() && !LocalVoice.onDeviceAvailable(this))
+            return refuseTalk(R.string.custom_task_no_speech)
         // The answer resumes this Start in onRequestPermissionsResult.
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
             return requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), TALK_MICROPHONE)
