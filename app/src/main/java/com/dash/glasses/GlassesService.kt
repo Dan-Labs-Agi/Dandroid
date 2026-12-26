@@ -703,10 +703,6 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
         return if (text.startsWith("I ") || text.startsWith("I'") || text.startsWith("Okay", true)) "$text." else "Okay, $lower."
     }
 
-    private fun shortTask(task: String): String {
-        val words = task.trim().trimEnd('.', '!', '?').split(Regex("\\s+"))
-        return words.take(6).joinToString(" ").replaceFirstChar { it.lowercase() }
-    }
     fun declineTask() { clearTask(); refresh() }
     fun reviewTask() {
         val task = proposal ?: return
@@ -732,6 +728,8 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove(KEY_ADDRESS).apply()
         shutdown("Not connected")
     }
+    /** A payment app is open: the microphone and the link go off. [resume] brings them back with Dash Controls. */
+    fun stepAside() = shutdown("Not connected")
     private fun shutdown(reason: String) = selectDevice(null, reason)
 
     private fun selectDevice(target: String?, reason: String) {

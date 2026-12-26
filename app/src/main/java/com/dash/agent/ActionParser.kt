@@ -2,30 +2,12 @@ package com.dash.agent
 
 import org.json.JSONObject
 
-/**
- * Parses Sico-GUI output: `<think>…</think><summary>…</summary><tool_call>{json}</tool_call>`.
- * Anything malformed is rejected, never guessed at.
- */
+/** Turns a model's action object into an [Action]. Anything malformed is rejected, never guessed at. */
 object ActionParser {
     class Invalid(message: String) : Exception(message)
 
-    private val summaryTag = Regex("<summary>(.*?)</summary>", RegexOption.DOT_MATCHES_ALL)
-    private val callTag = Regex("<tool_call>(.*?)</tool_call>", RegexOption.DOT_MATCHES_ALL)
     private const val MAX_TEXT = 2000
 
-    fun summary(raw: String): String =
-        summaryTag.find(raw.substringAfterLast("</think>"))?.groupValues?.get(1)?.trim().orEmpty()
-
-    fun parse(raw: String): Action {
-        val text = raw.substringAfterLast("</think>")
-        val calls = callTag.findAll(text).toList()
-        if (calls.size != 1) throw Invalid("Expected one <tool_call>, found ${calls.size}")
-        val json = try { JSONObject(calls[0].groupValues[1].trim()) }
-            catch (e: Exception) { throw Invalid("Tool call is not JSON") }
-        return action(json)
-    }
-
-    /** One action object, already separated from the model's other output. */
     fun action(json: JSONObject): Action {
         return when (val type = json.optString("action_type")) {
             "click" -> point(json, "coordinate").let { Action.Click(it.first, it.second) }

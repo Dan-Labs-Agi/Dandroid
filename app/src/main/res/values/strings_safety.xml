@@ -1,17 +1,12 @@
 <resources>
-    <!-- plan2: confirmations, lock pauses, payment hand-off -->
+    <!-- Confirmations and lock pauses -->
     <string name="confirm_title">Allow this step?</string>
     <string name="confirm_allow">Allow</string>
     <string name="confirm_stop">Stop</string>
-    <string name="agent_paused_locked">Paused: unlock your phone to continue</string>
-    <string name="agent_resumed">Unlocked. Continuing…</string>
     <string name="session_paused_title">Paused: phone locked</string>
     <string name="session_paused_text">Still listening. Unlock to let Dash use your phone again.</string>
-    <string name="agent_handoff">Finish this yourself: %1$s</string>
-    <string name="command_done">Done</string>
-    <string name="command_failed">Couldn\'t do that. Is Dash Controls turned on?</string>
 
-    <!-- plan2 P9: vault -->
+    <!-- Vault -->
     <string name="vault_menu">Vault</string>
     <string name="vault_title">Vault</string>
     <string name="vault_explain">Saved secrets are encrypted on this phone. The assistant only ever sees their names; when it needs one, the phone types it directly into the allowed app after you unlock. Payment PINs, CVVs and OTPs can\'t be stored: you always enter those yourself.</string>
@@ -27,24 +22,9 @@
     <string name="vault_locked">The vault is locked. Unlock to continue.</string>
     <string name="vault_needs_lock">Couldn\'t save. The vault needs a screen lock (PIN, pattern or password) on this phone.</string>
     <string name="vault_unlock_title">Unlock the vault</string>
-    <string name="vault_unlock_task">Unlock the vault for this task</string>
 
-    <!-- Android built-in speech (plan2 §6) for offline tasks; OpenAI credentials are used by glasses. -->
-    <string name="voice_speak">🎤 Speak</string>
-    <string name="voice_stop">■ Done talking</string>
-    <string name="voice_transcribing">Finishing…</string>
-    <string name="voice_failed">Speech: %1$s</string>
-    <string name="voice_unavailable">This phone has no speech recognizer.</string>
-    <string name="voice_online_notice">This phone has no on-device speech recognizer, so your voice goes to its online one (usually Google). Don\'t say a PIN or password.</string>
+    <!-- Accounts and API keys; the OpenAI key is used by glasses. -->
     <string name="openai_key_menu">OpenAI API key</string>
-    <string name="cloud_brain_menu">Cloud brain</string>
-    <string name="cloud_brain_explain">The cloud brain answers with a free model over an OpenAI-compatible endpoint. The base URL is empty on purpose: nothing is assumed, because a phone cannot reach a router that listens on a computer&#8217;s loopback. Enter the address the phone can actually reach.</string>
-    <string name="cloud_brain_base_hint">Base URL, for example %1$s</string>
-    <string name="cloud_brain_model_hint">Model (default auto)</string>
-    <string name="cloud_brain_key_hint">API key, blank when the endpoint needs none</string>
-    <string name="cloud_brain_saved">Cloud brain saved</string>
-    <string name="cloud_brain_cleared">Cloud brain cleared. Nothing will be assumed until you set it.</string>
-    <string name="cloud_brain_not_set">Cloud brain: not set</string>
     <string name="model_menu">Model: %1$s</string>
     <string name="openai_sign_in">Sign in with OpenAI</string>
     <string name="openai_continue">Continue with OpenAI</string>
@@ -64,4 +44,11 @@
     <string name="openai_key_saved">Key saved</string>
     <string name="openai_key_clear">Remove</string>
     <string name="openai_key_cleared">Key removed</string>
+    <string name="payment_channel">Payment apps</string>
+    <string name="payment_off_title">Dash switched itself off for your payment</string>
+    <string name="payment_off_text">Nothing of Dash is reading or capturing the screen. When you are done, tap here and switch Dash Controls back on.</string>
+    <string name="payment_watch_text">Nothing of Dash is reading or capturing the screen. Dash comes back by itself when you leave the payment app.</string>
+    <string name="payment_back_title">Dash is back</string>
+    <string name="payment_tap_text">Tap here, then Start, so that Dash can listen again.</string>
+    <string name="payment_back_text">Dash Controls is on again.</string>
 </resources>

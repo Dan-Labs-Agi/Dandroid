@@ -39,7 +39,7 @@ internal data class Release(val tag: String, val versionCode: Int, val apkUrl: S
  * download and install its APK.
  */
 internal object Updates {
-    const val REPO = "rajarshidattapy/Dandroid"
+    const val REPO = "Dan-Labs-Agi/Dash"
     const val EXTRA = "dash_update"
     private const val TAG = "DashUpdate"
     private const val CHANNEL = "updates"

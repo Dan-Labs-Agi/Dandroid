@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import timing from '../kernel/runtime/dash/timing.json' with {type:'json'};
-import {channelOptions, offerBody, typedSession} from '../kernel/runtime/dash/session.mjs';
+import {channelOptions, typedSession} from '../kernel/runtime/dash/session.mjs';
 
 const session = {id:'one'};
 const transport = {type:'webrtc', sdp:'test'};
@@ -20,12 +20,9 @@ function setup(commands = (_, report) => report({command_id:'one',status:'succee
   return {client, receive, accept, sent, calls};
 }
 
-test('fresh offer has a pre-negotiated channel and carries no instruction, account or history', () => {
+test('a session needs an instruction and an answer on the pre-negotiated channel', () => {
   assert.deepEqual(channelOptions, {id:0, negotiated:true});
-  assert.deepEqual(offerBody({type:'offer', sdp:'test', instruction}), {
-    session:{type:'skydive',computer:{platform:'macos'}}, transport:{...transport,dcid:0}});
   assert.throws(() => typedSession({instruction:'   '}), /instruction/);
-  assert.throws(() => offerBody({type:'answer', sdp:'test'}), /offer/);
   for (const bad of [null, {session, transport:{...transport, dcid:1}},
     {session, transport:{...transport,type:'answer'}}, {session:{id:''},transport},
     {session,transport:{...transport,sdp:''}}]) {
@@ -51,7 +48,7 @@ test('a startup error reports only known categories and cannot activate a sessio
   const {client, receive, sent, calls} = setup();
   client.answer({session, transport});
   await assert.rejects(receive({type:'error', error:{code:'invalid_session',message:'private platform detail'}}),
-    {code:'SKYDIVE_PLATFORM', message:'Skydive service error (platform,session,invalid)'});
+    {code:'DASH_PLATFORM', message:'Service error (platform,session,invalid)'});
   await receive(created);
   assert.deepEqual(sent, []);
   assert.deepEqual(calls, []);
@@ -68,7 +65,7 @@ test('only a startup access refusal triggers the account screen', async () => {
     client.answer({session,transport});
     if (started) await receive(created);
     await assert.rejects(receive({type:'error', error:{code}}),
-      e => (e.code === 'SKYDIVE_ACCESS') === denied);
+      e => (e.code === 'DASH_ACCESS') === denied);
   }
 });
 
@@ -82,7 +79,7 @@ test('an access refusal reports only a bare code and known categories', async ()
     const {client, receive} = setup();
     client.answer({session,transport});
     await assert.rejects(receive({type:'error', error}), e => {
-      assert.equal(e.code, 'SKYDIVE_ACCESS');
+      assert.equal(e.code, 'DASH_ACCESS');
       assert.equal(e.reason, reason);
       return true;
     });
@@ -96,7 +93,7 @@ test('errors after submission cannot imply that an instruction was never deliver
     await receive(created);
     if (active) await accept();
     await assert.rejects(receive({type:'error', error:{message:'platform'}}),
-      error => !error.code && error.message === 'Skydive service error (platform)');
+      error => !error.code && error.message === 'Service error (platform)');
   }
 });
 
@@ -171,7 +168,7 @@ test('malformed tool calls cannot dispatch or cause a reply', async () => {
     client.answer({session,transport});
     await receive(created);
     await accept();
-    await assert.rejects(receive({type:'tool.call', call_id}), /Invalid Skydive call ID/);
+    await assert.rejects(receive({type:'tool.call', call_id}), /Invalid call ID/);
     await receive(batch);
     assert.equal(sent.length, 1);
     assert.deepEqual(calls, ['ready']);
@@ -258,7 +255,7 @@ test('malformed or unsupported messages stop the session without reflecting payl
 
 test('startup expires while waiting for a receipt, never after acknowledgement', async t => {
   t.mock.timers.enable({apis:['setTimeout']});
-  const limit = timing.transport.skydiveHandshakeMs;
+  const limit = timing.transport.handshakeMs;
   for (const approved of [false,true]) {
     const {client, receive, accept, calls} = setup();
     client.answer({session,transport});
@@ -317,10 +314,10 @@ test('a brief ICE disconnect pauses once and recovers without replay or a linger
   client.connection('disconnected');
   client.connection('disconnected');
   const queued = client.append('wait');
-  t.mock.timers.tick(timing.transport.skydiveHandshakeMs - 1);
+  t.mock.timers.tick(timing.transport.handshakeMs - 1);
   client.connection('connected');
   client.connection('connected');
-  t.mock.timers.tick(timing.transport.skydiveHandshakeMs);
+  t.mock.timers.tick(timing.transport.handshakeMs);
   assert.deepEqual(calls,['ready','pause','resume']);
   assert.equal(sent.length,1);
   await Promise.resolve();
@@ -339,7 +336,7 @@ test('an outage has a fixed deadline, failed links and Stop are immediate and fi
     await accept();
     client.connection('disconnected');
     if (action === 'timeout') {
-      t.mock.timers.tick(timing.transport.skydiveHandshakeMs - 1);
+      t.mock.timers.tick(timing.transport.handshakeMs - 1);
       client.connection('disconnected');
       assert.deepEqual(calls,['ready','pause']);
       t.mock.timers.tick(1);
@@ -348,7 +345,7 @@ test('an outage has a fixed deadline, failed links and Stop are immediate and fi
     const expected = action === 'stop' ? ['ready','pause'] : ['ready','pause','close'];
     assert.deepEqual(calls,expected);
     client.connection('connected');
-    t.mock.timers.tick(timing.transport.skydiveHandshakeMs);
+    t.mock.timers.tick(timing.transport.handshakeMs);
     await receive(batch);
     assert.deepEqual(calls,expected);
     assert.equal(sent.filter(e => e.type === 'session.close').length, action === 'stop' ? 1 : 0);
@@ -384,7 +381,7 @@ test('a stale receipt, disconnect, Stop or timeout ends a pending instruction on
     if (action === 'stale') await assert.rejects(accept(), /receipt/);
     if (action === 'stop') client.disconnect();
     if (action === 'disconnected') client.connection('disconnected');
-    if (action === 'timeout') t.mock.timers.tick(timing.transport.skydiveHandshakeMs);
+    if (action === 'timeout') t.mock.timers.tick(timing.transport.handshakeMs);
     await failed;
     await receive(batch);
     assert.ok(!calls.includes('computer.commands'));

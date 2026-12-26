@@ -16,7 +16,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * plan2 P9: secrets the agent can use but never see. Values are AES-256-GCM encrypted with a key
+ * Secrets the agent can use but never see. Values are AES-256-GCM encrypted with a key
  * held in the Android Keystore that only works for [UNLOCK_SECONDS] after the user passes a
  * biometric or screen-lock check ([VaultUnlock]); the Keystore itself enforces that window.
  *
@@ -35,7 +35,7 @@ object Vault {
 
     class Locked : Exception("Unlock the vault first")
 
-    /** v1 refuses payment secrets outright (plan2 I5): the user types those themselves. */
+    /** Payment secrets are refused outright, because Dash never pays: the user types those themselves. */
     fun rejectReason(label: String): String? {
         val words = label.lowercase()
         val banned = listOf("upi", "cvv", "cvc", "atm", "mpin", "card", "otp", "bank pin", "debit", "credit")

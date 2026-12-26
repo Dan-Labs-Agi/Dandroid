@@ -20,13 +20,20 @@ object SecretPatterns {
         RegexOption.IGNORE_CASE,
     )
 
+    // "मेरा पिन 4821 है", "ನನ್ನ ಪಿನ್ 4821". No \b, which may not see these scripts, and "पिन कोड" is a postcode.
+    private val native = Regex(
+        "(?<![\\p{L}\\p{M}])(?:पिन|ओटीपी|सीवीवी|पासवर्ड|ಪಿನ್|ಒಟಿಪಿ|ಸಿವಿವಿ|ಪಾಸ್\u200C?ವರ್ಡ್)" +
+            "(?:\\s*(?:नंबर|है|ಸಂಖ್ಯೆ|[:=-]))*\\s*\\p{Nd}{3,}",
+    )
+
     /** True when screen text shows a secret, not just the word for one. */
-    fun shownOnScreen(text: String): Boolean = hasCardNumber(text) || shown.containsMatchIn(text)
+    fun shownOnScreen(text: String): Boolean =
+        hasCardNumber(text) || shown.containsMatchIn(text) || native.containsMatchIn(text)
 
     fun hasCardNumber(text: String): Boolean =
         cardCandidate.findAll(text).any { luhn(it.value.filter(Char::isDigit)) }
 
-    fun hasDisclosure(text: String): Boolean = disclosure.containsMatchIn(text)
+    fun hasDisclosure(text: String): Boolean = disclosure.containsMatchIn(text) || native.containsMatchIn(text)
 
     /** True when [text] contains any secret, including any of [known] (e.g. vault values). */
     fun containsSecret(text: String, known: Collection<String> = emptyList()): Boolean =

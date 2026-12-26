@@ -20,10 +20,11 @@ class GeminiProtocolTest {
 
     @Test fun everyDeclaredFunctionIsUnderstood() {
         val sample = mapOf("x" to 500, "y" to 250, "from_x" to 1, "from_y" to 2, "to_x" to 3, "to_y" to 4,
-            "direction" to "down", "text" to "hi", "button" to "Post", "note" to "Open", "success" to true, "summary" to "Done")
+            "direction" to "down", "text" to "hi", "button" to "Post", "note" to "Open", "success" to true, "summary" to "Done",
+            "name" to "Spotify")
         for (voice in listOf(true, false)) {
             val tools = GeminiProtocol.create(voice).getJSONArray("tools")
-            assertEquals(11, tools.length())
+            assertEquals(12, tools.length())
             for (i in 0 until tools.length()) {
                 val tool = tools.getJSONObject(i)
                 assertEquals("function", tool.getString("type"))
@@ -155,6 +156,9 @@ class GeminiProtocolTest {
         assertEquals(LiveProvider.OPENROUTER, pick(null, LiveProvider.OPENROUTER))
         assertEquals(LiveProvider.OPENROUTER, pick("OPENROUTER", LiveProvider.OPENROUTER, LiveProvider.GEMINI))
         assertEquals(LiveProvider.OPENAI, pick("OPENAI", LiveProvider.GEMINI))
+        assertEquals(LiveProvider.CUSTOM, pick("CUSTOM", LiveProvider.CUSTOM, LiveProvider.GEMINI))
+        assertEquals(LiveProvider.OPENAI, pick("CUSTOM"))
+        assertEquals(LiveProvider.OPENAI, pick(null, LiveProvider.CUSTOM))
         assertEquals("A saved OpenRouter choice needs its key", LiveProvider.OPENAI, pick("OPENROUTER"))
         assertEquals("Either key can run Gemini", LiveProvider.OPENROUTER, pick("GEMINI", LiveProvider.OPENROUTER))
         assertEquals(LiveProvider.GEMINI, pick("REMOVED", LiveProvider.GEMINI))

@@ -26,6 +26,10 @@ class ControlsWaitTest {
         assertEquals(IDLE, wait.advance(120, connected = true, enabled = true))
     }
 
+    @Test fun serviceThatBindsAsTheDeadlineFiresStillStarts() {
+        assertEquals(READY, wait.advance(wait.deadline, connected = true, enabled = true))
+    }
+
     @Test fun repeatedCallbacksDoNotExtendWaitOrStartAfterTimeout() {
         val deadline = wait.deadline
         assertEquals(WAIT, wait.advance(deadline - 1, connected = false, enabled = true))

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="custom_endpoint_title">Cloud model</string>
+    <string name="custom_endpoint_explain">Your model receives your task text and any screen text you allow Dash to share, not microphone audio or pictures.</string>
+    <string name="custom_endpoint_route">Provider</string>
+    <string name="custom_endpoint_usb">DeepSeek over USB</string>
+    <string name="custom_endpoint_usb_help">Uses %1$s through an authorized router on your Mac. Connect with USB debugging and run adb reverse tcp:4191 tcp:4191 on your Mac. No API key needed on the phone.</string>
+    <string name="custom_endpoint_deepseek">DeepSeek API</string>
+    <string name="custom_endpoint_deepseek_help">Uses %1$s. Enter your DeepSeek API key. Provider charges apply.</string>
+    <string name="custom_endpoint_openrouter">OpenRouter</string>
+    <string name="custom_endpoint_openrouter_help">Uses %1$s. Enter your OpenRouter key. Model access and charges depend on your account.</string>
+    <string name="custom_endpoint_manual">Custom</string>
+    <string name="custom_endpoint_manual_help">Set the protocol, URL and model. Use your provider’s API key unless your own endpoint allows unauthenticated access.</string>
+    <string name="custom_endpoint_protocol">API protocol</string>
+    <string name="custom_endpoint_url">Base URL</string>
+    <string name="custom_endpoint_url_hint">https://example.com/v1</string>
+    <string name="custom_endpoint_url_help">Use HTTPS and include any required version or proxy path.</string>
+    <string name="custom_endpoint_model">Model</string>
+    <string name="custom_endpoint_model_hint">Model ID from your endpoint</string>
+    <string name="custom_endpoint_key">API key</string>
+    <string name="custom_endpoint_key_hint">Enter your API key</string>
+    <string name="custom_endpoint_provider_key_required">Enter your API key for this provider.</string>
+    <string name="custom_endpoint_keep_key">A blank field keeps the saved key only if the protocol and endpoint URL stay the same.</string>
+    <string name="custom_endpoint_remove_key">Remove saved key</string>
+    <string name="custom_endpoint_clear">Clear saved settings</string>
+    <string name="custom_endpoint_test">Test model</string>
+    <string name="custom_endpoint_testing">Testing a sample action. No task or screen text is sent…</string>
+    <string name="custom_endpoint_test_success">%1$s (%2$s) returned the expected sample action.</string>
+    <string name="custom_endpoint_test_failed">Model test failed. Check the provider settings.</string>
+    <string name="custom_endpoint_invalid">Check the endpoint settings.</string>
+    <string name="custom_endpoint_storage_error">Could not access the saved settings securely. Try replacing or removing the saved key.</string>
+</resources>

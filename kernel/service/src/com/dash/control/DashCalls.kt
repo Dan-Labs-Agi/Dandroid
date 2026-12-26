@@ -17,7 +17,7 @@ internal class DashCalls(
     private val dispatch: (String, JSONObject, (Boolean) -> Unit) -> Unit,
 ) : AutoCloseable {
     enum class Outcome { FINISHED, FAILED, ACCESS_DENIED }
-    private val worker = Executors.newSingleThreadExecutor { Thread(it, "Skydive-protocol") }.asCoroutineDispatcher()
+    private val worker = Executors.newSingleThreadExecutor { Thread(it, "Dash-protocol") }.asCoroutineDispatcher()
     private val scope = CoroutineScope(worker + SupervisorJob())
     private val main = Handler(Looper.getMainLooper())
     private val alarms = mutableMapOf<Long, Runnable>()

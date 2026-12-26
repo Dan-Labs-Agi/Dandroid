@@ -68,6 +68,8 @@ android {
         versionCode = providers.environmentVariable("DASH_VERSION_CODE").orNull?.takeIf { it.isNotBlank() }?.toInt() ?: 27
         versionName = providers.environmentVariable("DASH_VERSION_NAME").orNull ?: "0.1.26"
         ndk { abiFilters += "arm64-v8a" }
+        // For comparing builds: DASH_EFFORT=low sends that reasoning effort with every step. Normally the model decides.
+        buildConfigField("String", "STEP_EFFORT", "\"${providers.environmentVariable("DASH_EFFORT").orNull?.takeIf { it in setOf("none", "low", "medium", "high") }.orEmpty()}\"")
         buildConfigField("String", "IOS_WAITLIST_URL", "\"${envKey("IOS_WAITLIST_URL", "._-=:/?&%#+~")}\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -105,6 +107,8 @@ android {
             buildConfigField("String", "GEMINI_API_KEY", "\"${envKey("GEMINI_API_KEY")}\"")
             buildConfigField("String", "OPENROUTER_API_KEY", "\"${envKey("OPENROUTER_API_KEY")}\"")
             buildConfigField("String", "FISHAUDIO_API_KEY", "\"${envKey("FISHAUDIO_API_KEY")}\"")
+            buildConfigField("String", "FIREWORKS_API_KEY", "\"${envKey("FIREWORKS_API_KEY")}\"")
+            buildConfigField("String", "SARVAM_API_KEY", "\"${envKey("SARVAM_API_KEY")}\"")
         }
         release {
             // The production Clerk instance, clerk.danlab.dev. Publishable keys are public: they only
@@ -113,6 +117,8 @@ android {
             buildConfigField("String", "GEMINI_API_KEY", "\"\"")
             buildConfigField("String", "OPENROUTER_API_KEY", "\"\"")
             buildConfigField("String", "FISHAUDIO_API_KEY", "\"\"")
+            buildConfigField("String", "FIREWORKS_API_KEY", "\"\"")
+            buildConfigField("String", "SARVAM_API_KEY", "\"\"")
         }
     }
     buildFeatures { buildConfig = true }

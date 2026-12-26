@@ -159,7 +159,8 @@ internal abstract class FunctionCallingModel(protected val host: LiveHost, priva
             is GeminiProtocol.Request.Act -> {
                 val began = SystemClock.elapsedRealtime()
                 // Leaving a private screen is fine; touching what the model can't see is not.
-                val leaving = request.action == Action.Home || request.action == Action.Back || request.action == Action.Wait
+                val leaving = request.action == Action.Home || request.action == Action.Back || request.action == Action.Wait ||
+                    request.action is Action.OpenApp
                 val problem = when {
                     seen == null && !leaving -> if (private) PRIVATE else UNSEEN
                     taps.holdBack(call) -> REPEATED
