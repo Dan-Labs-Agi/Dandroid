@@ -15,6 +15,8 @@ object SafetyLists {
         "net.one97.paytm",                        // Paytm
         "in.org.npci.upiapp",                     // BHIM
         "com.google.android.apps.walletnfcrel",   // Google Wallet
+        "money.super.payments",                   // super.money
+        "com.dreamplug.androidapp",               // CRED
     )
 
     /** Screen text that means "this is a payment or secret-entry screen" (P4, P5). */
