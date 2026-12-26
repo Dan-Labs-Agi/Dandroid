@@ -54,6 +54,56 @@ class CustomTaskTest {
         assertTrue(requests.last().getString("previous_result").contains("do not repeat"))
     }
 
+    @Test fun aCorrectionChangesTheRunningTaskWithoutWaitingForTheReplyToTheOldOne() = runBlocking {
+        val requests = mutableListOf<JSONObject>()
+        val moves = mutableListOf<CustomDecision.Move>()
+        lateinit var task: CustomTask
+        task = CustomTask({ _, input ->
+            requests += JSONObject(input)
+            when (requests.size) {
+                1 -> """{"action":"tap","ref":2}"""
+                // The owner speaks while the model is thinking about the old task.
+                2 -> { launch { task.steer("Show Wi-Fi settings", emptyList()) }; awaitCancellation() }
+                3 -> """{"action":"tap","ref":1}"""
+                else -> """{"action":"finish","success":true,"message":"Wi-Fi settings opened."}"""
+            }
+        }, { first }, { _, move -> moves += move; ActResult(null) })
+        val end = task.run("Show Bluetooth settings")
+        assertEquals("Wi-Fi settings opened.", end.message)
+        assertEquals(listOf(wanted, wrong), moves.map { it.target })
+        assertEquals("Show Wi-Fi settings", requests[2].getString("task"))
+        assertTrue(requests[2].getString("previous_result").contains("changed the task"))
+        // What was done is not forgotten.
+        assertEquals("tap \"Bluetooth\"", requests[2].getJSONObject("untrusted_screen").getJSONArray("actions_done_so_far").getString(0))
+    }
+
+    @Test fun nothingIsDoneWhileTheOwnerSpeaksAndAStaleStepOrFinishNeverRuns() = runBlocking {
+        for (stale in listOf("""{"action":"tap","ref":2}""", """{"action":"finish","success":true,"message":"Old."}""")) {
+            val moves = mutableListOf<CustomDecision.Move>()
+            var asked = 0
+            val speaking = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val task = CustomTask({ _, _ -> when (++asked) { 1 -> stale; 2 -> """{"action":"tap","ref":1}"""
+                else -> """{"action":"finish","success":true,"message":"New."}""" } }, { first }, { _, move -> moves += move; ActResult(null) })
+            task.hold = { speaking.await() }
+            val run = launch { assertEquals("New.", task.run("Show Bluetooth settings").message) }
+            kotlinx.coroutines.delay(20)
+            assertEquals(1, asked); assertTrue(moves.isEmpty())
+            task.steer("Show Wi-Fi settings", emptyList())
+            speaking.complete(Unit)
+            run.join()
+            assertEquals(listOf(wrong), moves.map { it.target })
+        }
+    }
+
+    @Test fun aTaskThatIsStoppedStillStops() = runBlocking {
+        val asked = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val task = CustomTask({ _, _ -> asked.complete(Unit); awaitCancellation() }, { first }, { _, _ -> error("nothing may run") })
+        val run = launch { task.run("Show Bluetooth settings") }
+        asked.await()
+        run.cancel(); run.join()
+        assertTrue(run.isCancelled)
+    }
+
     @Test fun theOpenTabIsReportedButDecidesNoTap() {
         val open = first.copy(elements = listOf(wrong, wanted.copy().apply { selected = true }))
         val controls = JSONObject(open.input("Open Bluetooth", "")).getJSONObject("untrusted_screen").getJSONArray("controls")
@@ -1314,6 +1364,110 @@ class CustomTaskTest {
         // A goal added later cannot carry typed text on either.
         assertTrue(note("""{"goals":["Send smooth jazz tonight to Asha"]}""").contains("goal was refused"))
         assertEquals("""["Share it"]""", record.json()!!.getJSONArray("later").toString())
+    }
+
+    /** The camera of 26 December: its button changes nothing on the screen, and the gallery shows a photo without a word. */
+    private fun selfie(vararg replies: String, saves: Boolean, counted: Boolean = true, goal: String = "Take a selfie", only: String? = null): Triple<CustomDecision.Finish, Int, List<String>> {
+        val camera = CustomScreen(1, "camera", listOf("Front camera preview"), listOf(Element("Take photo", 0, 800, 500, 900), Element("View photos or videos", 500, 800, 1000, 900)))
+        val gallery = CustomScreen(2, "gallery", emptyList(), listOf(Element("Favourite", 0, 0, 500, 100)))
+        var now = first
+        var asked = 0
+        var saved = 0
+        val log = mutableListOf<String>()
+        val task = CustomTask({ _, _ -> replies[asked++] }, { now }, { _, move ->
+            when {
+                move.action is Action.OpenApp -> now = camera
+                move.target?.label == "Take photo" -> if (saves) saved++
+                else -> now = gallery
+            }
+            ActResult(null)
+        })
+        if (counted) task.pictures = { saved }
+        task.onRecord = { log += it }
+        return Triple(runBlocking { if (only != null) task.run(only) else task.run("open camera, take a selfie", goals = listOf("Open the camera app", goal)) }, asked, log)
+    }
+    private val openCamera = """{"action":"open_app","name":"Camera"}"""
+    private val press = """{"action":"tap","ref":1,"record":{"done":"Front camera preview"}}"""
+    private val look = """{"action":"tap","ref":2}"""
+    private val claim = """{"action":"finish","success":true,"message":"Taken.","record":{"done":"2. Take a selfie: selfie photo shown in gallery"}}"""
+
+    @Test fun aSelfieIsDoneWhenThePhoneSavedAPictureWhateverTheModelQuotes() {
+        // As soon as it is saved the request is over: no look in the gallery, no more model calls.
+        val (result, asked, log) = selfie(openCamera, press, saves = true)
+        assertEquals(CustomDecision.Finish(true, "Done: Open the camera app; Take a selfie."), result)
+        assertEquals(2, asked)
+        assertEquals("goal 2 done (the phone saved a picture)", log.last())
+    }
+
+    @Test fun aSelfieAskedForAloneIsHeldToTheSameProof() {
+        val tap = """{"action":"tap","ref":1}"""
+        val end = """{"action":"finish","success":true,"message":"Taken."}"""
+        for (only in listOf("Take a selfie", "can you take a selfie?")) {
+            assertTrue(only, selfie(openCamera, tap, saves = true, only = only).first.success)
+            val unsure = selfie(openCamera, tap, look, end, end, saves = false, only = only).first
+            assertFalse(only, unsure.success)
+            assertTrue(unsure.message, unsure.message.startsWith("Could not confirm"))
+            // The camera's own button is always on the screen, so quoting it proves nothing.
+            val quoted = """{"action":"finish","success":true,"message":"Taken.","record":{"done":"Take photo"}}"""
+            assertFalse(only, selfie(openCamera, tap, quoted, quoted, quoted, saves = false, only = only).first.success)
+        }
+    }
+
+    @Test fun aSelfieNobodySawSavedIsNeitherDoneNorCalledNotDone() {
+        val unsure = CustomDecision.Finish(false, "Could not confirm: Take a selfie. Done: Open the camera app.")
+        assertEquals(unsure, selfie(openCamera, press, look, claim, finish, saves = false).first)
+        assertEquals(unsure, selfie(openCamera, press, look, claim, finish, saves = true, counted = false).first)
+        // A saved picture proves nothing about a goal that asks for more than a picture.
+        assertEquals("Could not confirm: Take a selfie and send it to Ravi. Done: Open the camera app.",
+            selfie(openCamera, press, look, claim, finish, saves = true, goal = "Take a selfie and send it to Ravi").first.message)
+        // The model says so without having pressed anything for it: that is not done.
+        assertEquals("Not done: Take a selfie. Done: Open the camera app.",
+            selfie(openCamera, claim.replace("2. Take a selfie: selfie photo shown in gallery", "Front camera preview"), finish, finish, saves = false).first.message)
+    }
+
+    @Test fun aCorrectionKeepsWhatFinishedGoalsDid() = runBlocking {
+        val phone = Phone()
+        val requests = mutableListOf<JSONObject>()
+        lateinit var task: CustomTask
+        fun ran(at: Int) = requests[at].getJSONObject("untrusted_screen").getJSONArray("actions_done_so_far").toString()
+        task = CustomTask({ _, input ->
+            requests += JSONObject(input)
+            when (requests.size) {
+                1 -> """{"action":"open_app","name":"Mail"}"""
+                2 -> """{"action":"wait"${done("Mail page 0")}}"""
+                3 -> { launch { task.steer("Open Mail, then Shop, then Maps", listOf("Open Shop", "Open Maps"), done = listOf("OpenApp Mail")) }; awaitCancellation() }
+                4 -> """{"action":"open_app","name":"Shop"}"""
+                5 -> """{"action":"open_app","name":"Maps"${done("Shop page 0")}}"""
+                else -> """{"action":"finish","success":true,"message":"All open."${done("Maps page 0")}}"""
+            }
+        }, { phone.screen() }, { _, move -> phone.act(move) })
+        assertTrue(task.run("Open Mail, then Clock", goals = listOf("Open Mail", "Open Clock")).success)
+        assertEquals("""["OpenApp Mail"]""", ran(3))
+        // Also after the first of the new goals is settled.
+        assertEquals("""["OpenApp Mail","open_app Maps"]""", ran(5))
+    }
+
+    @Test fun aSecretInACorrectionNeverReachesTheModel() {
+        for (bad in listOf("my password is hunter2", " ", "a".repeat(1_001))) {
+            val sent = mutableListOf<String>()
+            lateinit var task: CustomTask
+            task = CustomTask({ _, input -> sent += input; if (sent.size == 1) task.steer(bad, null); """{"action":"tap","ref":1}""" },
+                { first }, { _, _ -> error("nothing may run") })
+            assertThrows(LiveError::class.java) { runBlocking { task.run("Show Bluetooth settings") } }
+            assertEquals(1, sent.size)
+        }
+    }
+
+    @Test fun aCorrectionDuringAShortcutIsStillDone() = runBlocking {
+        for (said in listOf("Open Clock", "Go home")) {
+            var now = first
+            val sent = mutableListOf<JSONObject>()
+            lateinit var task: CustomTask
+            task = CustomTask({ _, input -> sent += JSONObject(input); """{"action":"finish","success":true,"message":"Timer set."}""" }, { now },
+                { _, _ -> now = first.copy(app = "pkg.Clock"); task.steer("Open Clock and set a timer", emptyList()); ActResult(null) })
+            assertEquals(said, "Timer set.", task.run(said, apps = installed).message)
+            assertEquals("Open Clock and set a timer", sent.single().getString("task"))
+        }
     }
 
     /** Runs [replies] on the test phone and returns the answer, the moves and the record's log. */

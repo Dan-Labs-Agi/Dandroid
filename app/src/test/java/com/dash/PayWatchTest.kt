@@ -71,6 +71,12 @@ class PayWatchTest {
         assertEquals("dash/Controls:a/Reader", PayWatch.withService("dash/Controls:a/Reader", "dash/Controls"))
     }
 
+    @Test fun everyOwnersOwnUpiAppsAreFoundWithoutTheList() {
+        // What answers a UPI link on this phone is enough: these two, and one no list has ever heard of.
+        val answering = listOf("money.super.payments", "com.google.android.apps.nbu.paisa.user", "example.newbank")
+        assertEquals(answering.toSet(), PayApps.detected(answering, "com.dash", "example.home"))
+    }
+
     @Test fun chatShopHomeAndDashAreNotPaymentApps() {
         val answering = listOf("example.bank", "com.whatsapp", "com.truecaller", "example.home", "com.dash")
         assertEquals(setOf("example.bank"), PayApps.detected(answering, "com.dash", "example.home"))

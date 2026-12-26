@@ -14,20 +14,23 @@ import java.util.Base64
 /**
  * Sarvam's realtime speech-to-text over one warm socket, with the client deciding where an utterance
  * ends. An utterance is kept until its transcript arrives and replayed once on a new socket if the
- * old one dies. [tick] connects, keeps the socket alive and gives up on a missing transcript.
+ * old one dies, and every callback names it. One at a time: only a stream that is not [busy] takes another. [tick] connects, keeps the socket alive and gives up on a missing transcript.
  * Callbacks come on the caller's or the socket's thread, and never after [close].
  */
 internal class SarvamStream(
     private val key: String,
     private val keyterms: () -> List<String>,
-    private val partial: (String) -> Unit,
-    private val heard: (String, String?) -> Unit,
-    private val trouble: (String) -> Unit,
+    private val partial: (Said, String) -> Unit,
+    private val heard: (Said, String, String?) -> Unit,
+    private val trouble: (Said, String) -> Unit,
     private val connector: WebSocket.Factory = OkHttpClient(),
 ) : AutoCloseable {
     private var socket: WebSocket? = null
     private var begun = false
-    private var utterance: MutableList<String>? = null
+    private var said: Said? = null
+    /** What was sent of [said]. */
+    private val utterance = mutableListOf<String>()
+    val busy: Boolean @Synchronized get() = said != null
     private var ended = false
     private var silent = false
     private var retried = false
@@ -37,28 +40,27 @@ internal class SarvamStream(
     private var endedAt = 0L
 
     @Synchronized
-    fun speechStart(preroll: List<ByteArray>) {
+    fun speechStart(of: Said) {
         if (closed) return
-        // An earlier transcript still on its way must not answer this utterance.
-        if (utterance != null) drop()
-        utterance = mutableListOf()
+        said = of
+        utterance.clear()
         ended = false
         retried = false
         send("""{"event":"speech_start"}""")
-        preroll.forEach(::audio)
+        of.sound.forEach(::audio)
         if (socket == null) connect()
     }
 
     @Synchronized
     fun audio(pcm: ByteArray) {
-        if (utterance == null || ended) return
+        if (said == null || ended) return
         send("""{"event":"audio_input","audio":"${Base64.getEncoder().encodeToString(pcm)}"}""")
     }
 
     /** [silent]: nothing was said, so a missing transcript is no failure. */
     @Synchronized
     fun speechEnd(silent: Boolean) {
-        if (utterance == null || ended) return
+        if (said == null || ended) return
         send("""{"event":"speech_end"}""")
         ended = true
         this.silent = silent
@@ -69,14 +71,15 @@ internal class SarvamStream(
     fun tick() {
         if (closed) return
         val now = System.nanoTime()
-        if (utterance != null && ended && now - endedAt >= ANSWER) {
+        val late = said
+        if (late != null && ended && now - endedAt >= ANSWER) {
             drop()
-            if (silent) heard("", null) else trouble(LOST)
+            if (silent) heard(late, "", null) else trouble(late, LOST)
         }
         val open = socket
         if (open == null) {
             if (now - connectedAt >= IDLE) connect()
-        } else if (begun && utterance == null && now - sentAt >= IDLE) {
+        } else if (begun && said == null && now - sentAt >= IDLE) {
             // Sarvam closes a socket that hears nothing for 60 s.
             open.send("""{"event":"ping"}""")
             sentAt = now
@@ -84,7 +87,7 @@ internal class SarvamStream(
     }
 
     private fun send(message: String) {
-        utterance?.add(message)
+        if (said != null) utterance += message
         if (begun) socket?.send(message)
         sentAt = System.nanoTime()
     }
@@ -106,7 +109,7 @@ internal class SarvamStream(
     }
 
     private fun drop() {
-        utterance = null
+        said = null
         socket?.cancel()
         socket = null
         begun = false
@@ -118,13 +121,13 @@ internal class SarvamStream(
         dead.cancel()
         socket = null
         begun = false
-        if (utterance == null) return
+        val of = said ?: return
         if (!retried) {
             retried = true
             connect()
         } else {
-            utterance = null
-            trouble(LOST)
+            said = null
+            trouble(of, LOST)
         }
     }
 
@@ -134,13 +137,13 @@ internal class SarvamStream(
         when (event.optString("event")) {
             "session.begin" -> {
                 begun = true
-                utterance?.forEach { from.send(it) }
+                if (said != null) utterance.forEach { from.send(it) }
                 sentAt = System.nanoTime()
             }
-            "transcript.partial" -> if (utterance != null) partial(event.optString("text"))
-            "transcript.final" -> if (utterance != null) {
-                utterance = null
-                heard(event.optString("text"), event.opt("language") as? String)
+            "transcript.partial" -> said?.let { partial(it, event.optString("text")) }
+            "transcript.final" -> said?.let {
+                said = null
+                heard(it, event.optString("text"), event.opt("language") as? String)
             }
             "error" -> if (event.optBoolean("is_fatal", true)) lost(from)
         }

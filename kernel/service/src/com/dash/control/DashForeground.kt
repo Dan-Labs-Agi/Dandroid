@@ -49,7 +49,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -92,11 +94,21 @@ class DashForeground : android.app.Service() {
         /** A session that listens, runs what it heard and listens again until it is stopped. */
         internal const val CUSTOM_VOICE = "com.dash.control.CUSTOM_VOICE"
         private const val TALK = "talk"
+        private const val RUNNING = "running"
         internal const val RESUMED = "resumed"
-        private const val TALK_MS = 60_000L
-        private const val MEDIA_CHECKS = 10
+        private const val MEDIA_CHECKS = 14
+        private const val MEDIA_HELD = 4
         private const val MEDIA_CHECK_MS = 150L
         private const val DRAW_MS = 15_000L
+        /** Tokens for a drawing: with thought, one sometimes takes more than other replies may. */
+        private const val DRAW_ROOM = 8_192
+        private const val MARK_CHECK_MS = 500L
+        /** For as long as a drawing is shown. */
+        private const val MARK_CHECKS = 60
+        private const val GRID = 24
+        private const val MAX_DIFFERENCE = 16
+        /** The longest request a task takes. */
+        private const val MAX_WHOLE = 1_000
         /** Short commands that the transcription otherwise takes for other words: "pause" came back as "pass" and "piece". */
         private val COMMANDS = listOf("pause", "play", "next song", "stop", "go back", "go home", "scroll down", "selfie", "screenshot")
         private const val RESUME_MS = 15 * 60_000L
@@ -144,9 +156,24 @@ class DashForeground : android.app.Service() {
     private var ears: DashEars? = null
     /** The notification title last posted for the session. */
     private var customShown: Int? = null
-    /** The request that is running and its words, so that "Hey Dani" can stop it. */
-    private var running: Job? = null
-    private var working: String? = null
+    /** The request that is running, or was the last to run. [done]: what Dash has done for it. */
+    private class Request(var words: String, val done: MutableList<String> = mutableListOf()) {
+        var state = RUNNING
+        /** Set while the model works on it: only then can a correction change it as it runs. */
+        var task: CustomTask? = null
+        var job: Job? = null
+        /** It asks to forget something and may say it, so its words are not remembered. */
+        var forgets = false
+    }
+    /** Kept until the owner stops it, so that it can be corrected or carried on. */
+    private var request: Request? = null
+    private val running get() = request?.takeIf { it.state == RUNNING }
+    /** Everything said that Dash has not dealt with yet. */
+    private val pending = Pending()
+    /** Told whenever there may be something to judge. */
+    private var toJudge = Channel<Unit>(Channel.CONFLATED)
+    /** On while somebody who called Dash is still speaking or not yet understood. What is running waits. */
+    private val waiting = MutableStateFlow(false)
     private var customEndpoint: CustomEndpoint? = null
     private var speechLocale = Locale.getDefault()
     private var talk: TalkRequest? = null
@@ -155,7 +182,7 @@ class DashForeground : android.app.Service() {
     internal val listening get() = custom?.state == CustomSession.State.LISTENING
     private val steps by lazy { StepLog(this) }
     private val transcript by lazy { Transcript(this) { customEndpoint?.containsCredential(it) == true } }
-    /** The language tag the recognizer detected for what it is hearing, when it says. */
+    /** The language tag the on-device recognizer detected for what it is hearing, when it says. */
     private var heardLanguage: String? = null
     private var target: DashWindows.Target? = null
     private var serial = 0L
@@ -289,13 +316,15 @@ class DashForeground : android.app.Service() {
                     com.dash.BuildConfig.FISHAUDIO_API_KEY, ::keyterms, hearing)
                 ears = opened
                 if (!opened.start()) return@launch end(getString(R.string.custom_task_no_microphone).also(MainActivity::offerTyping))
+                // After a tap the first command needs no wake word. A session that came back by itself waits for one.
                 if (!resumed) {
                     opened.capture()
-                    talkedAt = SystemClock.elapsedRealtime()
+                    pending.talkedAt = SystemClock.elapsedRealtime()
                 }
             }
-            follow(if (voice) session.startVoice(SystemClock.elapsedRealtime(), resumed) else session.startTask(task))
+            follow(if (voice) session.startVoice(SystemClock.elapsedRealtime()) else session.startTask(task))
             if (!voice) return@launch
+            scope.launch { judgeAll(toJudge) }
             val audio = getSystemService(AudioManager::class.java)!!
             while (true) {
                 delay(CUSTOM_TICK_MS)
@@ -303,16 +332,18 @@ class DashForeground : android.app.Service() {
                 val playing = audio.isMusicActive
                 follow(session.tick(SystemClock.elapsedRealtime(), playing))
                 // Not over music: its words would be taken for the owner's.
-                ears?.let { val on = !playing && !paused && talking(session); if (it.talking != on) { it.talking = on; showCustom() } }
+                ears?.let { val on = !playing && !paused && talking(); if (it.talking != on) { it.talking = on; showCustom() } }
                 // Standby begins without a step, and the owner must see that only "Hey Dani" is heard now.
                 if (session.standby != standby) showCustom()
             }
         }
     }
 
-    /** Whether the owner is in conversation with Dash, so that the wake word is not needed. */
-    private fun talking(session: CustomSession) = session.state == CustomSession.State.WORKING ||
-        SystemClock.elapsedRealtime() - talkedAt < TALK_MS
+    /**
+     * Whether the owner is in conversation with Dash, so that the wake word is not needed. Work that goes on
+     * longer than that goes on, but the room is no longer listened to.
+     */
+    private fun talking() = pending.talking(SystemClock.elapsedRealtime())
 
     private fun tapCustom() { custom?.let { follow(it.tap(SystemClock.elapsedRealtime())) } }
 
@@ -324,61 +355,39 @@ class DashForeground : android.app.Service() {
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
         .setOnAudioFocusChangeListener {}.build()
+    private var hushed = false
     private fun hush(on: Boolean) {
+        if (on == hushed) return
+        hushed = on
         val audio = getSystemService(AudioManager::class.java)!!
         if (on) audio.requestAudioFocus(quiet) else audio.abandonAudioFocusRequest(quiet)
     }
 
     private val hearing = object : DashEars.Listener {
-        override fun onSpeech() { custom?.overhear() }
-
-        override fun onWake(within: Boolean) {
-            val session = custom ?: return
-            transcript.add("wake")
-            musicPlayed = getSystemService(AudioManager::class.java)!!.isMusicActive
-            hush(true)
-            if (session.state == CustomSession.State.WORKING) cancelRunning("")
-            follow(session.wake(SystemClock.elapsedRealtime(), within))
-            getSystemService(Vibrator::class.java)?.let { vibrator -> runCatching {
-                vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK),
-                    VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ACCESSIBILITY))
-            } }
+        override fun onBegin(said: Said) {
+            if (custom == null || !pending.begin(said, ears?.talking == true)) return
+            if (said.called) {
+                said.music = getSystemService(AudioManager::class.java)!!.isMusicActive || pending.any { it !== said && it.music }
+                if (said.began == Said.Began.NAME || said.began == Said.Began.WITHIN) {
+                    transcript.add("wake")
+                    getSystemService(Vibrator::class.java)?.let { vibrator -> runCatching {
+                        vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK),
+                            VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ACCESSIBILITY))
+                    } }
+                }
+            }
             customScope?.launch(Dispatchers.IO) { customEndpoint?.warm() }
+            attend()
         }
 
-        override fun onPartial(text: String) {
-            val session = custom?.takeIf { it.state == CustomSession.State.LISTENING } ?: return
-            session.speaking(SystemClock.elapsedRealtime())
-            // What was not said to Dash is not kept.
-            if (session.addressed(text)) transcript.add("partial", "text" to text)
+        override fun onPartial(said: Said, text: String) {
+            // What may not be for Dash is neither shown nor kept.
+            if (said !in pending || !said.called) return
+            transcript.add("partial", "text" to text)
             showCustom(text)
         }
 
-        override fun onHeard(text: String, language: String?, other: String?) {
-            hush(false)
-            val session = custom ?: return
-            // The recognizer that caught the wake word caught the owner, not the television.
-            if (other != null && !session.addressed(text) && session.addressed(other)) return onHeard(other, null, text)
-            heardLanguage = language
-            alsoHeard = other?.let(session::command)?.takeIf { it.isNotEmpty() && CustomTask.allowed(it) }
-            // What may have been meant for someone else is written down only once it is known to be for Dash.
-            if (session.named && session.addressed(text) || CustomSession.calls(text)) {
-                transcript.add("other", "text" to other)
-                transcript.add("heard", "text" to text, "language" to language)
-            }
-            // Debug builds only: the first words, enough to see how the wake word was spelt.
-            else if (!session.addressed(text)) transcript.add("not for Dash", "text" to text.split(' ').take(3).joinToString(" "), "language" to language)
-            if (session.state == CustomSession.State.WORKING) return overheard(session, text, language)
-            val held = suspended
-            suspended = null
-            // It only sounded like the name: the request it cut into goes on.
-            if (held != null && !session.addressed(text)) {
-                corrected = held
-                return follow(session.carryOn())
-            }
-            corrected = held
-            follow(session.said(text))
-        }
+        override fun onHeard(said: Said) = heard(said)
 
         /** Nothing more can be heard, so the session ends rather than wait for a wake word that cannot arrive. */
         override fun onBroken(message: String) {
@@ -389,59 +398,192 @@ class DashForeground : android.app.Service() {
             end(message)
         }
 
-        override fun onTrouble(message: String) {
-            hush(false)
-            val session = custom ?: return
+        override fun onDropped(said: Said) {
+            pending.remove(said)
+            attend()
+        }
+
+        override fun onTrouble(said: Said, message: String) {
+            if (!pending.remove(said)) return
             steps.add("custom session: cloud hearing failed")
             transcript.add("error", "text" to message)
-            controls?.announce(message)
-            follow(session.said(""))
+            attend()
+            if (said.called) controls?.announce(message)
         }
     }
 
-    /** Something said without the wake word while a request runs. The request goes on unless that was meant for Dash. */
-    private fun overheard(session: CustomSession, text: String, language: String?) {
-        val also = alsoHeard
-        alsoHeard = null
-        if (text.isBlank()) return
-        val endpoint = customEndpoint ?: return
-        val current = working?.let { Orchestrator.Current(it, doneSoFar.toList()) }
-        customScope?.launch {
-            val decision = judge(endpoint, text, also, current, sure = false) ?: return@launch
-            if (decision.kind == Orchestrator.Kind.IGNORE) return@launch
-            transcript.add("heard", "text" to text, "language" to language)
-            when (decision.kind) {
-                Orchestrator.Kind.STOP -> stopRequest()
-                // An answer needs nothing of the phone, so what is running need not stop for it.
-                Orchestrator.Kind.ANSWER -> controls?.announce(decision.say.take(160))
-                else -> {
-                    if (session.state == CustomSession.State.WORKING) cancelRunning(text)
-                    suspended = null
-                    session.wake(SystemClock.elapsedRealtime(), within = true)
-                    corrected = current
-                    judged = decision
-                    follow(session.said(text))
-                }
-            }
+    /** Music and the running request wait while somebody who called Dash speaks, and go on once they need not. */
+    private fun attend() {
+        if (active !== this) return
+        hush(pending.any { it.called && !it.ready })
+        waiting.value = pending.any { it.called }
+        toJudge.trySend(Unit)
+        showCustom()
+    }
+
+    /**
+     * The words of [said] are known. Nothing but "stop" is obeyed at once, before anything that is
+     * still being judged. With no request running, "stop" over music is about the music, which is judged like any other.
+     */
+    private fun heard(said: Said) {
+        if (said !in pending) return
+        val stop = pending.heard(said, SystemClock.elapsedRealtime(), running != null)
+        if (said.endedAt > 0) steps.add("custom session: words ${said.heardAt - said.endedAt} ms after speech, ${said.began.name.lowercase()}")
+        if (stop) {
+            transcript.add("heard", "text" to said.meaning().words)
+            stop()
         }
+        attend()
+    }
+
+    private suspend fun judgeAll(queue: Channel<Unit>) {
+        for (x in queue) while (true) {
+            val said = pending.next() ?: break
+            try {
+                obey(said)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                steps.add("custom session: could not judge, ${e.javaClass.simpleName}")
+            }
+            pending.remove(said)
+            attend()
+        }
+    }
+
+    /** Decides whether [said] was for Dash and does it: a correction changes the running request, which then goes on. */
+    private suspend fun obey(said: Said) {
+        val endpoint = customEndpoint ?: return
+        val (words, also, sure) = said.meaning()
+        if (words.isEmpty()) {
+            // Only the name was said, so what comes next is for Dash.
+            if (sure && said.began != Said.Began.CALLED) {
+                pending.talkedAt = SystemClock.elapsedRealtime()
+                ears?.capture() ?: stop()
+            }
+            return
+        }
+        fun keep() {
+            transcript.add("other", "text" to also)
+            transcript.add("heard", "text" to words, "language" to said.language)
+        }
+        if (sure) keep()
+        // Debug builds only: the first words, enough to see how the wake word was spelt.
+        else if (said.called) transcript.add("not for Dash", "text" to words.split(' ').take(3).joinToString(" "), "language" to said.language)
+        if (sure && also == null && running == null && isLocal(words)) return start(Request(words), said = said)
+        // The name was not in it after all, and nobody was talking to Dash: a stranger's words are not even judged.
+        if (!sure && said.called && !said.talking) return
+        val judged = request
+        // As it is now: if it ends while this is judged, a correction still goes on from what it did.
+        val before = judged?.takeIf { it.state != "finished" }?.done
+        val decision = judge(endpoint, words, also, judged, sure, spoken = true, music = said.music) { said in pending }
+        // Stopped, or over, while it was being judged.
+        val kind = pending.verdict(said, sure, decision) ?: return
+        val now = running
+        if (kind == Orchestrator.Kind.IGNORE) {
+            if (sure) {
+                pending.talkedAt = SystemClock.elapsedRealtime()
+                controls?.announce(getString(R.string.custom_session_again))
+            }
+            return
+        }
+        pending.talkedAt = SystemClock.elapsedRealtime()
+        custom?.stay(pending.talkedAt)
+        if (!sure) keep()
+        decision?.let(::keepDecision)
+        val whole = decision?.task ?: now?.takeIf { decision == null }?.let { "${it.words}. $words" }
+        val meant = decision?.heard ?: words
+        // A running request is not checked again as a new one is, so a secret must not get into it here.
+        if (now != null && (!CustomTask.allowed(words) || endpoint.containsCredential(words) || (whole?.length ?: 0) > MAX_WHOLE)) {
+            controls?.announce(getString(R.string.custom_session_not_added))
+            return
+        }
+        val pressed = if (now == null) null else decision?.media?.let { media(it, said.music) }
+        // Stopped while the key was being tried.
+        if (said !in pending) return
+        when {
+            decision?.kind == Orchestrator.Kind.STOP -> stop()
+            // An answer or a headset key needs nothing of the screen, so what is running need not stop for it.
+            decision?.kind == Orchestrator.Kind.ANSWER -> {
+                forget(decision)
+                if (decision.forgotten.isEmpty()) CustomConversation.active.taskMemory(endpoint)(words, decision.say)
+                controls?.announce(decision.say.take(160))
+            }
+            pressed != null -> {
+                if (now?.state == RUNNING) now.task?.steer("${now.words}. (Since then the owner said \"$meant\", and that is done: leave it so.)", goals = null)
+                controls?.announce(getString(pressed))
+            }
+            whole != null -> {
+                transcript.add("meant", "text" to whole)
+                val task = now?.takeIf { it.state == RUNNING }?.task
+                if (task != null) {
+                    steps.add("custom session: request changed as it ran")
+                    now.words = whole
+                    decision?.let(::forget)
+                    now.forgets = now.forgets || decision?.forgotten?.isNotEmpty() == true
+                    askedRisky = decision?.risky == true || CustomTask.risky(whole)
+                    task.steer(whole, decision?.goals.orEmpty(), decision?.facts.orEmpty(), now.done.toList())
+                } else start(Request(whole, before.orEmpty().toMutableList()), decision ?: Orchestrator.Decision(Orchestrator.Kind.DO), said)
+            }
+            else -> start(Request(meant).also { if (meant != words) transcript.add("meant", "text" to meant) }, decision ?: Orchestrator.Decision(Orchestrator.Kind.DO), said)
+        }
+    }
+
+    private fun isLocal(words: String) = CustomTask.local(words) != null || CustomTask.opens(words, AppLauncher.known) != null
+
+    private fun keepDecision(decision: Orchestrator.Decision) = transcript.add("decision", "kind" to decision.kind.name, "say" to decision.say,
+        "goals" to decision.goals.joinToString("; "), "facts" to decision.facts.joinToString("; "))
+
+    private fun forget(decision: Orchestrator.Decision) {
+        if (decision.forgotten.isNotEmpty()) CustomConversation.active.forget(decision.forgotten)
     }
 
     /** What the orchestrator makes of [text]. [sure]: it was said to Dash. Null when it could not or may not be asked. */
-    private suspend fun judge(endpoint: CustomEndpoint, text: String, also: String?, current: Orchestrator.Current?, sure: Boolean): Orchestrator.Decision? {
+    private suspend fun judge(endpoint: CustomEndpoint, text: String, also: String?, current: Request?, sure: Boolean,
+                              spoken: Boolean, music: Boolean, still: () -> Boolean = { true }): Orchestrator.Decision? {
         val conversation = CustomConversation.active
+        conversation.keptIn(this)
         val memory = conversation.memory(endpoint) ?: return null
         if (!CustomTask.allowed(text) || endpoint.containsCredential(text) ||
             customSensitivity(read().info) != CloudGate.Sensitivity.NOT_SENSITIVE) return null
         var raw = ""
-        return withTimeoutOrNull(DECIDE_MS) {
-            Orchestrator.decide(text, conversation.recall(endpoint, text), memory, !sure, musicPlayed, also, current,
-                sure || CustomSession.calls(text)) { system, input ->
+        suspend fun once() = withTimeoutOrNull(DECIDE_MS) {
+            Orchestrator.decide(text, conversation.recall(endpoint, text), memory, spoken, music, also,
+                current?.let { Orchestrator.Current(it.words, it.done.toList(), it.state) }, sure, still) { system, input ->
                 endpoint.complete(system, input, effort = "none").also { raw = it }
             }
-        }?.also {
-            if (it.kind != Orchestrator.Kind.IGNORE) transcript.reply(raw)
-            steps.add("custom task: orchestrator ${it.kind}" + if (sure) "" else ", overheard")
         }
+        // Unjudged, a drawing would go to the model that only taps, and a correction to the end of the old request.
+        return (once() ?: if (sure && still()) once() else null).also {
+            if (it != null && it.kind != Orchestrator.Kind.IGNORE) transcript.reply(raw)
+            steps.add("custom task: orchestrator ${it?.kind ?: "gave no answer"}" + if (sure) "" else ", overheard")
+        }
+    }
+
+    /** Runs [next] in place of whatever is running. [decision]: what was judged of it; null when nobody has judged it yet. */
+    private fun start(next: Request, decision: Orchestrator.Decision? = null, said: Said? = null) {
+        running?.let { cancel(it, "The owner asked for something else before this was finished.") }
+        if (custom?.work() != true) return
+        talk?.cancel()
+        talk = null
+        request = next
+        pending.talkedAt = SystemClock.elapsedRealtime()
+        val heardAt = said?.heardAt ?: SystemClock.elapsedRealtime()
+        next.job = customScope?.launch { runCustom(next, decision, said?.music == true, heardAt) }
+        listenForWake()
+        showCustom()
+    }
+
+    /** Ends the running request for good: it is not carried on either. */
+    private fun stop() {
+        val was = running
+        was?.let { cancel(it, "The owner stopped this.") }
+        request = null
+        if (was == null) return
+        talk?.cancel()
+        talk = null
+        custom?.let { follow(it.stopped(SystemClock.elapsedRealtime())) }
+        controls?.announce(getString(R.string.custom_task_stopped))
     }
 
     /** Carries out what [CustomSession] decided. */
@@ -452,14 +594,7 @@ class DashForeground : android.app.Service() {
             is CustomSession.Step.Listen -> listenCustom(step.turn)
             CustomSession.Step.Pause -> { talk?.cancel(); talk = null }
             CustomSession.Step.Idle -> Unit
-            is CustomSession.Step.Run -> {
-                talk?.cancel()
-                talk = null
-                val heardAt = SystemClock.elapsedRealtime()
-                working = step.text
-                running = customScope?.launch { runCustom(step.text, heardAt) }
-                listenForWake()
-            }
+            is CustomSession.Step.Run -> return start(Request(step.text))
             is CustomSession.Step.Stop -> {
                 steps.add("custom session: stopped, ${step.why}")
                 val reason = when (step.why) {
@@ -477,15 +612,21 @@ class DashForeground : android.app.Service() {
 
     /**
      * While a request runs, the on-device recognizer keeps listening for "Hey Dani". Anything said without it
-     * is dropped on the phone. With it, the request stops and what followed takes its place.
+     * is dropped on the phone. What follows the name is judged beside the request, which waits for it.
      */
     private fun listenForWake() {
-        val session = custom?.takeIf { ears == null && it.loop && it.state == CustomSession.State.WORKING } ?: return
+        custom?.takeIf { ears == null && it.loop && it.state == CustomSession.State.WORKING } ?: return
         lateinit var request: TalkRequest
         fun again() { main.postDelayed({ if (active === this && talk === request) listenForWake() }, WAKE_RETRY_MS) }
         request = TalkRequest(show = {}, run = { said ->
-            val after = CustomSession.afterWake(said)
-            if (after == null) again() else interrupt(session, after)
+            if (CustomSession.afterWake(said) != null) Said(Said.Began.NAME).let {
+                it.text = said
+                it.other = ""
+                it.language = heardLanguage
+                pending.begin(it, talking = false)
+                heard(it)
+            }
+            again()
         }, failed = { failure -> if (failure?.kind != SpeechFailure.Kind.UNUSABLE) again() }, warm = {},
             later = { delay, block -> main.postDelayed(block, delay) })
         talk = request
@@ -501,39 +642,34 @@ class DashForeground : android.app.Service() {
             language = { heardLanguage = it }, done = done)?.let { it::cancel }
     }
 
-    private fun interrupt(session: CustomSession, said: String) {
-        cancelRunning(said)
-        follow(session.interrupt(said, SystemClock.elapsedRealtime()))
-    }
-
-    /** The volume-down key: stops the request that is running. False when none is. */
+    /** The volume-down key: ends the running request and drops everything said so far. False when it had nothing to do. */
     internal fun stopRequest(): Boolean {
-        val session = custom?.takeIf { it.state == CustomSession.State.WORKING } ?: return false
+        val session = custom ?: return false
         if (!session.loop) {
+            if (session.state != CustomSession.State.WORKING) return false
             end(getString(R.string.custom_task_stopped))
             return true
         }
-        // The on-device recognizer is still waiting for the wake word.
-        talk?.cancel()
-        talk = null
-        interrupt(session, "")
-        suspended = null
-        return true
+        val busy = running != null || pending.any { it.called }
+        ears?.abandon()
+        // Only "Hey Dani" is heard after it.
+        pending.clear()
+        stop()
+        attend()
+        return busy
     }
 
-    private fun cancelRunning(said: String) {
+    private fun cancel(request: Request, why: String) {
         steps.add("custom session: request interrupted")
-        transcript.add("interrupt", "text" to said, "language" to heardLanguage)
-        running?.cancel()
-        suspended = working?.let { Orchestrator.Current(it, doneSoFar.toList()) }
+        transcript.add("interrupt", "text" to why)
+        request.job?.cancel()
+        request.state = "stopped"
         // A gesture already under way stops too.
         interruptInput()
         // Nothing interrupted over a private screen is remembered. A screen that cannot be read counts as private.
         val open = runCatching { customSensitivity(ScreenReader.look(ax, Rect(screen)).info) }.getOrNull() ==
             CloudGate.Sensitivity.NOT_SENSITIVE
-        // What was being done travels with the correction, so "go down" or "search this instead" make sense.
-        customEndpoint?.takeIf { open }?.let { endpoint -> working?.let { CustomConversation.active.taskMemory(endpoint)(it,
-            "The owner stopped this before it finished, to correct or guide it. If the next request reads as a correction, carry this one on with that change.") } }
+        customEndpoint?.takeIf { open && !request.forgets }?.let { CustomConversation.active.taskMemory(it)(request.words, why) }
     }
 
     private fun listenCustom(turn: Int) {
@@ -574,20 +710,22 @@ class DashForeground : android.app.Service() {
         val session = custom?.takeIf { it.loop } ?: return
         val state = session.state
         val paused = state == CustomSession.State.PAUSED
+        val idle = ears?.let { !it.talking } ?: session.standby
         val label = when {
             paused -> getString(R.string.custom_session_paused)
+            words.isNotEmpty() -> getString(R.string.custom_task_heard, words)
+            waiting.value -> getString(R.string.custom_task_listening)
             state == CustomSession.State.WORKING -> getString(R.string.working)
             state != CustomSession.State.LISTENING -> return
-            session.standby && ears?.talking != true -> getString(idleTitle())
-            words.isEmpty() -> getString(R.string.custom_task_listening)
-            else -> getString(R.string.custom_task_heard, words)
+            idle -> getString(idleTitle())
+            else -> getString(R.string.custom_task_listening)
         }
         controls?.status(label, if (paused) ::tapCustom else null)
         MainActivity.update(label)
         val title = when {
             paused -> R.string.custom_session_paused_title
             state == CustomSession.State.WORKING -> R.string.working
-            session.standby && ears?.talking != true -> idleTitle()
+            idle -> idleTitle()
             else -> R.string.custom_task_listening
         }
         if (title == customShown) return
@@ -603,17 +741,8 @@ class DashForeground : android.app.Service() {
         runCatching { ax.windows.firstOrNull { it.isFocused }?.root?.packageName?.toString() == packageName }.getOrDefault(false)
 
     /** Runs one request. A voice session shows how it went and goes on; any other session ends. */
-    private suspend fun runCustom(said: String, heardAt: Long) {
+    private suspend fun runCustom(request: Request, judged: Orchestrator.Decision?, music: Boolean, heardAt: Long) {
         val session = custom ?: return
-        var task = said
-        val also = alsoHeard?.takeIf { it.filter(Char::isLetterOrDigit).lowercase() != said.filter(Char::isLetterOrDigit).lowercase() }
-        alsoHeard = null
-        val held = corrected
-        corrected = null
-        val before = judged
-        judged = null
-        // Said to Dash for certain: by the wake word, by typing, or as a request that goes on.
-        val sure = !session.loop || session.named || said == CustomSession.CARRY_ON
         val endpoint = customEndpoint ?: return
         fun sinceSpeech(event: String) {
             if (session.loop) steps.add("custom task: speech-final to $event ${SystemClock.elapsedRealtime() - heardAt} ms")
@@ -623,68 +752,56 @@ class DashForeground : android.app.Service() {
         var succeeded = false
         var timedOut = false
         var fatal = false
-        var ignored = false
         var remember: ((String, String) -> Unit)? = null
         // A request that failed is one the owner may well come back to.
         fun failed(why: String) = why.also {
             transcript.add("error", "text" to it)
             // A request refused because the screen is private leaves nothing in memory.
-            if (it != getString(R.string.custom_task_private)) remember?.invoke(task, "Not completed. $it")
+            if (it != getString(R.string.custom_task_private)) remember?.invoke(request.words, "Not completed. $it")
         }
         val message = try {
-            if (endpoint.containsCredential(task))
+            if (endpoint.containsCredential(request.words))
                 throw LiveError("Remove the endpoint key from the task before sending it.")
-            if (sure) transcript.add("request", "text" to task)
-            doneSoFar.clear()
+            transcript.add("request", "text" to request.words)
             val conversation = CustomConversation.active
             conversation.keptIn(this)
             remember = conversation.taskMemory(endpoint)
-            var history = conversation.recall(endpoint, task)
-            val apps = AppLauncher.known
-            // Two versions that differ are for the orchestrator to weigh, and so is a correction or something overheard.
-            val open = SystemClock.elapsedRealtime() - talkedAt < TALK_MS
-            val local = also == null && held == null && before == null && (sure || !open) &&
-                (CustomTask.local(task) != null || CustomTask.opens(task, apps) != null)
-            // Decided before anything on the phone moves. Too slow counts as "do it", but only for what was said to Dash.
+            var history = conversation.recall(endpoint, request.words)
+            val local = judged == null && isLocal(request.words)
+            // Decided before anything on the phone moves. Not judged, for being too slow for one, counts as "do it".
             // A debug [script] holds the replies for the steps, so none of them goes to this call.
-            val decision = before ?: (if (local || script != null) null else judge(endpoint, task, also, held, sure))
-                ?.let { if (it.kind == Orchestrator.Kind.IGNORE && held != null) Orchestrator.Decision(Orchestrator.Kind.DO, task = held.request) else it }
-                ?: held?.takeIf { said == CustomSession.CARRY_ON }?.let { Orchestrator.Decision(Orchestrator.Kind.DO, task = it.request) }
-                ?: Orchestrator.Decision(Orchestrator.Kind.IGNORE).takeIf { !local && !sure && open && script == null }
-            if (decision?.kind != Orchestrator.Kind.IGNORE && !sure) transcript.add("heard", "text" to said, "language" to heardLanguage)
-            (decision?.task ?: decision?.heard)?.let { task = it; working = it; transcript.add("meant", "text" to it) }
+            val decision = judged ?: if (local || script != null) null
+                else judge(endpoint, request.words, null, null, sure = true, spoken = false, music = music)?.also(::keepDecision)
+            val task = request.words
             if (decision != null && decision.forgotten.isNotEmpty()) {
-                conversation.forget(decision.forgotten)
+                forget(decision)
                 history = conversation.recall(endpoint, task)
                 // The request to forget may say the value itself, so it is not remembered, even if cut short.
                 remember = null
-                working = null
-            }
-            decision?.takeIf { it.kind != Orchestrator.Kind.IGNORE }?.let {
-                transcript.add("decision", "kind" to it.kind.name, "say" to it.say,
-                    "goals" to it.goals.joinToString("; "), "facts" to it.facts.joinToString("; "))
+                request.forgets = true
             }
             askedRisky = decision?.risky ?: CustomTask.risky(task)
-            if (decision?.kind == Orchestrator.Kind.IGNORE) {
-                ignored = true
-                ""
-            } else if (decision?.kind == Orchestrator.Kind.STOP) {
+            if (decision?.kind == Orchestrator.Kind.STOP) {
                 succeeded = true
                 getString(R.string.custom_task_stopped)
             } else if (decision?.kind == Orchestrator.Kind.ANSWER) {
                 succeeded = true
                 remember?.invoke(task, decision.say)
                 decision.say
-            } else if (decision?.media != null && media(decision.media)) {
-                succeeded = true
-                remember?.invoke(task, "Done.")
-                getString(R.string.done)
+            } else if (decision?.media != null) {
+                val outcome = media(decision.media, music)
+                succeeded = outcome != R.string.media_no_answer
+                getString(outcome).also { remember?.invoke(task, it) }
             } else if (decision?.kind == Orchestrator.Kind.DRAW) {
                 succeeded = draw(endpoint, decision.say)
                 getString(if (succeeded) R.string.drawn else R.string.not_drawn, decision.say)
                     .also { remember?.invoke(task, it) }
+            } else if (decision?.kind == Orchestrator.Kind.MARK) {
+                val problem = mark(endpoint, decision.say)
+                succeeded = problem == null
+                getString(problem ?: R.string.drawn, decision.say).also { remember?.invoke(task, it) }
             } else {
-                controls?.clearPicture()
+                clearDrawing()
                 val wentHome = session.loop && dashInFront()
                 if (wentHome) check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
                 // Dash has touched nothing since the screen last changed, so stillness counts from that change.
@@ -697,7 +814,9 @@ class DashForeground : android.app.Service() {
                 touchedIn = null
                 windowsMoved()
                 stirsRead = stirs
-                val result = withTimeout(CUSTOM_TIMEOUT_MS) {
+                var saved = 0
+                val counting = countPictures { saved++ }
+                val result = try { withTimeout(CUSTOM_TIMEOUT_MS) {
                     suspend fun ask(system: String, input: String, effort: String?, schema: String? = null, jpeg: ByteArray? = null): String {
                         if (!requested) sinceSpeech("first model request")
                         requested = true
@@ -748,13 +867,16 @@ class DashForeground : android.app.Service() {
                             "act ${SystemClock.elapsedRealtime() - began} ms${if (fast) " in sequence" else ""} ($actParts)")
                         if (result.problem == null && result.refusal == null) (move.target?.label ?: move.name ?: (move.action as? Action.OpenApp)?.name)
                             ?.takeIf { move.target?.place != Place.FIELD && allowed(it) }
-                            ?.let { doneSoFar += "${move.action.javaClass.simpleName} ${it.take(60)}"; if (doneSoFar.size > 15) doneSoFar.removeAt(0) }
+                            ?.let { request.done += "${move.action.javaClass.simpleName} ${it.take(60)}"; if (request.done.size > 15) request.done.removeAt(0) }
                         if (result.problem == null && !delivered) {
                             delivered = true
                             sinceSpeech("first action delivered")
                         }
                         result
                     }.apply {
+                        request.task = this
+                        if (counting != null) pictures = { saved }
+                        hold = { waiting.first { !it } }
                         onRefused = { steps.add("custom task: reply refused ($it)") }
                         supervise = true
                         // The owner's one switch. Off, the model is never told it could look.
@@ -767,11 +889,11 @@ class DashForeground : android.app.Service() {
                         if (endpoint.strict) brief = { system, input, schema -> ask(system, input, "none", schema) }
                         onSought = { ended, scrolls, ms -> steps.add("custom task: scroll search ended after $scrolls scrolls, $ms ms ($ended)") }
                         routes = Routes(this@DashForeground, "${endpoint.baseUrl} ${endpoint.model}")
-                    }.run(task, history, apps, decision?.goals.orEmpty(), decision?.facts.orEmpty())
-                }
+                    }.run(task, history, AppLauncher.known, decision?.goals.orEmpty(), decision?.facts.orEmpty(), request.done.toList())
+                } } finally { counting?.let(contentResolver::unregisterContentObserver) }
                 succeeded = result.success
                 // Kept whether it worked or not: the owner may well mean it again, or want it done differently.
-                remember?.invoke(task, if (succeeded) result.message else "Not completed. " + result.message)
+                remember?.invoke(request.words, if (succeeded) result.message else "Not completed. " + result.message)
                 // A local rule is Dash's own doing, and is reported apart from what the model decided. An "open X"
                 // whose app did not come to the front went to the model after all.
                 val byRule = local && !requested
@@ -797,19 +919,33 @@ class DashForeground : android.app.Service() {
         }
         // A request that "Hey Dani" cut into may still be here: it must not end the one that replaced it.
         kotlin.coroutines.coroutineContext.ensureActive()
-        if (!ignored) transcript.add("result", "text" to message, "success" to succeeded)
-        if (!ignored) talkedAt = SystemClock.elapsedRealtime()
-        working = null
+        transcript.add("result", "text" to message, "success" to succeeded)
+        pending.talkedAt = SystemClock.elapsedRealtime()
+        request.state = if (succeeded) "finished" else "failed"
+        request.task = null
         val next = session.finished(SystemClock.elapsedRealtime(), fatal)
         if (next is CustomSession.Step.Stop) {
             return if (succeeded) end(summary = message) else end(message, timedOut = timedOut)
         }
         follow(next)
-        if (!ignored) controls?.announce(message.take(160))
+        controls?.announce(message.take(160))
     }
 
-    /** Presses a headset key, so no screen is needed. False when it visibly did nothing: then the player's own buttons are tried. */
-    private suspend fun media(key: String): Boolean {
+    /** Calls [saved] on the main thread for each picture the phone saves. It learns that one was, never which. Null when Android refuses. */
+    private fun countPictures(saved: () -> Unit): android.database.ContentObserver? {
+        val watch = object : android.database.ContentObserver(main) {
+            override fun onChange(self: Boolean, uris: Collection<android.net.Uri>, flags: Int) {
+                if (flags and android.content.ContentResolver.NOTIFY_DELETE == 0) saved()
+            }
+        }
+        return try {
+            contentResolver.registerContentObserver(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, watch)
+            watch
+        } catch (_: SecurityException) { null }
+    }
+
+    /** Presses a headset key, so no screen is needed and no button is looked for. Returns what to tell the owner, only as much as was seen. */
+    private suspend fun media(key: String, music: Boolean): Int {
         val audio = getSystemService(AudioManager::class.java)!!
         val code = when (key) {
             "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
@@ -817,17 +953,21 @@ class DashForeground : android.app.Service() {
             "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
             else -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
         }
-        if ((key == "next" || key == "previous") && !musicPlayed && !audio.isMusicActive) return false
+        if (key != "play" && !music && !audio.isMusicActive) return R.string.media_nothing
         for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) audio.dispatchMediaKeyEvent(KeyEvent(action, code))
+        // Listening paused the music too, and it may only now be starting again: one quiet moment proves no pause.
+        var held = 0
         repeat(MEDIA_CHECKS) {
             delay(MEDIA_CHECK_MS)
-            if (audio.isMusicActive != (key == "pause")) {
+            held = if (audio.isMusicActive != (key == "pause")) held + 1 else 0
+            if (held == MEDIA_HELD) {
                 steps.add("custom task: media key $key")
-                return true
+                // Android does not say which track plays, so a skip is reported as pressed, not as done.
+                return if (key == "next" || key == "previous") R.string.media_pressed else R.string.done
             }
         }
         steps.add("custom task: media key $key did nothing")
-        return false
+        return R.string.media_no_answer
     }
 
     /** Has the model draw [what] and shows it over the screen. With a little thought it draws better, but may run out of room. */
@@ -835,7 +975,7 @@ class DashForeground : android.app.Service() {
         for (effort in arrayOf("low", "none")) {
             val began = SystemClock.elapsedRealtime()
             val picture = try {
-                withTimeoutOrNull(DRAW_MS) { endpoint.complete(Orchestrator.DRAW, what, effort = effort) }
+                withTimeoutOrNull(DRAW_MS) { endpoint.complete(Orchestrator.DRAW, what, effort = effort, room = DRAW_ROOM) }
                     ?.let { JSONObject(it.trim().removePrefix("```json").removeSuffix("```")) }
             } catch (e: LiveError) {
                 if (e.denied) throw e
@@ -847,6 +987,127 @@ class DashForeground : android.app.Service() {
             if (picture != null && controls?.picture(picture) == true) return true
         }
         return false
+    }
+
+    /**
+     * Has the model find what [what] is to be drawn on in a picture of the open app, and draws it there. Returns
+     * null once it is on the screen, else what to tell the owner: nothing is drawn where the target was not found.
+     */
+    private suspend fun mark(endpoint: CustomEndpoint, what: String): Int? {
+        // The owner's one switch for pictures holds here too.
+        if (!getSharedPreferences(PICTURES, MODE_PRIVATE).getBoolean(LOOK, false)) return R.string.mark_pictures_off
+        clearDrawing()
+        var problem = R.string.not_drawn
+        repeat(2) {
+            val began = SystemClock.elapsedRealtime()
+            val seen = observeCustom(null, idle = true, first = true)
+            val area = ax.appBounds() ?: return R.string.mark_no_picture
+            val pictured = SystemClock.elapsedRealtime()
+            val shot = shot(seen) ?: return R.string.mark_no_picture
+            suspend fun look(words: String, jpeg: ByteArray) = try {
+                withTimeoutOrNull(DRAW_MS) { endpoint.complete(Orchestrator.MARK, words, jpeg, effort = "none") }
+                    ?.also(transcript::reply)
+                    ?.let { JSONObject(it.trim().removePrefix("```json").removeSuffix("```")) }
+            } catch (e: LiveError) {
+                if (e.denied) throw e
+                null
+            } catch (_: org.json.JSONException) {
+                null
+            }
+            var picture = look(what, shot.jpeg)
+            var place = picture?.let(DrawingShapes::place)
+            // Small things come back too low or too large, so a second look at just that part places them.
+            val square = place?.let { DrawingShapes.closer(it, shot.width, shot.height) }
+            if (picture != null && square != null) {
+                val words = DrawingShapes.closerWords(what, picture)
+                picture = closerPicture(shot.jpeg, square)?.let { look(words, it) }
+                place = picture?.let(DrawingShapes::place)?.let { DrawingShapes.whole(it, square, shot.width, shot.height) }
+            }
+            val outcome = when {
+                picture?.opt("found") == false -> R.string.mark_not_found
+                picture == null || place == null -> R.string.not_drawn
+                else -> {
+                    // The place was found in a picture taken a moment ago, so the screen must still be that one. A photo
+                    // has no text to tell it from the next one, so a second picture, which stays here, is compared too.
+                    val same = ax.jpeg()?.let { withContext(Dispatchers.Default) { alike(shot.jpeg, it, place) } } == true
+                    observe()
+                    val now = read()
+                    if (!same || scrolledAt >= pictured || generation != seen.window || ax.appBounds() != area || !samePage(seen, now) ||
+                        customSensitivity(now.info) != CloudGate.Sensitivity.NOT_SENSITIVE) R.string.mark_moved
+                    else if (controls?.mark(picture, android.graphics.RectF(area.left + place[0] * area.width(), area.top + place[1] * area.height(),
+                            area.left + place[2] * area.width(), area.top + place[3] * area.height())) == true) null
+                    else R.string.not_drawn
+                }
+            }
+            steps.add("custom task: mark ${outcome?.let(resources::getResourceEntryName) ?: "drawn"}, ${SystemClock.elapsedRealtime() - began} ms" +
+                place?.let { at -> ", at " + at.joinToString(" ") { (it * 1000).toInt().toString() } }.orEmpty())
+            if (outcome == null) watchMark(seen, shot.jpeg, place!!)
+            if (outcome == null || outcome == R.string.mark_not_found) return outcome
+            problem = outcome
+            // Android refuses two pictures of a window within a third of a second.
+            delay(MARK_CHECK_MS)
+        }
+        return problem
+    }
+
+    /** Not every app says that it scrolled or turned a page, so what is under a mark is also looked at again as it changes. */
+    private fun watchMark(seen: CustomScreen, jpeg: ByteArray, place: FloatArray) {
+        markWatch?.cancel()
+        markWatch = customScope?.launch {
+            var looked = SystemClock.elapsedRealtime()
+            repeat(MARK_CHECKS) {
+                delay(MARK_CHECK_MS)
+                if (contentAt <= looked) return@repeat
+                looked = SystemClock.elapsedRealtime()
+                // These pictures stay on the phone. No picture means that it cannot be told, or that the screen is private.
+                val page = read()
+                val now = if (generation == seen.window && samePage(seen, page) &&
+                    customSensitivity(page.info) == CloudGate.Sensitivity.NOT_SENSITIVE) ax.jpeg() else null
+                if (now == null || !withContext(Dispatchers.Default) { alike(jpeg, now, place) }) {
+                    controls?.scrolled()
+                    return@launch
+                }
+            }
+        }
+    }
+    private var markWatch: Job? = null
+
+    private fun clearDrawing() {
+        markWatch?.cancel()
+        controls?.clearPicture()
+    }
+
+    /** At least half of what could be read is still there: a counter may change, but another page on the same plain background is another page. */
+    private fun samePage(seen: CustomScreen, now: ScreenReader.Seen): Boolean {
+        val texts = customScreen(seen.window, now).texts.toSet()
+        return seen.texts.count { it in texts } * 2 >= seen.texts.size
+    }
+
+    private var scrolledAt = 0L
+
+    /** [app] scrolled: a mark on it no longer lies where it should. */
+    fun scrolled(app: String?) {
+        if (app != target?.app) return
+        scrolledAt = SystemClock.elapsedRealtime()
+        markWatch?.cancel()
+        controls?.scrolled()
+    }
+
+    /** Whether two pictures show roughly the same thing at [place]: the mean difference of a coarse grid. A counter elsewhere may change. */
+    private fun alike(one: ByteArray, other: ByteArray, place: FloatArray): Boolean {
+        fun grid(jpeg: ByteArray): IntArray? {
+            val full = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return null
+            val left = (place[0] * full.width).toInt().coerceIn(0, full.width - 1)
+            val top = (place[1] * full.height).toInt().coerceIn(0, full.height - 1)
+            val part = android.graphics.Bitmap.createBitmap(full, left, top, ((place[2] - place[0]) * full.width).toInt().coerceIn(1, full.width - left),
+                ((place[3] - place[1]) * full.height).toInt().coerceIn(1, full.height - top))
+            val small = android.graphics.Bitmap.createScaledBitmap(part, GRID, GRID, true)
+            return IntArray(GRID * GRID).also { small.getPixels(it, 0, GRID, 0, 0, GRID, GRID) }
+        }
+        val a = grid(one) ?: return false
+        val b = grid(other) ?: return false
+        return a.indices.sumOf { i -> intArrayOf(0, 8, 16).sumOf { kotlin.math.abs((a[i] shr it and 255) - (b[i] shr it and 255)) } } <
+            a.size * 3 * MAX_DIFFERENCE
     }
 
     /**
@@ -1156,20 +1417,6 @@ class DashForeground : android.app.Service() {
     }
     /** Whether the running request itself asks for something that deletes, calls or the like. See [CustomTask.unasked]. */
     private var askedRisky = false
-    /** The request the owner cut into, until it is known what they said. */
-    private var suspended: Orchestrator.Current? = null
-    /** [suspended], for the request about to run: that may be a correction of it. */
-    private var corrected: Orchestrator.Current? = null
-    /** What has been done for the running request, for telling the orchestrator. */
-    private val doneSoFar = mutableListOf<String>()
-    /** What was judged of an utterance while a request was running, so it is not judged twice. */
-    private var judged: Orchestrator.Decision? = null
-    /** When the owner and Dash last had to do with each other. For [TALK_MS] after it no wake word is needed. */
-    private var talkedAt = 0L
-    /** The second recognizer's version of the request about to run. */
-    private var alsoHeard: String? = null
-    /** Whether music played when the owner began to speak: Dash holds it while listening. */
-    private var musicPlayed = false
     /** Whether the last custom action could bring up a keyboard. See [CustomTask.keyboardExpected]. */
     private var keyboardExpected = true
     /** Whether a text may go to the model. The same keys and labels are judged again at every tap, so the answers are kept. */
@@ -1404,8 +1651,13 @@ class DashForeground : android.app.Service() {
         gesture?.cancel()
         unregisterReceiver(locked)
         peer?.close()
-        ears?.let { it.close(); hush(false) }
+        ears?.close()
         ears = null
+        hush(false)
+        request = null
+        pending.clear()
+        waiting.value = false
+        toJudge = Channel(Channel.CONFLATED)
         // Android can reuse this object for the next session.
         custom?.end()
         custom = null

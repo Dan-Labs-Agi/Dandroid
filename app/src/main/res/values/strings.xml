@@ -71,6 +71,13 @@
     <string name="update_debug_build">This is a developer build. Get release versions from the GitHub Releases page.</string>
     <string name="update_notifications_off">Notifications are off, so Dash can’t tell you about new versions. Turn them on in Settings → Apps → Dash → Notifications.</string>
     <string name="done">Done.</string>
+    <string name="media_nothing">Nothing is playing.</string>
+    <string name="media_pressed">I pressed skip.</string>
+    <string name="media_no_answer">The player did not react.</string>
     <string name="drawn">Here it is: %1$s</string>
     <string name="not_drawn">I could not draw %1$s.</string>
+    <string name="mark_not_found">I can’t find where to draw that on this screen: %1$s</string>
+    <string name="mark_moved">The screen moved before I could draw. Hold it still and ask again: %1$s</string>
+    <string name="mark_no_picture">This screen can’t be pictured, so I can’t place this: %1$s</string>
+    <string name="mark_pictures_off">Turn on “Let Dash send pictures of your screen” in Dash’s menu first, then ask again: %1$s</string>
 </resources>

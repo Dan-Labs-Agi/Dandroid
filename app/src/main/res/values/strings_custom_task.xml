@@ -23,6 +23,8 @@
     <string name="custom_session_talk">Talk now</string>
     <string name="custom_session_standby">Waiting for “Hey Dani”</string>
     <string name="custom_session_say">Say “Hey Dani”</string>
+    <string name="custom_session_again">I heard you, but not what to do. Say it again?</string>
+    <string name="custom_session_not_added">I can’t add that: it is too long, or looks like a password or code. I’m carrying on without it.</string>
     <string name="custom_session_stop">Tap to stop Dash</string>
     <string name="custom_session_silence">Dash stopped after half an hour of waiting for “Hey Dani”.</string>
     <string name="custom_session_recognizer">Dash stopped because speech recognition kept failing.</string>

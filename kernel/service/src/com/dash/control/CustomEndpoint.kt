@@ -93,7 +93,8 @@ internal class CustomEndpoint private constructor(
     }
 
     /** [jpeg]: a picture of the screen to send beside [input], for a screen that has no readable controls. */
-    suspend fun complete(system: String, input: String, jpeg: ByteArray? = null, effort: String? = null, schema: String? = null): String {
+    suspend fun complete(system: String, input: String, jpeg: ByteArray? = null, effort: String? = null, schema: String? = null,
+                         room: Int = 4_096): String {
         if (containsCredential(input)) throw LiveError("Remove the endpoint key from the message before sending it.")
         val content: Any = if (jpeg == null) input else {
             val data = java.util.Base64.getEncoder().encodeToString(jpeg)
@@ -112,8 +113,8 @@ internal class CustomEndpoint private constructor(
                 val instructions = JSONObject().put("role", "system").put("content", system)
                 body.put("messages", JSONArray().put(instructions).put(user))
                 // OpenAI's current field also budgets reasoning; compatible proxies often only accept max_tokens.
-                if (url.isOfficial("api.openai.com")) body.put("max_completion_tokens", 4096)
-                else body.put("max_tokens", 4096)
+                if (url.isOfficial("api.openai.com")) body.put("max_completion_tokens", room)
+                else body.put("max_tokens", room)
                 if (url.isOfficial("api.deepseek.com")) body.put("thinking", JSONObject().put("type", "disabled"))
                 // How long the model may reason. Left to the model unless asked, and only sent where it is known to be taken.
                 if (effort != null && takesEffort(url)) body.put("reasoning_effort", effort)

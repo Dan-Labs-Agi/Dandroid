@@ -49,15 +49,22 @@ internal class DashOverlays(private val ax: DashWindows, announcementMs: Long) :
 
     fun picture(value: JSONObject): Boolean = layer.isAttachedToWindow && drawing.show(value)
 
+    /** Draws [value] over [place], in pixels of the display. */
+    fun mark(value: JSONObject, place: android.graphics.RectF): Boolean = layer.isAttachedToWindow && drawing.show(value, place)
+
+    /** The app scrolled, so what was drawn over it no longer lies where it should. */
+    fun scrolled() = drawing.screenMoved()
+
     fun clearPicture() = drawing.clear()
 
     fun point(x: Float, y: Float, press: Boolean, travelMs: Long = 100) {
         pointer.point(x, y, press, travelMs)
     }
 
-    /** Retires ink, which belongs to one window. A picture and what Dash is saying outlast the change. */
+    /** Retires ink and marks, which belong to one window. A picture on its card and what Dash is saying outlast the change. */
     fun targetChanged(available: Boolean) {
         ink.clear()
+        drawing.screenMoved()
         pointer.targetChanged(available)
     }
 

@@ -7,6 +7,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import kotlin.concurrent.thread
 import kotlin.math.sqrt
@@ -16,77 +17,61 @@ import kotlin.math.sqrt
  * stream feeds both, so a command said in the same breath as the wake word is heard whole. With a Fish
  * Audio key a second recognizer writes the same sound down, since each mishears what the other gets right.
  */
-internal class DashEars(context: Context, sarvamKey: String, fishKey: String, keyterms: () -> List<String>,
+internal class DashEars(context: Context, private val sarvamKey: String, fishKey: String, private val keyterms: () -> List<String>,
     private val listener: Listener) : AutoCloseable {
     /** All on the main thread. */
     interface Listener {
-        /** [within]: the wake word came in the middle of an utterance already being taken. */
-        fun onWake(within: Boolean)
-        /** Someone began to speak without the wake word, while [talking] is on. */
-        fun onSpeech()
-        fun onPartial(text: String)
-        /** The whole utterance, wake words included; "" when nothing was heard. [other]: the second recognizer's version. */
-        fun onHeard(text: String, language: String?, other: String?)
+        /** [said] began, or somebody called Dash by name in the middle of it. */
+        fun onBegin(said: Said)
+        fun onPartial(said: Said, text: String)
+        /** Both recognizers have answered, or had their time. The words are "" when nothing was heard. */
+        fun onHeard(said: Said)
         /** The microphone or the wake word is gone for good. */
         fun onBroken(message: String)
-        fun onTrouble(message: String)
+        fun onTrouble(said: Said, message: String)
+        /** [said] was given up by [abandon] and will get no words. */
+        fun onDropped(said: Said)
     }
 
     private val main = Handler(Looper.getMainLooper())
     private val spotter = WakeSpotter(context.applicationContext)
-    private val cloud = SarvamStream(sarvamKey, keyterms,
-        partial = { text -> tell { onPartial(text) } },
-        heard = { text, language -> tell { utterance?.let { it.text = text; it.language = language; settle(it) } } },
-        trouble = { message -> tell { utterance?.let { it.text = ""; it.trouble = message; settle(it) } } })
     private val second = fishKey.takeIf { it.isNotBlank() }?.let { FishFile(it, keyterms) }
     /** Debug builds keep what was said, to measure recognizers on a real voice. It stays in the app's private storage. */
     private val kept = if (com.dash.BuildConfig.DEBUG) java.io.File(context.noBackupFilesDir, "voice") else null
 
-    /** One utterance and what is known of it so far. Main thread only. */
-    private class Utterance(var other: String?) {
-        var text: String? = null
-        var language: String? = null
-        var trouble: String? = null
-    }
-    private var utterance: Utterance? = null
+    private val hearing = Hearing(spotter::heard, spotter::reset, {
+        SarvamStream(sarvamKey, keyterms,
+            partial = { of, text -> tell { onPartial(of, text) } },
+            heard = { of, text, language -> tell { if (of.first(text, language)) settle(of) } },
+            trouble = { of, message -> tell { if (of.first("", trouble = message)) settle(of) } })
+    }, began = { of -> tell { onBegin(of) } }, over = ::askSecond, gone = { of -> tell { onDropped(of) } })
 
-    private fun begin() { utterance = Utterance(if (second == null) "" else null) }
-
-    /** The utterance before this one is not dropped only because its second version is still on its way. */
-    private fun hurry() { utterance?.takeIf { it.text != null }?.let { it.other = it.other ?: ""; settle(it) } }
-
-    /** Reports [of] once both recognizers have answered, or the second has had its time. */
-    private fun settle(of: Utterance) {
-        if (closed || of !== utterance) return
-        val text = of.text ?: return
-        val other = of.other ?: return
-        utterance = null
+    /** All that will be known of [of] is known. */
+    private fun settle(of: Said) {
         val trouble = of.trouble
-        if (trouble != null && other.isEmpty()) listener.onTrouble(trouble)
-        else if (trouble != null) listener.onHeard(other, null, null)
-        else listener.onHeard(text, of.language, other.ifEmpty { null })
+        if (trouble != null && of.other!!.isEmpty()) listener.onTrouble(of, trouble) else listener.onHeard(of)
     }
 
-    private fun askSecond(said: List<ByteArray>, meant: Boolean) {
-        val wav = FishFile.wav(said)
+    private fun askSecond(of: Said) {
+        of.endedAt = SystemClock.elapsedRealtime()
+        // Nothing was said, so there is nothing to wait for: what is running goes on at once.
+        if (of.silent) return tell { of.second(""); if (of.first("")) settle(of) }
+        val wav = FishFile.wav(of.sound)
         // What was overheard is not kept.
-        kept?.takeIf { meant }?.let { dir -> runCatching {
+        kept?.takeIf { of.called }?.let { dir -> runCatching {
             dir.mkdirs()
             dir.listFiles()?.sortedBy { it.name }?.dropLast(KEPT - 1)?.forEach { it.delete() }
             java.io.File(dir, "${System.currentTimeMillis()}.wav").writeBytes(wav)
         } }
-        val fish = second ?: return
-        tell {
-            val asked = utterance ?: return@tell
-            fun answer(words: String) { if (asked.other == null) { asked.other = words; settle(asked) } }
-            fish.transcribe(wav) { words -> main.post { answer(words) } }
-            main.postDelayed({ answer("") }, SECOND_MS)
-        }
+        of.sound.clear()
+        fun answer(words: String) = tell { if (of.second(words)) settle(of) }
+        val fish = second ?: return answer("")
+        fish.transcribe(wav, ::answer)
+        main.postDelayed({ if (!closed && of.late()) settle(of) }, SECOND_MS)
     }
     private var mic: AudioRecord? = null
-    @Volatile private var captureAsked = false
     /** While on, whatever is said is taken, with or without the wake word. Whether it was meant for Dash is judged later. */
-    @Volatile var talking = false
+    var talking by hearing::talking
     @Volatile private var closed = false
 
     private fun tell(event: Listener.() -> Unit) {
@@ -119,74 +104,20 @@ internal class DashEars(context: Context, sarvamKey: String, fishKey: String, ke
         return true
     }
 
-    /** Takes the next utterance without a wake word. */
-    fun capture() {
-        captureAsked = true
-    }
+    /** Takes what is being said, or is said next, as meant for Dash. */
+    fun capture() = hearing.capture()
+
+    /** Drops what is being said, and hears nothing more until the wake word. */
+    fun abandon() = hearing.abandon()
 
     private fun listen(record: AudioRecord) {
-        val recent = ArrayDeque<ByteArray>(PREROLL + 1)
-        val endpoint = Endpoint()
-        val said = mutableListOf<ByteArray>()
-        var streaming = false
-        // Whether the utterance being taken was opened by Start or the wake word.
-        var meant = false
         try {
             while (!closed) {
                 val chunk = ByteArray(RATE / 10 * 2) // 100 ms
                 val count = record.read(chunk, 0, chunk.size)
                 if (closed) break
                 check(count == chunk.size) { "read $count" }
-                recent.addLast(chunk)
-                if (recent.size > PREROLL) recent.removeFirst()
-                if (captureAsked) {
-                    captureAsked = false
-                    if (!streaming) {
-                        streaming = true
-                        endpoint.begin()
-                        meant = true
-                        said.clear()
-                        tell { begin() }
-                        cloud.speechStart(emptyList())
-                    }
-                }
-                val over = endpoint.feed(loudness(chunk))
-                if (streaming) {
-                    cloud.audio(chunk)
-                    said += chunk
-                    if (!meant && spotter.heard(chunk)) {
-                        meant = true
-                        tell { onWake(within = true) }
-                    }
-                    if (over) {
-                        streaming = false
-                        askSecond(said, meant)
-                        cloud.speechEnd(endpoint.silent)
-                        spotter.reset()
-                    }
-                } else if (spotter.heard(chunk)) {
-                    streaming = true
-                    meant = true
-                    endpoint.begin()
-                    // One lock for both: no transcript of an earlier utterance can slip in between them.
-                    said.clear()
-                    said += recent
-                    synchronized(cloud) {
-                        tell { begin(); onWake(within = false) }
-                        cloud.speechStart(recent)
-                    }
-                } else if (talking && endpoint.speaking) {
-                    streaming = true
-                    meant = false
-                    endpoint.begin()
-                    said.clear()
-                    said += recent
-                    synchronized(cloud) {
-                        tell { hurry(); begin(); onSpeech() }
-                        cloud.speechStart(recent)
-                    }
-                }
-                cloud.tick()
+                hearing.feed(chunk)
             }
         } catch (e: Exception) {
             Log.w("Dash", "Ears failed: ${e.javaClass.simpleName}")
@@ -194,6 +125,7 @@ internal class DashEars(context: Context, sarvamKey: String, fishKey: String, ke
         } finally {
             record.release()
             spotter.close()
+            hearing.close()
         }
     }
 
@@ -201,18 +133,106 @@ internal class DashEars(context: Context, sarvamKey: String, fishKey: String, ke
         if (closed) return
         closed = true
         main.removeCallbacksAndMessages(null)
-        cloud.close()
+        hearing.close()
         // Ends a read in progress; the audio thread then releases the microphone and the detector.
         runCatching { mic?.stop() }
     }
 
     private companion object {
         const val RATE = 16_000
-        /** 100 ms chunks sent up to the wake word's recognition: 1.5 s, so "hey" is never cut. */
-        const val PREROLL = 15
-        /** How long the second recognizer may take after the utterance ends. */
+        /** How long the recognizers may take after the utterance ends. */
         const val SECOND_MS = 1_800L
         const val KEPT = 100
+    }
+}
+
+/**
+ * Cuts the sound of the room into utterances, 100 ms at a time, and sends each to a stream of its own.
+ * [wake]: whether the wake word has just been said. Fed by the audio thread only.
+ */
+internal class Hearing(private val wake: (ByteArray) -> Boolean, private val forget: () -> Unit, private val open: () -> SarvamStream,
+                       private val began: (Said) -> Unit, private val over: (Said) -> Unit,
+                       private val gone: (Said) -> Unit = {}) : AutoCloseable {
+    @Volatile var talking = false
+    @Volatile private var captureAsked = false
+    @Volatile private var abandoned = false
+    private val recent = ArrayDeque<ByteArray>(PREROLL + 1)
+    private val endpoint = Endpoint()
+    private var said: Said? = null
+    /** Dash began to listen by itself, so there may be nothing in it at all. */
+    private var asked = false
+    private lateinit var line: SarvamStream
+    /** More than one only while an utterance begins before the last one's words have come. */
+    private val lines = java.util.concurrent.CopyOnWriteArrayList<SarvamStream>()
+
+    fun capture() { captureAsked = true }
+
+    fun abandon() {
+        talking = false
+        captureAsked = false
+        abandoned = true
+    }
+
+    private fun begin(how: Said.Began) {
+        endpoint.begin()
+        asked = how == Said.Began.CALLED
+        val of = Said(how).also { said = it }
+        of.sound += recent
+        line = lines.firstOrNull { !it.busy } ?: open().also { lines += it }
+        began(of)
+        line.speechStart(of)
+    }
+
+    /** What follows gets the full time of an utterance, however long the talk before it was. */
+    private fun call(of: Said, how: Said.Began) {
+        endpoint.begin()
+        of.began = how
+        began(of)
+    }
+
+    fun feed(chunk: ByteArray) {
+        if (lines.isEmpty()) lines += open()
+        if (abandoned) {
+            abandoned = false
+            said?.let {
+                line.speechEnd(silent = true)
+                if (it.called) forget()
+                gone(it)
+            }
+            said = null
+        }
+        recent.addLast(chunk)
+        if (recent.size > PREROLL) recent.removeFirst()
+        val ended = endpoint.feed(loudness(chunk))
+        val of = said
+        if (of != null) {
+            line.audio(chunk)
+            of.sound += chunk
+            val before = of.called
+            if (!before && wake(chunk)) call(of, Said.Began.WITHIN)
+            if (captureAsked) { captureAsked = false; if (!of.called) call(of, Said.Began.CALLED) }
+            if (ended && of.called == before) {
+                said = null
+                // The quiet after the name says nothing about what came before it, or about the name itself.
+                of.silent = asked && endpoint.silent
+                line.speechEnd(endpoint.silent)
+                over(of)
+                forget()
+            }
+        } else if (captureAsked) {
+            captureAsked = false
+            begin(Said.Began.CALLED)
+        } else if (wake(chunk)) begin(Said.Began.NAME)
+        else if (talking && endpoint.speaking) begin(Said.Began.OVERHEARD)
+        lines.forEach { it.tick() }
+        if (lines.size > 1) lines.firstOrNull { !it.busy }?.let { lines -= it; it.close() }
+    }
+
+    override fun close() = lines.forEach { it.close() }
+
+    private companion object {
+        /** Chunks sent up to the wake word's recognition: 1.5 s, so "hey" is never cut. */
+        const val PREROLL = 15
     }
 }
 

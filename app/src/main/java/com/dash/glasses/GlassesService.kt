@@ -728,6 +728,8 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove(KEY_ADDRESS).apply()
         shutdown("Not connected")
     }
+    /** A payment app is open: the microphone and the link go off. [resume] brings them back with Dash Controls. */
+    fun stepAside() = shutdown("Not connected")
     private fun shutdown(reason: String) = selectDevice(null, reason)
 
     private fun selectDevice(target: String?, reason: String) {

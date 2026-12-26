@@ -48,6 +48,9 @@ class DashWindows : AccessibilityService() {
         try {
             PayApps.refresh(this)
             PayWatch.finished(this)
+            // Switched on over a payment app that is already open: no window event will come for it.
+            windows.firstNotNullOfOrNull { it.root?.packageName?.toString()?.takeIf { app -> app in SafetyLists.paymentPackages } }
+                ?.let { return stepAside(it) }
             // Restore the widget if Android killed the previous process before the session could end.
             StartWidget.refresh(this)
             MainActivity.update()
@@ -107,6 +110,7 @@ class DashWindows : AccessibilityService() {
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             event.packageName?.toString() in SafetyLists.paymentPackages) return stepAside(event.packageName.toString())
         val active = DashForeground.active ?: return
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) return active.scrolled(event.packageName?.toString())
         // A banner that comes and goes between two looks at the windows still sends this.
         if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) active.windowsMoved()
         if (event.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START) active.interruptInput()
@@ -119,6 +123,7 @@ class DashWindows : AccessibilityService() {
      */
     private fun stepAside(app: String) {
         DashForeground.active?.endForPayment(app)
+        com.dash.glasses.GlassesService.current?.stepAside()
         // Before disableSelf: Android lets a bound accessibility service start a foreground service.
         if (!PayWatch.start(this, app)) PayWatch.askOwner(this)
         disableSelf()

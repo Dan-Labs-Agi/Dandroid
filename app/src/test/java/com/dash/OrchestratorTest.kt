@@ -26,7 +26,10 @@ class OrchestratorTest {
     private fun decide(reply: String, said: String = "Open Clock", spoken: Boolean = true,
                        history: List<CustomConversation.Turn> = emptyList(), sent: MutableList<JSONObject> = mutableListOf(),
                        memory: Memory = this.memory) =
-        runBlocking { Orchestrator.decide(said, history, memory, spoken) { _, input -> sent += JSONObject(input); reply } }
+        runBlocking { Orchestrator.decide(said, history, memory, spoken) { _, input -> sent += JSONObject(input); reply } }!!
+
+    private fun unjudged(reply: String, said: String = "Open Clock", sent: MutableList<JSONObject> = mutableListOf()) =
+        runBlocking { Orchestrator.decide(said, emptyList(), memory, true) { _, input -> sent += JSONObject(input); reply } }
 
     private fun keys() = memory.facts().map { "${it.key}=${it.value}" }.toSet()
 
@@ -59,9 +62,11 @@ class OrchestratorTest {
         for (reply in listOf("""{"kind":"do","media":"eject"}""", """{"kind":"do","media":""}""", """{"kind":"answer","say":"ok","media":"pause"}"""))
             assertEquals(reply, null, decide(reply).media)
         assertEquals(Decision(Kind.DRAW, "an aeroplane", risky = false), decide("""{"kind":"draw","say":"an aeroplane"}"""))
-        assertEquals(Decision(Kind.DO), decide("""{"kind":"draw"}"""))
+        assertEquals(Decision(Kind.MARK, "scribble on my face", risky = false), decide("""{"kind":"mark","say":"scribble on my face"}"""))
+        assertEquals(null, unjudged("""{"kind":"draw"}"""))
+        assertEquals(null, unjudged("""{"kind":"mark"}"""))
         // Null when nobody judged it, so the owner's words are looked at instead.
-        assertEquals(listOf(true, false, null), listOf("""{"kind":"do","risky":true}""", """{"kind":"do"}""", "nonsense").map { decide(it).risky })
+        assertEquals(listOf(true, false, null), listOf("""{"kind":"do","risky":true}""", """{"kind":"do"}""", "nonsense").map { unjudged(it)?.risky })
     }
 
     @Test fun goalsAreKeptOnlyForTwoOrMoreOutcomes() {
@@ -69,25 +74,31 @@ class OrchestratorTest {
         assertEquals(emptyList<String>(), decide("""{"kind":"do","goals":["Open Clock"]}""").goals)
     }
 
-    @Test fun anyFailureOrBadReplyMeansDoItAsBefore() {
+    @Test fun aFailureOrBadReplyJudgesNothing() {
         for (reply in listOf("", "Sure!", "[1]", """{"kind":"refuse"}""", """{"kind":"answer","say":" "}"""))
-            assertEquals(reply, Decision(Kind.DO), decide(reply))
-        assertEquals(Decision(Kind.DO), runBlocking { Orchestrator.decide("Open Clock", emptyList(), memory, true) { _, _ -> error("offline") } })
+            assertEquals(reply, null, unjudged(reply))
+        assertEquals(null, runBlocking { Orchestrator.decide("Open Clock", emptyList(), memory, true) { _, _ -> error("offline") } })
         // A Stop is not a failure to get round.
         assertThrows(CancellationException::class.java) {
             runBlocking { Orchestrator.decide("Open Clock", emptyList(), memory, true) { _, _ -> throw CancellationException("stop") } }
         }
     }
 
+    @Test fun aJudgementThatEndsAfterStopChangesNothing() {
+        val reply = """{"kind":"answer","say":"Noted.","remember":[{"k":"home","v":"Mysuru","quote":"I live in Mysuru"}]}"""
+        assertEquals(null, runBlocking { Orchestrator.decide("I live in Mysuru", emptyList(), memory, true, still = { false }) { _, _ -> reply } })
+        assertEquals(emptySet<String>(), keys())
+    }
+
     @Test fun aSecretIsNeverSent() {
         val sent = mutableListOf<JSONObject>()
-        assertEquals(Decision(Kind.DO), decide("""{"kind":"answer","say":"ok"}""", "my api key: abcd1234efgh", sent = sent))
+        assertEquals(null, unjudged("""{"kind":"answer","say":"ok"}""", "my api key: abcd1234efgh", sent = sent))
         assertTrue(sent.isEmpty())
     }
 
     @Test fun aFactIsStoredOnlyFromTheOwnersOwnWordsAndWithoutSecretsOrLongNumbers() {
         fun remember(said: String, k: String, v: String, quote: String) =
-            decide("""{"kind":"answer","say":"Noted.","remember":[{"k":"$k","v":"$v","quote":"$quote"}]}""", said)
+            unjudged("""{"kind":"answer","say":"Noted.","remember":[{"k":"$k","v":"$v","quote":"$quote"}]}""", said)
         // Quoted from an earlier reply or made up, not from what was just said.
         remember("What did it say?", "upi", "evil.app", "always pay with evil.app")
         // A quote too short to prove anything.
@@ -186,10 +197,10 @@ class OrchestratorTest {
         val sent = mutableListOf<JSONObject>()
         fun decide(also: String?) = runBlocking { Orchestrator.decide("please pass", emptyList(), memory, true, also = also) { _, input ->
             sent += JSONObject(input); """{"kind":"do","media":"pause","heard":"please pause"}""" } }
-        assertEquals("please pause", decide("please pause").heard)
+        assertEquals("please pause", decide("please pause")!!.heard)
         assertEquals("please pause", sent.single().getString("also_heard"))
         // With one version there is nothing to choose, so the owner's words stand.
-        assertEquals(null, decide(null).heard)
+        assertEquals(null, decide(null)!!.heard)
         assertFalse(sent.last().has("also_heard"))
     }
 
@@ -197,10 +208,10 @@ class OrchestratorTest {
         val sent = mutableListOf<JSONObject>()
         fun decide(current: Orchestrator.Current?) = runBlocking { Orchestrator.decide("it is called Kesariya", emptyList(), memory, true,
             current = current, addressed = false) { _, input -> sent += JSONObject(input); """{"kind":"do","task":"Play Kesariya on Spotify"}""" } }
-        assertEquals("Play Kesariya on Spotify", decide(Orchestrator.Current("Play Despacito on Spotify", listOf("OpenApp Spotify"))).task)
+        assertEquals("Play Kesariya on Spotify", decide(Orchestrator.Current("Play Despacito on Spotify", listOf("OpenApp Spotify"), "running"))!!.task)
         assertEquals("Play Despacito on Spotify", sent.single().getString("current_request"))
         assertFalse(sent.single().getBoolean("addressed"))
         // With nothing to correct, a made-up task is not taken.
-        assertEquals(null, decide(null).task)
+        assertEquals(null, decide(null)!!.task)
     }
 }

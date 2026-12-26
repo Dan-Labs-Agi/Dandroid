@@ -119,10 +119,8 @@ class CustomSessionTest {
         assertEquals(null, CustomSession.afterWake("दानी ने कहा गाना चलाओ"))
         assertEquals(null, CustomSession.afterWake("हे दानीश"))
         assertEquals(null, CustomSession.afterWake("ಹೇ ದಾನಿಗಳು"))
-        for (word in listOf("stop.", "रुको।", "रहने दो", "बस॥", "ನಿಲ್ಲಿಸು", "ಸಾಕು.", "ನಿಲ್ಲು")) {
-            val working = CustomSession(loop = true).apply { startVoice(0); heard(1, "request") }
-            assertTrue(word, working.interrupt(word, 10) is Step.Listen)
-        }
+        for (word in listOf("stop.", "रुको।", "रहने दो", "बस॥", "ನಿಲ್ಲಿಸು", "ಸಾಕು.", "ನಿಲ್ಲು")) assertTrue(word, CustomSession.stops(word))
+        assertFalse(CustomSession.stops("stop the music"))
     }
 
     @Test fun silentRecognizerRestartsDoNotExtendTheTwoMinutes() {
@@ -201,29 +199,24 @@ class CustomSessionTest {
         assertEquals(Step.Stop(Why.NO_RECOGNIZER), session.missed(2, Kind.UNUSABLE, 6_000))
     }
 
-    @Test fun withTheWakeWordHeardElsewhereNoRequestOutlivesAWakeOrAStop() {
+    @Test fun withTheWakeWordHeardElsewhereTheSessionOnlyFollowsTheRequests() {
         val session = CustomSession(loop = true, woken = true)
+        assertFalse(session.work())
         assertEquals(Step.Idle, session.startVoice(0))
-        // The first command after Start needs no wake word.
-        assertEquals(Step.Run("open Spotify"), session.said("open Spotify"))
-        // Nothing that arrives while a request runs replaces it.
-        assertEquals(Step.None, session.said("overheard"))
-        assertEquals(Step.Idle, session.wake(10))
-        assertEquals(State.LISTENING, session.state)
-        // The cancelled request cannot finish into the new one.
+        assertTrue(session.work())
+        // A second request takes the place of the first.
+        assertTrue(session.work())
+        assertEquals(State.WORKING, session.state)
+        assertEquals(Step.Idle, session.stopped(20))
+        // A stopped request cannot finish into the next one.
         assertEquals(Step.None, session.finished(20))
-        assertEquals(Step.Idle, session.said("Hey Dani, stop."))
-        assertTrue(session.standby)
-        // The phone woke on something that only sounded like the name.
-        session.wake(30)
-        assertEquals(Step.Idle, session.said("heading down the road"))
-        assertTrue(session.standby)
-        session.wake(35)
-        assertEquals(Step.Run("go down"), session.said("Hi, Donny! hey Danny, go down"))
+        session.work()
         assertEquals(Step.Idle, session.finished(40))
-        val end = 40 + CustomSession.STANDBY_MS
+        session.stay(50)
+        val end = 50 + CustomSession.STANDBY_MS
         assertEquals(emptyList<Step>(), session.play(end - 1_000, end - 1, music = true))
         assertEquals(Step.Stop(Why.SILENCE), session.tick(end, true))
+        assertFalse(session.work())
     }
 
     @Test fun heyDaniCutsInWithACorrectionAndOnlyWithTheGreeting() {
@@ -234,47 +227,8 @@ class CustomSessionTest {
         assertEquals(null, CustomSession.afterWake("hey Danish, go down"))
         val session = CustomSession(loop = true)
         session.startTask("open spotify")
-        assertEquals(CustomSession.Step.Run("go down"), session.interrupt("go down", 10))
-        assertEquals(CustomSession.State.WORKING, session.state)
-        assertTrue(session.interrupt("stop", 20) is CustomSession.Step.Listen)
-        // Nothing to cut into once it is listening again, and a single typed task is never interrupted.
-        assertEquals(CustomSession.Step.None, session.interrupt("go down", 30))
-    }
-
-    @Test fun aSessionThatCameBackAfterAPaymentRunsNothingWithoutTheWakeWord() {
-        val session = CustomSession(loop = true, woken = true)
-        session.startVoice(0, resumed = true)
-        assertEquals(CustomSession.Step.Idle, session.said("open Spotify"))
-        session.wake(10)
-        // As Sarvam wrote it for a Hindi voice.
-        assertEquals(CustomSession.Step.Run("gaana chalao."), session.said("He Dani gaana chalao."))
-    }
-
-    @Test fun theWakeWordAsARealVoiceWasWrittenDownStillCounts() {
-        fun woken(text: String): Step { val session = CustomSession(loop = true, woken = true); session.startVoice(0); session.wake(1); return session.said(text) }
-        // From the owner's phone: "hey" was lost, and words from before the wake word came along.
-        assertEquals(Step.Run("please pause."), woken("Dani, please pause."))
-        assertEquals(Step.Run("play Despacito"), woken("Song. Hey Rani, play Despacito"))
-        assertEquals(Step.Idle, woken("Song. Hey Rani,"))
-        // Not the name, or too far in to be what woke it.
-        for (other in listOf("Rani is coming", "Danish, go down", "and then we all went out and hey Dani go down")) assertEquals(other, Step.Idle, woken(other))
-    }
-
-    @Test fun aRequestGoesOnWhenWhatCutIntoItWasNotForDash() {
-        val session = CustomSession(loop = true, woken = true)
-        session.startVoice(0)
-        session.said("play Despacito")
-        session.wake(10)
-        assertFalse(session.addressed("heading down the road"))
-        assertEquals(Step.Run(CustomSession.CARRY_ON), session.carryOn())
-        assertEquals(State.WORKING, session.state)
-        // Nothing to go on with twice.
-        assertEquals(Step.None, session.carryOn())
-        // Without the wake word every word is taken, for the orchestrator to judge.
-        session.finished(20)
-        session.overhear()
-        assertFalse(session.named)
-        assertEquals(Step.Run("open YouTube"), session.said("open YouTube"))
-        assertTrue(CustomSession.calls("arre wait, hey Dani stop")); assertFalse(CustomSession.calls("Danny is here"))
+        assertTrue(session.work())
+        assertTrue(session.stopped(20) is Step.Listen)
+        assertEquals(Step.None, session.stopped(30))
     }
 }

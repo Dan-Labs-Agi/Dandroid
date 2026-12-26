@@ -14,6 +14,8 @@ import com.dash.agent.safety.Words
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -399,7 +401,8 @@ internal sealed interface CustomDecision {
  * shown back inside the untrusted part of every request, and it never permits an action.
  */
 /** [log] is told each change of a goal's state: its number, the state and a fixed reason. Never a goal's or a screen's text. */
-internal class TaskRecord(private val log: (String) -> Unit = {}) {
+/** [counted]: the phone counts the pictures it saves, so nothing else proves that one was taken. */
+internal class TaskRecord(private val counted: Boolean = false, private val log: (String) -> Unit = {}) {
     private class Goal(val text: String) { var state: String? = null; var failed = false }
     private val goals = mutableListOf<Goal>()
     private val facts = mutableListOf<String>()
@@ -408,10 +411,10 @@ internal class TaskRecord(private val log: (String) -> Unit = {}) {
     /** The goals came from the owner's words before the first request, so the model's own lists add nothing. */
     private var planned = false
 
-    /** Two or more outcomes read in the request seed the record. One is an ordinary short request. */
+    /** Two or more outcomes read in the request seed the record. One is an ordinary short request, unless it is a photo, which counts only once it is saved. */
     fun plan(listed: List<String>) {
         val plan = listed.map { it.trim() }.filter { it.isNotEmpty() && CustomTask.allowed(it) }.map { it.take(GOAL) }.distinct()
-        if (plan.size < 2) return
+        if (plan.size < 2 && plan.none(PHOTO::matches)) return
         goals += plan.take(MAX_GOALS).map(::Goal)
         planned = true
     }
@@ -447,7 +450,10 @@ internal class TaskRecord(private val log: (String) -> Unit = {}) {
         // One reply settles one goal at most, so two quotes for one goal cannot tick the next one too.
         strings(note["done"]).firstOrNull()?.let { evidence ->
             val goal = current ?: return@let
-            if (!here(evidence) && !earlier(evidence)) {
+            if (counted && PHOTO.matches(goal.text.trim())) {
+                refused = " record.done was refused: this goal is done by itself once the phone has saved the picture. Press the camera's button."
+                log("goal ${position + 1} done refused (no picture saved)")
+            } else if (!here(evidence) && !earlier(evidence)) {
                 refused = " record.done was refused: its text was on no screen since this goal began, so the goal is not done yet. " +
                     "Copy a few words exactly as a screen showed them."
                 log("goal ${position + 1} done refused (evidence on no screen read for this goal)")
@@ -512,18 +518,31 @@ internal class TaskRecord(private val log: (String) -> Unit = {}) {
             else "Goal $number got two replies Dash could not use and was given up. Go on with goal ${number + 1}."
     }
 
+    /** The current goal is to take a photo and the phone has just saved one. False when it is about anything else. */
+    fun photographed(): Boolean {
+        val goal = current?.takeIf { PHOTO.matches(it.text.trim()) } ?: return false
+        log("goal ${position + 1} done (the phone saved a picture)")
+        goal.state = "done, picture saved"
+        return true
+    }
+
     private fun fail(goal: Goal, why: String?) {
         goal.failed = true
         goal.state = "failed" + why?.let { ": ${it.take(EVIDENCE)}" }.orEmpty()
     }
 
-    /** For the owner: what was done and what was not. Empty when the request never had goals. */
-    fun summary(): String {
+    /**
+     * For the owner: what was done and what was not. Empty when the request never had goals. [unsure]: the model says
+     * the current goal is reached and Dash acted for it, but no screen proved it. That is neither done nor not done.
+     */
+    fun summary(unsure: Boolean = false): String {
         if (goals.isEmpty()) return ""
-        val (done, open) = goals.partition { it.state != null && !it.failed }
+        val doubtful = current.takeIf { unsure }
+        val (done, open) = goals.filter { it !== doubtful }.partition { it.state != null && !it.failed }
         fun names(list: List<Goal>) = list.joinToString("; ") { it.text.take(EVIDENCE) + if (it.failed) " (${it.state})" else "" }
         // What failed comes first: a long answer may be cut where it is shown or spoken.
-        return ((if (open.isEmpty()) "" else " Not done: ${names(open)}.") + " Done: ${names(done).ifEmpty { "nothing" }}.").take(SUMMARY)
+        return ((if (open.isEmpty()) "" else " Not done: ${names(open)}.") +
+            (if (doubtful == null) "" else " Could not confirm: ${names(listOf(doubtful))}.") + " Done: ${names(done).ifEmpty { "nothing" }}.").take(SUMMARY)
     }
 
     /** Settled goals are one short line each, so the request does not grow with the task. */
@@ -540,6 +559,9 @@ internal class TaskRecord(private val log: (String) -> Unit = {}) {
     }
 
     companion object {
+        /** Nothing but taking one photo: a goal that also sends or edits it is not reached by saving one. */
+        private val PHOTO = Regex("(?:(?:can|could) you |please )*(?:take|click|capture|snap)(?: (?:a|an|one|my|the))?(?: quick)? (?:selfie|photo|picture|photograph)" +
+            "(?: (?:with|using|from) (?:the |my )?(?:front|back|rear|selfie)(?:[- ]facing)? camera)?(?: please)?[.?!]?", RegexOption.IGNORE_CASE)
         private const val MAX_GOALS = 20
         private const val MAX_FACTS = 8
         const val MAX_FAILED = 2
@@ -576,6 +598,29 @@ internal class CustomTask(
     /** Told why a scroll that looked for a name stopped, never the name. */
     var onSought: (ended: String, scrolls: Int, ms: Long) -> Unit = { _, _, _ -> }
 
+    /** Waited for before each action and before the end: the owner is speaking, and may be changing the task. */
+    var hold: suspend () -> Unit = {}
+    private class Change(val task: String, val goals: List<String>?, val facts: List<String>, val done: List<String>)
+    private var change: Change? = null
+    private var asking: Job? = null
+
+    /**
+     * The owner changed the running task, which now reads [task]. The loop goes on from where it is: a reply to the
+     * old task is not waited for, and nothing more is done for it. [goals]: those of the new task, null when they are
+     * still the same. [done]: what ran for the whole request so far; the goals already settled took their part of the
+     * executor's own list with them. On the thread that runs the task.
+     */
+    fun steer(task: String, goals: List<String>?, facts: List<String> = emptyList(), done: List<String> = emptyList()) {
+        change = Change(task, goals, facts.filter { allowed(it) }, done)
+        asking?.cancel()
+    }
+
+    /**
+     * How many pictures the phone has saved since the request began. A camera shows nothing that says a photo was
+     * taken, so this is what tells. Null: it cannot be known, and the model has to show it on a screen.
+     */
+    var pictures: (() -> Int)? = null
+
     /** Milliseconds that only ever go forward. */
     var now: () -> Long = { System.nanoTime() / 1_000_000 }
 
@@ -594,13 +639,15 @@ internal class CustomTask(
     /**
      * Runs [task], then tells [routes] how it went. A Stop is a failure too, so this is done on every way out.
      * [goals] and [facts] come from the [Orchestrator]: what the owner asked for, and what they told Dash before.
+     * [before]: what an earlier wording of this task has already done.
      */
     suspend fun run(task: String, history: List<CustomConversation.Turn> = emptyList(),
                     apps: List<AppLauncher.App> = AppLauncher.known,
-                    goals: List<String> = emptyList(), facts: List<String> = emptyList()): CustomDecision.Finish {
+                    goals: List<String> = emptyList(), facts: List<String> = emptyList(),
+                    before: List<String> = emptyList()): CustomDecision.Finish {
         var success = false
         try {
-            return attempt(task, history, apps, goals, facts.filter { allowed(it) }).also { success = it.success }
+            return attempt(task, history, apps, goals, facts.filter { allowed(it) }, before).also { success = it.success }
         } finally {
             // A run in which nothing ran says nothing about a route: the network or the lock screen stopped it.
             val key = key
@@ -611,10 +658,15 @@ internal class CustomTask(
         }
     }
 
-    private suspend fun attempt(task: String, history: List<CustomConversation.Turn>, apps: List<AppLauncher.App>,
-                                goals: List<String>, facts: List<String>): CustomDecision.Finish {
-        if (task.isBlank() || task.length > 1_000 || !allowed(task))
-            throw LiveError("Use a short request without passwords, codes, payment details or vault entries.")
+    private suspend fun attempt(request: String, history: List<CustomConversation.Turn>, apps: List<AppLauncher.App>,
+                                goals: List<String>, told: List<String>, before: List<String>): CustomDecision.Finish {
+        var task = request
+        var facts = told
+        fun check() {
+            if (task.isBlank() || task.length > 1_000 || !allowed(task))
+                throw LiveError("Use a short request without passwords, codes, payment details or vault entries.")
+        }
+        check()
         var previous = ""
         var refused = 0
         // All refused actions, whatever their kind and however many ran in between.
@@ -628,15 +680,16 @@ internal class CustomTask(
         var idle = 0
         var screen = observe(false).also { if (it.money()) clean = false }
         // The two requests that need no thought: one press, then done, whatever the model would have added.
-        local(task)?.let { action ->
+        local(task)?.takeIf { change == null }?.let { action ->
             val pressed = act(screen, CustomDecision.Move(action)).problem == null
-            return CustomDecision.Finish(pressed, if (pressed) "Done." else "Dash could not do that here.")
+            // A correction that came while it ran is still to be done.
+            if (change == null) return CustomDecision.Finish(pressed, if (pressed) "Done." else "Dash could not do that here.")
         }
         // "Open Clock" and nothing more is done once Clock is in front. If it is not, the model takes over.
-        opens(task, apps)?.let { app ->
+        opens(task, apps)?.takeIf { change == null }?.let { app ->
             if (screen.app != app.pkg && act(screen, CustomDecision.Move(Action.OpenApp(app.label))).problem == null)
                 screen = observe(false)
-            if (screen.app == app.pkg) return CustomDecision.Finish(true, "Done.")
+            if (screen.app == app.pkg && change == null) return CustomDecision.Finish(true, "Done.")
         }
         // The screen the last delivered action ran on, until the model has been told what it changed.
         var since: CustomScreen? = null
@@ -663,8 +716,10 @@ internal class CustomTask(
         // Searches that reached the end of their list without the name, with every name they passed on the way.
         val missed = mutableMapOf<Triple<String, Action.Direction, String>, Set<String>>()
         // What ran for this request, in order. Without it the model repeats a finished part after a Back or a new page.
-        val done = mutableListOf<String>()
-        val record = TaskRecord { onRecord(it) }.also { it.plan(goals) }
+        var carried = before
+        val done = carried.toMutableList()
+        if (before.isNotEmpty()) previous = CHANGED
+        var record = TaskRecord(pictures != null) { onRecord(it) }.also { it.plan(goals.ifEmpty { listOf(task) }) }
         // What the screens read for the current goal showed. Evidence for that goal may be on any of them.
         val read = linkedSetOf<String>()
         suspend fun look(quick: Boolean) = observe(quick).also { now ->
@@ -674,16 +729,22 @@ internal class CustomTask(
         }
         // What Dash typed. It never enters the record.
         val typed = mutableListOf<String>()
-        val began = now()
+        var began = now()
         var position = 0
         var reroute: String? = null
         var asked = false
+        // How many pictures there were before the camera's button was last pressed, until one more was counted.
+        var shutter: Int? = null
+        fun photographed() {
+            if (shutter?.let { (pictures?.invoke() ?: 0) > it } == true && record.photographed()) shutter = null
+        }
         // The limits count for one goal at a time, and its action list is the only one kept.
         fun settled() {
             if (record.position == position) return
             position = record.position
             asked = false
-            done.clear()
+            // What an earlier wording did is no goal's own, so it stays for all of them.
+            done.clear(); done += carried
             missed.clear()
             read.clear()
             searches = 0
@@ -698,8 +759,33 @@ internal class CustomTask(
             settled()
         }
         key = routes?.key(screen.app, task)
-        val hint = key?.let { routes?.hint(it) }
+        var hint = key?.let { routes?.hint(it) }
         while (true) {
+            change?.let { new ->
+                change = null
+                task = new.task
+                check()
+                facts = new.facts
+                if (new.done.isNotEmpty()) { carried = new.done; done.clear(); done += carried }
+                shutter = null
+                new.goals?.let { goals -> record = TaskRecord(pictures != null) { onRecord(it) }.also { it.plan(goals.ifEmpty { listOf(task) }) }; position = 0 }
+                asked = false; reroute = null; began = now()
+                executed = 0; idle = 0; refused = 0; refusals = 0; searches = 0; changed = 0
+                unusable = false; shared = false; rescued = false; looking = false
+                repeats.clear(); missed.clear(); read.clear()
+                // What ran for two wordings is no route for either.
+                key = null; hint = null
+                since = null
+                onRecord("changed by the owner")
+                screen = look(false)
+                previous = CHANGED
+            }
+            photographed()
+            settled()
+            if (record.settled) {
+                if (!record.allDone) onRecord("finish not completed (a goal failed)")
+                return CustomDecision.Finish(record.allDone, record.summary().trim())
+            }
             // A stored tap is only a hash. It gets its label back when exactly one control here carries it,
             // so the hint never shows a label that is not already on this screen.
             val known = hint?.let { steps ->
@@ -726,10 +812,15 @@ internal class CustomTask(
                     val input = screen.input(task, previous, history, since, taps, done, record, passed.also { passed = emptySet() }, similar.also { similar = null }, known,
                         canLook = shoot != null && shot == null && !blind, picture = shot?.let { it.width to it.height }, memory = facts)
                     withTimeout(left) {
-                        if (shot != null) return@withTimeout show!!.invoke(SYSTEM, input, shot.jpeg)
-                        // An endpoint that will not take the shape must not cost the request: it is asked plainly, as before.
-                        try { brief?.takeIf { unusable && !shared }?.invoke(SYSTEM, input, CustomDecision.schema(screen)) }
-                        catch (e: LiveError) { if (e.denied || e.reason != null) throw e else null } ?: complete(SYSTEM, input)
+                        // On its own, so that [steer] can end the wait for it.
+                        val reply = async {
+                            if (shot != null) return@async show!!.invoke(SYSTEM, input, shot.jpeg)
+                            // An endpoint that will not take the shape must not cost the request: it is asked plainly, as before.
+                            try { brief?.takeIf { unusable && !shared }?.invoke(SYSTEM, input, CustomDecision.schema(screen)) }
+                            catch (e: LiveError) { if (e.denied || e.reason != null) throw e else null } ?: complete(SYSTEM, input)
+                        }
+                        asking = reply
+                        try { reply.await() } finally { asking = null }
                     }
                 } catch (e: TimeoutCancellationException) {
                     throw if (record.several) LiveError("Dash stopped at its time limit." + record.summary()) else e
@@ -740,6 +831,10 @@ internal class CustomTask(
                     if (unusable && !shared && brief != null && control != null && screen.elements.count { it.label.trim().equals(control.label.trim(), true) } > 1)
                         throw LiveError("Dash could not work out what to tap here. Say it another way.", reason = SHARED)
                 }
+            } catch (e: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                if (change == null) throw e
+                continue
             } catch (e: LiveError) {
                 e.reason?.let(onRefused)
                 if (e.denied || e.reason == null) throw e
@@ -776,8 +871,11 @@ internal class CustomTask(
             unusable = false
             shared = false
             rescued = false
+            hold()
+            if (change != null) continue
             // The model always answers a rested screen, so that is the screen its evidence is checked against.
             val note = plan.record?.let { record.update(it, screen, typed, read) }.orEmpty()
+            photographed()
             settled()
             if (record.failedInARow >= TaskRecord.MAX_FAILED)
                 throw LiveError("Dash stopped: ${TaskRecord.MAX_FAILED} goals in a row could not be reached." + record.summary())
@@ -810,7 +908,7 @@ internal class CustomTask(
                             "it up with record.failed. Then finish.$note"
                         continue
                     }
-                    val summary = record.summary()
+                    val summary = record.summary(unsure = first.success && record.active && done.size > carried.size)
                     if (summary.isNotEmpty() && !(first.success && record.allDone)) onRecord("finish not completed (" + when {
                         !first.success -> "the model said it could not finish"
                         record.active -> "goal ${record.position + 1} still open"
@@ -836,6 +934,8 @@ internal class CustomTask(
             // Whether this move is a later tap of a sequence, for which no screen was read.
             var inBurst = false
             while (true) {
+                hold()
+                if (change != null) break
                 val find = move.find
                 val app = (move.action as? Action.OpenApp)?.name?.trim()?.lowercase()
                 if (app in noApp) {
@@ -861,7 +961,9 @@ internal class CustomTask(
                     previous = "$reroute That action already ran twice on this same screen, so it was not run again.$note"; reroute = null
                     break
                 }
+                val count = pictures?.invoke()
                 val result = if (there) ActResult(null) else act(screen, move)
+                if (result.problem == null && move.action is Action.Click && SHUTTER.containsMatchIn(move.target?.label ?: move.name.orEmpty())) shutter = count
                 // Another window was over the touch as it was made. Whatever it reached, nothing more is touched.
                 if (result.refusal == Refusal.TAKEN) throw LiveError("Dash stopped: another window came over the screen as it " +
                     "touched it, so the touch may have landed there. Check the phone." + record.summary())
@@ -1063,6 +1165,10 @@ internal class CustomTask(
         /** No digits and no single letter: what is pressed one key at a time must not be readable from a route. No quote: it ends a label. */
         private val NAME = Regex("[\\p{L}\\p{M}-]+(?: (?:& )?[\\p{L}\\p{M}-]+){0,2}")
         private val DIGITS = Regex("\\p{Nd}{4}")
+        /** The button of a camera, as it is named or as the model names a spot on a picture. */
+        private val SHUTTER = Regex("\\bshutter\\b|\\b(?:take|capture)(?: an?)? (?:photo|picture|selfie)\\b", RegexOption.IGNORE_CASE)
+        private const val CHANGED = "The owner has just changed the task, and it now reads as given. actions_done_so_far were done for " +
+            "the earlier wording: keep what still serves the task, redo only what the change affects, and go on from this screen."
         private const val SHARED = "forced reply chose a name several controls share"
         private const val MAX_STEPS = 60
         private const val MAX_IDLE = 6

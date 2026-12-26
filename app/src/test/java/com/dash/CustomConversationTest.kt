@@ -4,6 +4,7 @@ import com.dash.control.CustomApi
 import com.dash.control.CustomConversation
 import com.dash.control.CustomEndpoint
 import com.dash.control.LiveError
+import com.dash.control.Orchestrator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -11,6 +12,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -180,6 +182,46 @@ class CustomConversationTest {
         val draft = CustomConversation { _, _, _ -> draftJson("", body = "Value: $credential") }
         assertThrows(LiveError::class.java) { runBlocking { draft.draft(endpoint, "Draft a follow-up") } }
         assertTrue(draft.transcript(endpoint).isEmpty())
+    }
+
+    @Test fun aFactOutlivesTheProcessIsRecalledTypedAndSpokenAndForgottenForGood() = runBlocking {
+        val folder = java.nio.file.Files.createTempDirectory("memory").toFile()
+        val sent = mutableListOf<JSONObject>()
+        /** What a new process starts with: nothing but the files. */
+        fun restarted() = CustomConversation { _, _, input -> sent += JSONObject(input); "Noted." }.apply { store = java.io.File(folder, "memory.jsonl") }
+        fun onDisk() = folder.listFiles()!!.joinToString { it.readText() }
+        fun seen() = sent.last().optJSONArray("facts")?.toString().orEmpty()
+        val endpoint = endpoint()
+        try {
+            val said = "Remember I pay with super.money"
+            restarted().run {
+                taskMemory(endpoint)(said, "I will remember.")
+                memory(endpoint)!!.remember("payment app", "super.money", said)
+                // Secrets are kept neither as a fact nor as a request.
+                memory(endpoint)!!.remember("wifi password", "hunter2")
+                memory(endpoint)!!.remember("locker", "48213")
+                taskMemory(endpoint)("My wifi password is hunter2", "Noted.")
+            }
+            assertTrue("super.money" in onDisk())
+            assertFalse("hunter2" in onDisk() || "48213" in onDisk())
+
+            val later = restarted()
+            assertEquals(listOf(said), later.recall(endpoint, "Which app do I pay with?").map { it.user })
+            for (spoken in listOf(true, false)) {
+                Orchestrator.decide("Which app do I pay with?", emptyList(), later.memory(endpoint)!!, spoken) { _, input ->
+                    sent += JSONObject(input); """{"kind":"answer","say":"super.money"}""" }
+                assertTrue("spoken=$spoken", "super.money" in seen())
+            }
+            // The typed chat knows them too.
+            later.ask(endpoint, "Which app do I pay with?")
+            assertTrue("super.money" in seen())
+
+            val memory = later.memory(endpoint)!!
+            later.forget(memory.forget(memory.facts().map { it.id }))
+            assertFalse("super.money" in onDisk())
+            restarted().ask(endpoint, "Which app do I pay with?")
+            assertFalse("super.money" in sent.last().toString())
+        } finally { folder.deleteRecursively() }
     }
 
     private fun draftJson(recipient: String, subject: String = "Project follow-up", body: String = "Hi Morgan, any updates?") =
