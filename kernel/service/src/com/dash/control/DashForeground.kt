@@ -9,6 +9,8 @@ import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Rect
 import android.graphics.drawable.Icon
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.*
 import android.util.Log
@@ -313,10 +315,21 @@ class DashForeground : android.app.Service() {
     private fun keyterms() = (sequenceOf("Dani") + AppLauncher.known.asSequence().map { it.label })
         .distinct().take(MAX_KEYTERMS).toList()
 
+    /** Music stops while the owner speaks: over it, the end of a sentence cannot be heard. It goes on when this is given back. */
+    private val quiet = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+        .setOnAudioFocusChangeListener {}.build()
+    private fun hush(on: Boolean) {
+        val audio = getSystemService(AudioManager::class.java)!!
+        if (on) audio.requestAudioFocus(quiet) else audio.abandonAudioFocusRequest(quiet)
+    }
+
     private val hearing = object : DashEars.Listener {
         override fun onWake() {
             val session = custom ?: return
             transcript.add("wake")
+            hush(true)
             if (session.state == CustomSession.State.WORKING) cancelRunning("")
             follow(session.wake(SystemClock.elapsedRealtime()))
             getSystemService(Vibrator::class.java)?.let { vibrator -> runCatching {
@@ -335,6 +348,7 @@ class DashForeground : android.app.Service() {
         }
 
         override fun onHeard(text: String, language: String?) {
+            hush(false)
             val session = custom ?: return
             heardLanguage = language
             if (session.addressed(text)) transcript.add("heard", "text" to text, "language" to language)
@@ -353,6 +367,7 @@ class DashForeground : android.app.Service() {
         }
 
         override fun onTrouble(message: String) {
+            hush(false)
             val session = custom ?: return
             steps.add("custom session: cloud hearing failed")
             transcript.add("error", "text" to message)
@@ -1290,7 +1305,7 @@ class DashForeground : android.app.Service() {
         gesture?.cancel()
         unregisterReceiver(locked)
         peer?.close()
-        ears?.close()
+        ears?.let { it.close(); hush(false) }
         ears = null
         // Android can reuse this object for the next session.
         custom?.end()
