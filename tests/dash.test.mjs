@@ -13,8 +13,8 @@ async function setup(overrides = {}, retainDisplay = false, onLabel) {
     const op = request.method ?? method;
     calls.push({op, session, params:request.params});
     if (overrides[op]) return overrides[op]();
-    if (op === 'skydive_open') return {app:'org.example', stream_id:'a'};
-    if (op === 'skydive_frame') return frame(++count);
+    if (op === 'dash_open') return {app:'org.example', stream_id:'a'};
+    if (op === 'dash_frame') return frame(++count);
     return true;
   }, undefined, {sessionId:"test"}, undefined, retainDisplay, onLabel);
   const send = (command, command_id, frame_id = 1) => stream.execute({command, command_id, frame_id});
@@ -23,7 +23,7 @@ async function setup(overrides = {}, retainDisplay = false, onLabel) {
 
 test('a static JPEG refresh can change focus without changing the display frame', async () => {
   let target = 1;
-  const {stream} = await setup({skydive_frame:() => ({...frame(1),sync_requested:true,input_window:target})});
+  const {stream} = await setup({dash_frame:() => ({...frame(1),sync_requested:true,input_window:target})});
   await stream.next();
   target++;
   assert.equal((await stream.next()).input_window, 2);
@@ -55,13 +55,13 @@ test('input belongs to the current picture, package and lease', async () => {
   await assert.rejects(send('display.release', 11, 2), /Unsupported/);
   await stream.stop();
   assert.equal(new Set(calls.map(c => c.session)).size, 1);
-  assert.equal(calls.at(-1).op, 'skydive_stop');
+  assert.equal(calls.at(-1).op, 'dash_stop');
 });
 
 test('a pending frame does not serialize input and stop drops its result', async () => {
   const pending = Promise.withResolvers();
   let first = true;
-  const {stream, calls, send} = await setup({skydive_frame:() => {
+  const {stream, calls, send} = await setup({dash_frame:() => {
     if (!first) return pending.promise;
     first = false;
     return frame(1);
@@ -74,7 +74,7 @@ test('a pending frame does not serialize input and stop drops its result', async
   pending.resolve(frame(2));
   await assert.rejects(read, /closed/);
   await assert.rejects(send('key Back', 2), /closed/);
-  assert.equal(calls.filter(c => c.op === 'skydive_stop').length, 1);
+  assert.equal(calls.filter(c => c.op === 'dash_stop').length, 1);
 });
 
 test('input failure never replays the command or falls back to the foreground', async () => {
@@ -83,13 +83,13 @@ test('input failure never replays the command or falls back to the foreground', 
   await assert.rejects(send('key Back', 1), /lost lease/);
   await assert.rejects(send('key Back', 2), /closed/);
   assert.equal(calls.filter(c => c.op === 'press_key').length, 1);
-  await assert.rejects(setup({skydive_open:() => ({app:'org.example'})}), /live agent/);
+  await assert.rejects(setup({dash_open:() => ({app:'org.example'})}), /live agent/);
 });
 
 test('geometry change and regressing ids end the stream', async () => {
   for (const bad of [frame(1), {...frame(2), width:1212}]) {
     const frames = [frame(1), bad];
-    const {stream} = await setup({skydive_frame:() => frames.shift()});
+    const {stream} = await setup({dash_frame:() => frames.shift()});
     await stream.next();
     await assert.rejects(stream.next(), /Invalid|geometry/);
     await assert.rejects(stream.next(), /closed/);
@@ -118,14 +118,14 @@ const ready = (command_id, command, n=1) => ({op:'ready', command_id, command,
 function live(overrides = {}) {
   let n = 0;
   return setup({
-    skydive_open:() => ({app:'org.example',stream_id:'voice',foreground:true,live_voice:true,ink:true}),
-    skydive_frame:() => video(++n), ...overrides,
+    dash_open:() => ({app:'org.example',stream_id:'voice',foreground:true,live_voice:true,ink:true}),
+    dash_frame:() => video(++n), ...overrides,
   });
 }
 
 test('live rotation retires portrait input and accepts landscape taps then portrait again', async () => {
   const frames = [video(1), {...video(2,8),width:1212,height:540}, video(3,9)];
-  const {stream,calls} = await live({skydive_frame:() => frames.shift()});
+  const {stream,calls} = await live({dash_frame:() => frames.shift()});
   await stream.next({video:true});
   await stream.next({video:true});
   const stale = await stream.receive(commands(1,ready('old',move(41,52))));
@@ -135,13 +135,13 @@ test('live rotation retires portrait input and accepts landscape taps then portr
   await stream.receive(commands(3,ready('tall',move(250,1100),3),ready('tap2',click,3)));
   assert.deepEqual(calls.filter(c => c.op === 'click').map(({params:p}) => [p.x,p.y,p.input_window]),
     [[1100,250,8],[250,1100,9]]);
-  assert.ok(!calls.some(c => c.op === 'skydive_stop'));
+  assert.ok(!calls.some(c => c.op === 'dash_stop'));
   await stream.stop();
 });
 
 test('live resize without a fresh input window still fails closed', async () => {
   const frames = [video(1), {...video(2),width:1212,height:540}];
-  const {stream} = await live({skydive_frame:() => frames.shift()});
+  const {stream} = await live({dash_frame:() => frames.shift()});
   await stream.next({video:true});
   await assert.rejects(stream.next({video:true}), /geometry/);
 });
@@ -163,7 +163,6 @@ test('Live Voice keeps the same channel across two stops, then hangup closes it 
     ready('stop',stopTurn),ready('extra',press)));
   await receive(commands(2,{op:'ready',command_id:'again',command:stopTurn}));
   assert.equal(sent.some(e => e.type === 'session.close'),false);
-  assert.equal(await stream.audio(),true);
   await receive(commands(3,ready('old',press)));
   await stream.next({video:true});
   assert.equal(calls.at(-1).params.key_frame,true);
@@ -172,15 +171,15 @@ test('Live Voice keeps the same channel across two stops, then hangup closes it 
     ['label','succeeded'],['stop','succeeded'],['extra','skipped'],['again','succeeded'],
     ['old','skipped'],['new','succeeded'],['end','succeeded']]);
   assert.equal(sent.at(-1).type,'session.close');
-  assert.deepEqual(calls.map(c => c.op), ['skydive_open','skydive_frame','skydive_label','skydive_audio',
-    'skydive_frame','press_key','skydive_stop']);
+  assert.deepEqual(calls.map(c => c.op), ['dash_open','dash_frame','dash_label',
+    'dash_frame','press_key','dash_stop']);
   await assert.rejects(stream.next(),/closed/);
 });
 
 test('a live stop retires an in-flight picture and cancels any uncommitted preview', async () => {
   const pending = Promise.withResolvers();
   let reads = 0;
-  const {stream,calls} = await live({skydive_frame:() => ++reads===2 ? pending.promise : video(reads)});
+  const {stream,calls} = await live({dash_frame:() => ++reads===2 ? pending.promise : video(reads)});
   await stream.next({video:true});
   const late = stream.next({video:true});
   await stream.receive(commands(0,{op:'begin',command_id:'pending',command_type:'computer.ink'},
@@ -191,7 +190,7 @@ test('a live stop retires an in-flight picture and cancels any uncommitted previ
   const {results} = await stream.receive(commands(1,ready('pending',inkText,3),ready('late',press,2)));
   assert.deepEqual(results.map(r => r.status),['skipped','skipped']);
   await stream.stop();
-  assert.deepEqual(calls.map(c => c.op),['skydive_open','skydive_frame','skydive_frame','skydive_frame','skydive_stop']);
+  assert.deepEqual(calls.map(c => c.op),['dash_open','dash_frame','dash_frame','dash_frame','dash_stop']);
 });
 
 test('stopping during a gesture suppresses the rest of its batch without replay', async () => {
@@ -220,7 +219,7 @@ test('uncolored captions use white while explicit colors, sizes and pen defaults
 test('typed foreground drawing requires an offer and keeps marks and clear in order', async () => {
   for (const ink of [true,false]) {
     const {stream,calls} = await live({
-      skydive_open:() => ({app:'org.example',stream_id:'typed',foreground:true,ink}),
+      dash_open:() => ({app:'org.example',stream_id:'typed',foreground:true,ink}),
     });
     await stream.next({video:true});
     const results = await Promise.all([stroke,inkText,clearInk].map((command,i) =>
@@ -254,7 +253,7 @@ test('status updates only display on an eligible live picture', async () => {
   await update('gone');
   await stream.next({video:true});
   await update('Here',video(2).input_video_capture_ntp_ms);
-  assert.deepEqual(calls.filter(c => c.op === 'skydive_label').map(c => [c.params.text,c.params.input_window]),
+  assert.deepEqual(calls.filter(c => c.op === 'dash_label').map(c => [c.params.text,c.params.input_window]),
     [['Hello',7],['Here',7]]);
   await stream.stop();
 });
@@ -275,20 +274,20 @@ test('only ready ink draws, clearing it leaves the app untouched and the next vo
   assert.equal(cleared.results[0].status,'succeeded');
   assert.deepEqual(calls.at(-1).params,{clear:true,stream_id:'voice',app:'org.example',input_window:7});
   await stream.stop();
-  assert.deepEqual(calls.map(c => c.op),['skydive_open','skydive_frame','skydive_ink','skydive_ink',
-    'skydive_frame','skydive_ink','skydive_stop']);
+  assert.deepEqual(calls.map(c => c.op),['dash_open','dash_frame','dash_ink','dash_ink',
+    'dash_frame','dash_ink','dash_stop']);
 });
 
 test('overlapping Live Voice marks and clears stay ordered without queuing a gesture', async () => {
   const attaching = Promise.withResolvers();
-  const {stream,calls} = await live({skydive_ink:() => attaching.promise});
+  const {stream,calls} = await live({dash_ink:() => attaching.promise});
   await stream.next({video:true});
   const first = stream.receive(commands(1,ready('circle',stroke)));
   const caption = stream.receive(commands(2,ready('text',inkText)));
   const clear = stream.receive(commands(3,ready('clear',clearInk)));
   const gesture = await stream.receive(commands(4,ready('enter',press)));
   assert.equal(gesture.results[0].status,'skipped');
-  assert.equal(calls.filter(c => c.op === 'skydive_ink').length,1);
+  assert.equal(calls.filter(c => c.op === 'dash_ink').length,1);
   attaching.resolve(true);
   const replies = await Promise.all([first,caption,clear]);
   assert.deepEqual(replies.map(r => r.results[0].status),['succeeded','succeeded','succeeded']);
@@ -298,7 +297,7 @@ test('overlapping Live Voice marks and clears stay ordered without queuing a ges
 
 test('preview deltas see a begin even when it follows a queued mark in the previous batch', async () => {
   const attaching = Promise.withResolvers();
-  const {stream,calls} = await live({skydive_ink:() => attaching.promise});
+  const {stream,calls} = await live({dash_ink:() => attaching.promise});
   await stream.next({video:true});
   const first = stream.receive(commands(1,ready('circle',stroke)));
   const second = stream.receive(commands(2,ready('text',inkText),
@@ -310,13 +309,13 @@ test('preview deltas see a begin even when it follows a queued mark in the previ
   attaching.resolve(true);
   const replies = await Promise.all([first,second,line]);
   assert.deepEqual(replies.map(r => r.results[0].status),['succeeded','succeeded','succeeded']);
-  assert.equal(calls.filter(c => c.op === 'skydive_ink').length,3);
+  assert.equal(calls.filter(c => c.op === 'dash_ink').length,3);
   await stream.stop();
 });
 
 test('abandoned previews keep their receipts without dropping new marks or clears', async () => {
   const attaching = Promise.withResolvers();
-  const {stream,calls} = await live({skydive_ink:() => attaching.promise});
+  const {stream,calls} = await live({dash_ink:() => attaching.promise});
   await stream.next({video:true});
   const begin = command_id => ({op:'begin',command_id,command_type:'computer.ink'});
   await stream.receive(commands(1,begin('old1'),begin('old2'),ready('stop',stopTurn)));
@@ -328,14 +327,14 @@ test('abandoned previews keep their receipts without dropping new marks or clear
   const replies = await Promise.all([first,caption,clear]);
   assert.deepEqual(replies.flatMap(r => r.results.map(x => [x.command_id,x.status])),[
     ['circle','succeeded'],['old1','skipped'],['text','succeeded'],['clear','succeeded'],['old2','skipped']]);
-  assert.deepEqual(calls.filter(c => c.op === 'skydive_ink').map(c => c.params.text ?? c.params.clear ?? 'stroke'),
+  assert.deepEqual(calls.filter(c => c.op === 'dash_ink').map(c => c.params.text ?? c.params.clear ?? 'stroke'),
     ['stroke','391',true]);
   await stream.stop();
 });
 
 test('a live stop interrupts queued ink immediately', async () => {
   const attaching = Promise.withResolvers();
-  const {stream,calls} = await live({skydive_ink:() => attaching.promise});
+  const {stream,calls} = await live({dash_ink:() => attaching.promise});
   await stream.next({video:true});
   const first = stream.receive(commands(1,ready('circle',stroke)));
   const late = stream.receive(commands(2,ready('text',inkText)));
@@ -343,17 +342,17 @@ test('a live stop interrupts queued ink immediately', async () => {
   attaching.resolve(true);
   await first;
   assert.equal((await late).results[0].status,'skipped');
-  assert.equal(calls.filter(c => c.op === 'skydive_ink').length,1);
+  assert.equal(calls.filter(c => c.op === 'dash_ink').length,1);
   await stream.stop();
 });
 
 test('a rejected Home overlay never acknowledges a mark as shown or retries it', async () => {
-  const {stream,calls} = await live({skydive_ink:() => false});
+  const {stream,calls} = await live({dash_ink:() => false});
   await stream.next({video:true});
   const {results} = await stream.receive(commands(1,ready('mark',stroke)));
   assert.deepEqual(results,[{command_id:'mark',status:'skipped',code:'stale_context'}]);
   await stream.next({video:true});
-  assert.equal(calls.filter(c => c.op === 'skydive_ink').length,1);
+  assert.equal(calls.filter(c => c.op === 'dash_ink').length,1);
   await stream.stop();
 });
 
@@ -366,7 +365,7 @@ test('ink is bounded to its picture and unavailable to background calls', async 
     assert.equal(calls.length,2);
     await stream.stop();
   }
-  const {stream,calls} = await setup({skydive_frame:() => video(1)});
+  const {stream,calls} = await setup({dash_frame:() => video(1)});
   await stream.next({video:true});
   assert.equal((await stream.receive(commands(1,ready('bad',inkText)))).results[0].status,'failed');
   assert.equal(calls.length,2);
@@ -375,7 +374,7 @@ test('ink is bounded to its picture and unavailable to background calls', async 
 
 test('only a final background label yields, stopping before later input and retaining the display', async () => {
   const labels = [];
-  const {stream,calls} = await setup({skydive_frame:() => video(1)},true,text => labels.push(text));
+  const {stream,calls} = await setup({dash_frame:() => video(1)},true,text => labels.push(text));
   const {input_video_capture_ntp_ms} = await stream.next({video:true});
   const begin = command_id => ({op:'begin',command_id,command_type:'computer.label',input_video_capture_ntp_ms});
   await stream.receive(commands(1,begin('old'),{op:'cancelled',command_id:'old'},begin('ask'),
@@ -386,20 +385,20 @@ test('only a final background label yields, stopping before later input and reta
     ready('next',{type:'computer.press',key:'Enter'})),(result,terminal) => replies.push([result,terminal]));
   assert.deepEqual(labels,['Which button?']);
   assert.deepEqual(replies,[[{command_id:'ask',status:'succeeded'},true]]);
-  assert.deepEqual(calls.map(c => c.op),['skydive_open','skydive_frame','skydive_stop']);
+  assert.deepEqual(calls.map(c => c.op),['dash_open','dash_frame','dash_stop']);
   assert.equal(calls.at(-1).params.retain_display,true);
   await assert.rejects(stream.receive(commands(3,ready('late',click))),/closed/);
 });
 
 test('foreground labels go to the current window without typing or yielding', async () => {
-  const {stream,calls} = await setup({skydive_open:() => ({app:'org.example',stream_id:'a',foreground:true}),
-    skydive_frame:() => video(1)},false,() => assert.fail('foreground yielded'));
+  const {stream,calls} = await setup({dash_open:() => ({app:'org.example',stream_id:'a',foreground:true}),
+    dash_frame:() => video(1)},false,() => assert.fail('foreground yielded'));
   await stream.next({video:true});
   const label = text => ({type:'computer.label',text});
   const outcome = await stream.receive(commands(1,ready('blank',label(' ')),ready('long',label('x'.repeat(8193))),
     ready('ask',label('Which button?')),ready('position',move(10,10)),ready('tap',click)));
   assert.deepEqual(outcome.results.map(r => r.status),['failed','failed','succeeded','succeeded','succeeded']);
-  assert.deepEqual(calls.map(c => c.op),['skydive_open','skydive_frame','skydive_label','click']);
+  assert.deepEqual(calls.map(c => c.op),['dash_open','dash_frame','dash_label','click']);
   assert.deepEqual(calls[2].params,{app:'org.example',stream_id:'a',input_window:7,text:'Which button?'});
   await stream.stop();
 });
@@ -407,7 +406,7 @@ test('foreground labels go to the current window without typing or yielding', as
 test('a recovered link requires a freshly published frame, including across an outstanding read', async () => {
   const pending = Promise.withResolvers();
   let n = 0;
-  const {stream,calls} = await setup({skydive_frame:() => ++n === 2 ? pending.promise : video(n)});
+  const {stream,calls} = await setup({dash_frame:() => ++n === 2 ? pending.promise : video(n)});
   await stream.next({video:true});
   await stream.receive(commands(0,ready('position',move(10,10))));
   const reading = stream.next({video:true,publish:() => false});
@@ -429,7 +428,7 @@ test('a recovered link requires a freshly published frame, including across an o
 
 test('a preview crossing an outage is skipped once even when its completion names a fresh picture', async () => {
   let n = 0;
-  const {stream,calls} = await setup({skydive_frame:() => video(++n,n)});
+  const {stream,calls} = await setup({dash_frame:() => video(++n,n)});
   const {input_video_capture_ntp_ms} = await stream.next({video:true});
   await stream.receive(commands(0,{op:'begin',command_id:'edit',command_type:'computer.text',input_video_capture_ntp_ms}));
   stream.redirect({forgetPictures:true});
@@ -443,7 +442,7 @@ test('a preview crossing an outage is skipped once even when its completion name
 
 test('an animated picture stays usable until its window changes or input consumes it', async () => {
   let n = 0;
-  const {stream, calls} = await setup({skydive_frame:() => video(++n)});
+  const {stream, calls} = await setup({dash_frame:() => video(++n)});
   await stream.next({video:true});
   await stream.next({video:true});
   const result = await stream.receive(commands(12, ready('position',move(41,52)),
@@ -454,7 +453,7 @@ test('an animated picture stays usable until its window changes or input consume
   const stale = await stream.receive(commands(13,ready('repeat',click)));
   assert.deepEqual(stale.results,[{command_id:'repeat',status:'skipped',code:'stale_context'}]);
   assert.equal(calls.filter(c => c.op === 'click').length, 1);
-  assert.ok(!calls.some(c => c.op === 'skydive_stop'));
+  assert.ok(!calls.some(c => c.op === 'dash_stop'));
   await stream.next({video:true});
   await stream.receive(commands(14,ready('back',{type:'computer.press',key:'Escape'},3)));
   assert.equal(calls.at(-1).op,'press_key');
@@ -462,7 +461,7 @@ test('an animated picture stays usable until its window changes or input consume
 });
 
 test('individual movement axes can be absolute or relative to the current window cursor', async () => {
-  const {stream, calls} = await setup({skydive_frame:() => video(1)});
+  const {stream, calls} = await setup({dash_frame:() => video(1)});
   await stream.next({video:true});
   await stream.receive(commands(0, ready('anchor',move(20,30)),
     ready('offset',{type:'computer.move',x:{relative:-7},y:{absolute:60}}),
@@ -484,52 +483,30 @@ test('the desktop decoder rejects unprefixed commands and ambiguous or unanchore
     {type:'computer.scroll',dx:null,dy:5}, {type:'computer.scroll',dx:0,dy:2.5},
     {type:'computer.scroll',dx:Number.MAX_SAFE_INTEGER+1,dy:0},
   ]) {
-    const {stream, calls} = await setup({skydive_frame:() => video(1)});
+    const {stream, calls} = await setup({dash_frame:() => video(1)});
     await stream.next({video:true});
     const invalidResult = await stream.receive(commands(0,ready('invalid',invalid)));
     assert.equal(invalidResult.results[0].code,'invalid_command');
     await stream.stop();
-    assert.deepEqual(calls.map(c => c.op), ['skydive_open','skydive_frame','skydive_stop']);
+    assert.deepEqual(calls.map(c => c.op), ['dash_open','dash_frame','dash_stop']);
   }
 });
 
-test('offscreen scroll sends both axes once at the pointer when Android advertises wheel input', async () => {
-  let n = 0;
-  const {stream,calls} = await setup({
-    skydive_open:() => ({app:'org.example',stream_id:'a',wheel:true}),
-    skydive_frame:() => video(++n),
-  });
-  await stream.next({video:true});
-  await stream.receive(commands(0, ready('anchor',move(8,13)),
-    ready('wheel',{type:'computer.scroll',dy:-301,dx:50})));
-  assert.equal(calls.at(-1).op,'skydive_scroll');
-  assert.deepEqual(calls.at(-1).params,{app:'org.example',stream_id:'a',input_window:7,
-    x:8,y:13,dx:50,dy:-301});
-  await stream.next({video:true});
-  await stream.receive(commands(1,ready('fine',{type:'computer.scroll',dx:0,dy:1},2)));
-  assert.equal(calls.at(-1).params.dy,1);
-  assert.ok(!calls.some(call => ['click','drag'].includes(call.op)));
-  await stream.stop();
-});
-
-test('desktop scroll uses the pointer, ignores zero motion and fits large deltas to a single wheel event', async () => {
-  const {stream,calls} = await setup({
-    skydive_open:() => ({app:'org.example',stream_id:'a',wheel:true}),
-    skydive_frame:() => video(1),
-  });
+test('desktop scroll ignores zero motion and fits large deltas to a single swipe', async () => {
+  const {stream,calls} = await setup({dash_frame:() => video(1)});
   await stream.next({video:true});
   const batch = await stream.receive(commands(0, ready('aim',move(8,13)),
     ready('idle',{type:'computer.scroll',dx:0,dy:0}),
     ready('long',{type:'computer.scroll',dx:1600,dy:-3200,x:70,y:300}),
     ready('again',{type:'computer.scroll',dx:0,dy:-50})));
   assert.deepEqual(batch.results.map(r => r.status),['succeeded','succeeded','succeeded','skipped']);
-  assert.deepEqual(calls.filter(c => c.op === 'skydive_scroll').map(c => c.params),
-    [{app:'org.example',stream_id:'a',input_window:7,x:8,y:13,dx:539,dy:-1078}]);
+  assert.deepEqual(calls.filter(c => c.op === 'drag').map(c => c.params),
+    [{app:'org.example',stream_id:'a',input_window:7,from_x:0,from_y:1078,to_x:539,to_y:0}]);
   await stream.stop();
 });
 
 test('full-height desktop scroll becomes one in-bounds swipe without a prior pointer', async () => {
-  const {stream,calls} = await setup({skydive_frame:() => video(1)});
+  const {stream,calls} = await setup({dash_frame:() => video(1)});
   await stream.next({video:true});
   await stream.receive(commands(0,ready('page',{type:'computer.scroll',dx:0,dy:-1212})));
   assert.deepEqual(calls.filter(c => c.op === 'drag').map(c => c.params),
@@ -539,7 +516,7 @@ test('full-height desktop scroll becomes one in-bounds swipe without a prior poi
 
 test('computer.scroll reads both wheel deltas and computer.press accepts a character', async () => {
   let n = 0;
-  const {stream, calls} = await setup({skydive_frame:() => video(++n)});
+  const {stream, calls} = await setup({dash_frame:() => video(++n)});
   await stream.next({video:true});
   await stream.receive(commands(0, ready('anchor',move(100,200)),
     ready('wheel',{type:'computer.scroll',dy:-70,dx:30})));
@@ -554,15 +531,15 @@ test('computer.scroll reads both wheel deltas and computer.press accepts a chara
 
 test('structured text preserves newlines and Unicode in one literal insertion', async () => {
   for (const text of ['notes\nclick\r\n☀️', 'a'.repeat(8192)]) {
-    const {stream, calls} = await setup({skydive_frame:() => video(1)});
+    const {stream, calls} = await setup({dash_frame:() => video(1)});
     await stream.next({video:true});
     await stream.receive(commands(0, ready('write',{type:'computer.text',text})));
-    assert.deepEqual(calls.map(c => c.op), ['skydive_open','skydive_frame','type_text']);
+    assert.deepEqual(calls.map(c => c.op), ['dash_open','dash_frame','type_text']);
     assert.equal(calls.at(-1).params.text,text);
     await stream.stop();
   }
   for (const text of ['',null,42,'a'.repeat(8193)]) {
-    const {stream, calls} = await setup({skydive_frame:() => video(1)});
+    const {stream, calls} = await setup({dash_frame:() => video(1)});
     await stream.next({video:true});
     const invalid = await stream.receive(commands(0,ready('write',{type:'computer.text',text})));
     assert.equal(invalid.results[0].code,'invalid_command');
@@ -573,18 +550,18 @@ test('structured text preserves newlines and Unicode in one literal insertion', 
 
 test('a typing preview cannot become input without a matching ready command', async () => {
   for (const command of [undefined, {type:'computer.press',key:'Return'}]) {
-    const {stream, calls} = await setup({skydive_frame:() => video(1)});
+    const {stream, calls} = await setup({dash_frame:() => video(1)});
     const {input_video_capture_ntp_ms} = await stream.next({video:true});
     await stream.receive(commands(0, {op:'begin',command_type:'computer.text',command_id:'t',input_video_capture_ntp_ms},
       {op:'delta',command_id:'t',field:'text',append:'incomplete'}));
     await assert.rejects(stream.receive(commands(1,{op:'ready',command_id:'t',command})), /Missing or conflicting/);
-    assert.deepEqual(calls.map(c => c.op), ['skydive_open','skydive_frame','skydive_stop']);
+    assert.deepEqual(calls.map(c => c.op), ['dash_open','dash_frame','dash_stop']);
   }
 });
 
 test('a change of Android input window invalidates earlier video timestamps', async () => {
   let n = 0;
-  const {stream, calls} = await setup({skydive_frame:() => video(++n,n)});
+  const {stream, calls} = await setup({dash_frame:() => video(++n,n)});
   await stream.next({video:true});
   await stream.next({video:true});
   const stale = await stream.receive(commands(1,ready('type',{type:'computer.text',text:'never'})));
@@ -594,7 +571,7 @@ test('a change of Android input window invalidates earlier video timestamps', as
 });
 
 test('typing previews do not commit until ready and a cancellation cannot be replayed', async () => {
-  const {stream, calls} = await setup({skydive_frame:() => video(1)});
+  const {stream, calls} = await setup({dash_frame:() => video(1)});
   const {input_video_capture_ntp_ms} = await stream.next({video:true});
   const begin = command_id => ({op:'begin', command_id, command_type:'computer.text', input_video_capture_ntp_ms});
   const delta = (command_id,append) => ({op:'delta', command_id, field:'text', append});
@@ -609,19 +586,19 @@ test('typing previews do not commit until ready and a cancellation cannot be rep
 
 test('a safety hold blocks actions, and a denied outcome ends the lease', async () => {
   for (const outcome of ['blocked','cancelled','unavailable']) {
-    const {stream, calls} = await setup({skydive_frame:() => video(1)});
+    const {stream, calls} = await setup({dash_frame:() => video(1)});
     await stream.next({video:true});
     await stream.receive({type:'computer.safety.started',check_id:'review'});
     await assert.rejects(stream.receive({type:'computer.safety.finished',check_id:'review',outcome}), /allow/);
     await assert.rejects(stream.receive(commands(1,ready('key',{type:'computer.press',key:'Return'}))), /closed/);
-    assert.equal(calls.at(-1).op,'skydive_stop');
+    assert.equal(calls.at(-1).op,'dash_stop');
     assert.ok(!calls.some(c => c.op === 'press_key'));
   }
 });
 
 test('missing batch and duplicate delivery cannot repeat a gesture', async () => {
   for (const batch of [9,11]) {
-    const {stream, calls} = await setup({skydive_frame:() => video(1)});
+    const {stream, calls} = await setup({dash_frame:() => video(1)});
     await stream.next({video:true});
     await stream.receive(commands(9,ready('move',move(3,4))));
     await assert.rejects(stream.receive(commands(batch,ready('tap',click))), /batch/);
@@ -631,7 +608,7 @@ test('missing batch and duplicate delivery cannot repeat a gesture', async () =>
 
 test('cold activation gets one bounded read retry, permission failures get none', async () => {
   let reads = 0;
-  const {stream} = await setup({skydive_open:() => {
+  const {stream} = await setup({dash_open:() => {
     if (++reads === 1) throw Error('Android opened or resumed the app task, but its window is not accessible yet.');
     return {app:'org.example',stream_id:'recovered'};
   }});
@@ -639,14 +616,14 @@ test('cold activation gets one bounded read retry, permission failures get none'
   await stream.stop();
   for (const [message, attempts] of [['App control is starting.', 2], ['App disabled', 1]]) {
     reads = 0;
-    await assert.rejects(setup({skydive_open:() => { reads++; throw Error(message); }}));
+    await assert.rejects(setup({dash_open:() => { reads++; throw Error(message); }}));
     assert.equal(reads, attempts);
   }
 });
 
 test('steering discards typing previews and invalidates the old pointer', async () => {
   for (const stale of [ready('edit',{type:'computer.text',text:'old'}), ready('tap',click)]) {
-    const {stream, calls} = await setup({skydive_frame:() => video(1)});
+    const {stream, calls} = await setup({dash_frame:() => video(1)});
     const {input_video_capture_ntp_ms} = await stream.next({video:true});
     await stream.receive(commands(0, ready('point',move(4,5)),
       {op:'begin', command_id:'edit', input_video_capture_ntp_ms},
@@ -663,7 +640,7 @@ test('an in-flight gesture cannot restore a discarded cursor or continue the old
   for (const safety of [false,true]) {
     const done = Promise.withResolvers();
     let n = 0;
-    const {stream, calls} = await setup({skydive_frame:() => video(++n), click:() => done.promise});
+    const {stream, calls} = await setup({dash_frame:() => video(++n), click:() => done.promise});
     await stream.next({video:true});
     await stream.receive(commands(0, ready('point',move(2,4))));
     const batch = stream.receive(commands(1, ready('started',click),
@@ -688,13 +665,13 @@ test('an in-flight gesture cannot restore a discarded cursor or continue the old
 test('cursor feedback moves the overlay without consuming a click or overriding a takeover', async () => {
   let n = 0;
   const {stream, calls} = await setup({
-    skydive_open:() => ({app:'org.example',stream_id:'a',cursor:true}),
-    skydive_frame:() => video(++n),
-    skydive_cursor:() => n !== 2,
+    dash_open:() => ({app:'org.example',stream_id:'a',cursor:true}),
+    dash_frame:() => video(++n),
+    dash_cursor:() => n !== 2,
   });
   await stream.next({video:true});
   await stream.receive(commands(0,ready('move',move(10,20)),ready('tap',click)));
-  assert.deepEqual(calls.slice(-2).map(c => c.op),['skydive_cursor','click']);
+  assert.deepEqual(calls.slice(-2).map(c => c.op),['dash_cursor','click']);
   assert.deepEqual(calls.at(-2).params, {x:10,y:20,app:'org.example',input_window:7,stream_id:'a'});
   await stream.next({video:true});
   const rejected = await stream.receive(commands(1,ready('discard',move(22,33),2),ready('skip',click,2)));
@@ -706,9 +683,8 @@ test('cursor feedback moves the overlay without consuming a click or overriding 
 test('an unsupported desktop action does not hang up the phone or allow its dependent tap', async () => {
   let n = 0;
   const {stream,calls} = await setup({
-    skydive_open:() => ({app:'org.example',stream_id:'a',foreground:true}),
-    skydive_frame:() => video(++n),
-    skydive_audio:() => ({opus:'AQ=='}),
+    dash_open:() => ({app:'org.example',stream_id:'a',foreground:true}),
+    dash_frame:() => video(++n),
   });
   await stream.next({video:true});
   const result = await stream.receive(commands(0,ready('aim',move(5,10)),
@@ -717,20 +693,18 @@ test('an unsupported desktop action does not hang up the phone or allow its depe
     {command_id:'unavailable',status:'failed',code:'invalid_command'},
     {command_id:'dependent',status:'skipped',code:'stale_context'},
   ]);
-  assert.equal((await stream.audio()).opus,'AQ==');
   await stream.next({video:true});
   await stream.receive(commands(1,ready('goBack',{type:'computer.press',key:'Escape'},2)));
-  assert.deepEqual(calls.map(c => c.op),['skydive_open','skydive_frame','skydive_audio','skydive_frame','press_key']);
+  assert.deepEqual(calls.map(c => c.op),['dash_open','dash_frame','dash_frame','press_key']);
   await stream.receive(commands(2,ready('bad',{type:'computer.move'},2),ready('end',{type:'computer.hangup'})));
-  assert.equal(calls.at(-1).op,'skydive_stop');
+  assert.equal(calls.at(-1).op,'dash_stop');
 });
 
 test('foreground Back drops late input and keeps voice and the next window usable', async () => {
   let n = 0;
   const {stream,calls} = await setup({
-    skydive_open:() => ({app:'org.example',stream_id:'a',foreground:true,cursor:true}),
-    skydive_frame:() => video(++n,n),
-    skydive_audio:() => ({opus:'AQ=='}),
+    dash_open:() => ({app:'org.example',stream_id:'a',foreground:true,cursor:true}),
+    dash_frame:() => video(++n,n),
   });
   await stream.next({video:true});
   await stream.receive(commands(0,ready('back',{type:'computer.press',key:'Back'})));
@@ -738,7 +712,6 @@ test('foreground Back drops late input and keeps voice and the next window usabl
   await stream.next({video:true});
   const late = await stream.receive(commands(1,ready('stale',move(10,10)),ready('skip',click)));
   assert.deepEqual(late.results.map(r => r.status),['skipped','skipped']);
-  assert.equal((await stream.audio()).opus,'AQ==');
   await stream.receive(commands(2,ready('aim',move(24,34),2),ready('close',click,2)));
   assert.equal(calls.filter(c => c.op === 'click').length,1);
   assert.equal(calls.at(-1).params.input_window,2);
@@ -748,8 +721,8 @@ test('foreground Back drops late input and keeps voice and the next window usabl
 test('only a pointer drag can ask for Android edge navigation', async () => {
   let n = 0;
   const {stream,calls} = await setup({
-    skydive_open:() => ({app:'org.example',stream_id:'a',foreground:true}),
-    skydive_frame:() => video(++n),
+    dash_open:() => ({app:'org.example',stream_id:'a',foreground:true}),
+    dash_frame:() => video(++n),
   });
   await stream.next({video:true});
   await stream.receive(commands(0, ready('start',move(3,510)),
@@ -765,7 +738,7 @@ test('only a pointer drag can ask for Android edge navigation', async () => {
 test('overlapping batches cannot replay input or release an in-flight gesture', async () => {
   const action = Promise.withResolvers();
   let n = 0;
-  const {stream,calls} = await setup({skydive_frame:() => video(++n),drag:() => action.promise});
+  const {stream,calls} = await setup({dash_frame:() => video(++n),drag:() => action.promise});
   await stream.next({video:true});
   const wheel = {type:'computer.scroll',dy:-300,dx:0};
   const started = stream.receive(commands(0,ready('start',wheel)));
@@ -785,8 +758,8 @@ test('overlapping batches cannot replay input or release an in-flight gesture', 
 test('a skipped move invalidates the pointer even when an earlier move is still in flight', async () => {
   const pending = Promise.withResolvers();
   const {stream,calls} = await setup({
-    skydive_open:() => ({app:'org.example',stream_id:'a',cursor:true}),
-    skydive_frame:() => video(1), skydive_cursor:() => pending.promise,
+    dash_open:() => ({app:'org.example',stream_id:'a',cursor:true}),
+    dash_frame:() => video(1), dash_cursor:() => pending.promise,
   });
   await stream.next({video:true});
   const first = stream.receive(commands(0,ready('first',move(12,32))));
@@ -801,7 +774,7 @@ test('a skipped move invalidates the pointer even when an earlier move is still 
 
 test('an overlapping command reports stale context after the in-flight action', async () => {
   const action = Promise.withResolvers(), reports = [];
-  const {stream,calls} = await setup({skydive_frame:() => video(1),drag:() => action.promise});
+  const {stream,calls} = await setup({dash_frame:() => video(1),drag:() => action.promise});
   await stream.next({video:true});
   const report = result => reports.push(result);
   const moving = stream.receive(commands(0,ready('swipe',{type:'computer.scroll',dy:300,dx:0})),report);
@@ -823,8 +796,8 @@ test('a fresh voice turn can right-click the visible pointer in the same window'
   for (const mode of ['same','changed','oldFrame','drag','redirect']) {
     let n = 0;
     const {stream,calls} = await live({
-      skydive_open:() => ({app:'org.example',stream_id:'a',foreground:true,live_voice:true,cursor:true}),
-      skydive_frame:() => video(++n, mode === 'changed' ? n : 7),
+      dash_open:() => ({app:'org.example',stream_id:'a',foreground:true,live_voice:true,cursor:true}),
+      dash_frame:() => video(++n, mode === 'changed' ? n : 7),
     });
     await stream.next({video:true});
     await stream.receive(commands(0,ready('point',move(400,640)),
@@ -851,8 +824,8 @@ test('a live stop while moving cannot reuse either cursor location', async () =>
   const pending = Promise.withResolvers();
   let moves = 0;
   const {stream,calls} = await live({
-    skydive_open:() => ({app:'org.example',stream_id:'a',foreground:true,live_voice:true,cursor:true}),
-    skydive_cursor:() => ++moves === 1 ? true : pending.promise,
+    dash_open:() => ({app:'org.example',stream_id:'a',foreground:true,live_voice:true,cursor:true}),
+    dash_cursor:() => ++moves === 1 ? true : pending.promise,
   });
   await stream.next({video:true});
   await stream.receive(commands(0,ready('first',move(30,60))));
@@ -870,7 +843,7 @@ for (const foreground of [true,false]) {
   test(`a button goes down immediately and stays down until release (foreground=${foreground})`, async t => {
     t.mock.timers.enable({apis:['setTimeout']});
     let n = 0;
-    const {stream,calls} = foreground ? await live() : await setup({skydive_frame:() => video(++n)});
+    const {stream,calls} = foreground ? await live() : await setup({dash_frame:() => video(++n)});
     await stream.next({video:true});
     await stream.receive(commands(0,ready('anchor',move(40,320)),
       ready('context',{type:'computer.click',button:'right'})));
@@ -894,7 +867,7 @@ for (const foreground of [true,false]) {
 test('a refreshed JPEG rejects delayed input while preserving the device frame counter', async () => {
   let index = 0;
   const {stream,calls,send} = await setup({
-    skydive_frame:() => ({...frame(index++ < 2 ? 7 : 8),sync_requested:true,input_window:index}),
+    dash_frame:() => ({...frame(index++ < 2 ? 7 : 8),sync_requested:true,input_window:index}),
   });
   const old = await stream.next();
   const fresh = await stream.next();
@@ -917,7 +890,7 @@ test('the device decides whether an in-flight release beat the gesture deadline'
     const {stream,calls} = await live({drag:() => ++n === 2 ? ack.promise : true});
     await stream.next({video:true});
     await stream.receive(commands(0,ready('aim',move(40,310)),ready('down',down)));
-    t.mock.timers.tick(timing.input.skydiveHoldMs - 1);
+    t.mock.timers.tick(timing.input.holdMs - 1);
     const up = stream.receive(commands(1,ready('up',lift)));
     t.mock.timers.tick(2);
     ack.resolve(accepted);
@@ -941,7 +914,7 @@ test('a window change caused by a delivered release cannot retract that release'
 });
 
 test('offscreen Select All, release and replacement can share one picture', async () => {
-  const {stream,calls} = await setup({skydive_frame:() => video(1)});
+  const {stream,calls} = await setup({dash_frame:() => video(1)});
   await stream.next({video:true});
   const reply = await stream.receive(commands(0,
     ready('cmd',{type:'computer.hold',key:'cmd'}),ready('a',{type:'computer.press',character:'a'}),
@@ -961,7 +934,7 @@ const releaseKey = key => ({type:'computer.release',key});
 test('desktop navigation and editing translate to identical Android chords on both displays', async () => {
   for (const open of [setup,live]) {
     let n = 0;
-    const {stream,calls} = await open({skydive_frame:() => video(++n)});
+    const {stream,calls} = await open({dash_frame:() => video(++n)});
     for (const [body,expected] of [
       [pressKey('LeftArrow'),'Left'],[pressKey('ArrowRight'),'Right'],
       [pressKey('Shift+Up'),'shift+Up'],[pressKey('option+shift+right'),'ctrl+shift+Right'],
@@ -1051,7 +1024,7 @@ test('unsupported chords and mismatched releases never become system shortcuts',
     await stream.next({video:true});
     const result = await stream.receive(commands(0,...sequence.map((key,i)=>ready('k'+i,key)),ready('late',click)));
     assert.deepEqual(result.results.slice(-2).map(r=>r.status),['failed','skipped']);
-    assert.deepEqual(calls.map(c=>c.op),['skydive_open','skydive_frame']);
+    assert.deepEqual(calls.map(c=>c.op),['dash_open','dash_frame']);
     await stream.stop();
   }
 });
@@ -1059,7 +1032,7 @@ test('unsupported chords and mismatched releases never become system shortcuts',
 test('cancelled key previews and window changes clear held modifiers', async () => {
   for (const reason of ['redirect','cancel','window']) {
     let n = 0;
-    const {stream,calls} = await live({skydive_frame:() => video(++n,reason === 'window' ? n : 1)});
+    const {stream,calls} = await live({dash_frame:() => video(++n,reason === 'window' ? n : 1)});
     await stream.next({video:true});
     await stream.receive(commands(0,ready('hold',holdKey('cmd'))));
     if (reason === 'redirect') stream.redirect();
@@ -1108,7 +1081,7 @@ test('an incomplete chord expires from the first hold and retires the old observ
   const {stream,calls} = await live();
   await stream.next({video:true});
   await stream.receive(commands(0,ready('cmd',holdKey('command'))));
-  t.mock.timers.tick(timing.input.skydiveHoldMs - 1);
+  t.mock.timers.tick(timing.input.holdMs - 1);
   await stream.receive(commands(1,ready('shift',holdKey('shift'))));
   t.mock.timers.tick(1);
   const stale = await stream.receive(commands(2,ready('late',pressKey('z'))));
@@ -1123,12 +1096,12 @@ test('only bounded relative sleeps are accepted', async () => {
   const {stream,calls} = await live();
   await stream.next({video:true});
   let n = 0;
-  for (const ms of [-1,0.5,'5',Infinity,timing.input.skydiveHoldMs]) {
+  for (const ms of [-1,0.5,'5',Infinity,timing.input.holdMs]) {
     const result = await stream.receive(commands(n,ready('bad'+n,{type:'computer.sleep',ms}),ready('late'+n,click)));
     assert.deepEqual(result.results.map(r=>r.status),['failed','skipped']);
     n++;
   }
-  assert.deepEqual(calls.map(c=>c.op),['skydive_open','skydive_frame']);
+  assert.deepEqual(calls.map(c=>c.op),['dash_open','dash_frame']);
   await stream.stop();
 });
 
@@ -1155,7 +1128,7 @@ test('standalone relative sleep is cancellable and never authorizes stale input'
   t.mock.timers.enable({apis:['setTimeout']});
   for (const reason of ['timer','stop','redirect','focus']) {
     let n = 0;
-    const {stream,calls} = await live({skydive_frame:() => video(++n,n)});
+    const {stream,calls} = await live({dash_frame:() => video(++n,n)});
     await stream.next({video:true});
     const wait = stream.receive(commands(0,ready('sleep',{type:'computer.sleep',ms:250}),ready('next',pressKey('Back'))));
     t.mock.timers.tick(249);
@@ -1176,7 +1149,7 @@ test('a split desktop Select All waits for selection before replacing a draft', 
     const pending = Promise.withResolvers(), sent = Promise.withResolvers();
     let n = 0;
     const {stream,calls} = await live({
-      skydive_frame:() => video(++n,mode === 'newWindow' ? n : 1),
+      dash_frame:() => video(++n,mode === 'newWindow' ? n : 1),
       press_key:() => { sent.resolve(); return pending.promise; },
     });
     await stream.next({video:true});
@@ -1209,7 +1182,7 @@ test('Select All guards deletion and replacement on both displays even when an e
   for (const open of [setup,live]) for (const key of ['Backspace','Delete','ForwardDelete']) {
     for (const selected of [false,true]) {
       let presses = 0;
-      const {stream,calls} = await open({skydive_frame:() => video(1),press_key:() => ++presses === 1 || selected});
+      const {stream,calls} = await open({dash_frame:() => video(1),press_key:() => ++presses === 1 || selected});
       await stream.next({video:true});
       const reply = await stream.receive(commands(0,ready('all',{type:'computer.hotkey',name:'select_all'}),
         ready('erase',{type:'computer.press',key}),ready('replace',{type:'computer.text',text:'draft'})));
@@ -1231,7 +1204,7 @@ test('Select All guards deletion and replacement on both displays even when an e
 test('only Paste can use the cleared editor exception after Select All and Delete', async () => {
   for (const open of [setup,live]) {
     for (const key of ['v','c','x']) {
-      const {stream,calls} = await open({skydive_frame:() => video(1)});
+      const {stream,calls} = await open({dash_frame:() => video(1)});
       await stream.next({video:true});
       await stream.receive(commands(0,ready('all',pressKey('cmd+a')),ready('erase',pressKey('Delete'))));
       await stream.receive(commands(1,ready('clipboard',pressKey('cmd+'+key))));
@@ -1249,7 +1222,7 @@ test('a cleared draft accepts replacement after redundant deletes across batches
   for (const open of [setup,live]) {
     let text = 'old draft', selected = false;
     const {stream,calls} = await open({
-      skydive_frame:() => video(1),
+      dash_frame:() => video(1),
       press_key:() => {
         if (text === null) return false; // The cleared editor exposes no selection offsets.
         if (!selected) selected = true;
@@ -1295,7 +1268,7 @@ test('the Pixel can receive sleep and release before Android acknowledges DOWN',
   t.mock.timers.enable({apis:['setTimeout']});
   const ack = Promise.withResolvers(), sent = Promise.withResolvers();
   const {stream,calls} = await live({
-    skydive_open:() => ({app:'org.example',stream_id:'a',foreground:true,live_voice:true,cursor:true}),
+    dash_open:() => ({app:'org.example',stream_id:'a',foreground:true,live_voice:true,cursor:true}),
     drag:() => { sent.resolve(); return ack.promise; },
   });
   await stream.next({video:true});
@@ -1319,8 +1292,8 @@ test('only the dependent pointer action waits for a pending cursor, and stop sti
   for (const mode of ['click','hold','stop','rejected','redirect']) {
     const ack = Promise.withResolvers();
     const {stream,calls} = await live({
-      skydive_open:() => ({app:'org.example',stream_id:'a',foreground:true,live_voice:true,cursor:true}),
-      skydive_cursor:() => ack.promise,
+      dash_open:() => ({app:'org.example',stream_id:'a',foreground:true,live_voice:true,cursor:true}),
+      dash_cursor:() => ack.promise,
     });
     await stream.next({video:true});
     const aim = stream.receive(commands(0,ready('aim',move(40,310))));
@@ -1328,7 +1301,7 @@ test('only the dependent pointer action waits for a pending cursor, and stop sti
     const release = mode === 'click' ? undefined : stream.receive(commands(2,ready('up',lift)));
     if (mode === 'stop') await stream.receive(commands(3,ready('stop',stopTurn)));
     if (mode === 'redirect') stream.redirect();
-    assert.equal(calls.at(-1).op,'skydive_cursor');
+    assert.equal(calls.at(-1).op,'dash_cursor');
     ack.resolve(mode !== 'rejected');
     await Promise.all([aim,action,release]);
     assert.deepEqual(calls.slice(3).map(c => c.params.phase ?? c.op),
@@ -1355,7 +1328,7 @@ test('the whole gesture shares one deadline across sleeps and fresh pictures', a
   try {
     await stream.next({video:true});
     await stream.receive(commands(0,ready('aim',move(40,310)),ready('down',down)));
-    const ms = Math.floor(timing.input.skydiveHoldMs * 0.6);
+    const ms = Math.floor(timing.input.holdMs * 0.6);
     const first = stream.receive(commands(1,ready('first',{type:'computer.sleep',ms})));
     t.mock.timers.tick(ms);
     assert.equal((await first).results[0].status,'succeeded');
@@ -1373,7 +1346,7 @@ test('the whole gesture shares one deadline across sleeps and fresh pictures', a
 test('interruption cancels a held button without a click or release', async () => {
   for (const mode of ['keyboard','cancel','untyped','stop','window','redirect','safety','invalidSleep']) {
     let n = 0;
-    const {stream,calls} = await live({skydive_frame:() => video(++n,mode === 'window' ? n : 1)});
+    const {stream,calls} = await live({dash_frame:() => video(++n,mode === 'window' ? n : 1)});
     await stream.next({video:true});
     await stream.receive(commands(0,ready('aim',move(40,310)),ready('down',down)));
     if (mode === 'cancel' || mode === 'untyped') await stream.receive(commands(1,
@@ -1398,7 +1371,7 @@ test('interruption cancels a held button without a click or release', async () =
 
 test('moves follow a held pointer in order, even when returning to its origin', async () => {
   let n = 0;
-  const {stream,calls} = await setup({skydive_frame:() => video(++n)});
+  const {stream,calls} = await setup({dash_frame:() => video(++n)});
   await stream.next({video:true});
   await stream.receive(commands(0,ready('start',move(40,320)),ready('hold',down),ready('end',move(40,70))));
   assert.equal(calls.at(-1).params.phase,'move');
@@ -1414,7 +1387,7 @@ test('moves follow a held pointer in order, even when returning to its origin', 
 
 test('a scroll burst interrupts the spent deltas and accepts a new observation', async () => {
   let n = 0;
-  const {stream, calls} = await setup({skydive_frame:() => video(++n)});
+  const {stream, calls} = await setup({dash_frame:() => video(++n)});
   await stream.next({video:true});
   const wheel = {type:'computer.scroll', dy:-300, dx:0};
   const result = await stream.receive(commands(0,ready('one',wheel),ready('two',wheel)));
@@ -1439,7 +1412,7 @@ test('only a normal terminal command can keep the task display for native CUA', 
 
 for (const type of ['computer.stop','computer.hangup']) test(type + ' revokes the stream before any further updates or new input', async () => {
   const release = Promise.withResolvers();
-  const {stream, calls} = await setup({skydive_stop:() => release.promise});
+  const {stream, calls} = await setup({dash_stop:() => release.promise});
   const reported = [];
   const ending = stream.receive(commands(0,
     {op:'ready',command_id:'finish',command:{type}},
@@ -1450,12 +1423,12 @@ for (const type of ['computer.stop','computer.hangup']) test(type + ' revokes th
   await ending;
   await stream.stop();
   assert.deepEqual(reported, [[{command_id:'finish',status:'succeeded'},true]]);
-  assert.deepEqual(calls.map(c => c.op), ['skydive_open','skydive_stop']);
+  assert.deepEqual(calls.map(c => c.op), ['dash_open','dash_stop']);
 });
 
 test('a later failure cannot hide or duplicate the result of an executed action', async () => {
   let n = 0;
-  const {stream, calls} = await setup({skydive_frame:() => video(++n)});
+  const {stream, calls} = await setup({dash_frame:() => video(++n)});
   await stream.next({video:true});
   await stream.next({video:true});
   const reported = [];
@@ -1465,18 +1438,18 @@ test('a later failure cannot hide or duplicate the result of an executed action'
   assert.deepEqual(reported, [{command_id:'first',status:'succeeded'},
     {command_id:'invalid',status:'skipped',code:'stale_context'}]);
   await stream.stop();
-  assert.deepEqual(calls.map(c => c.op), ['skydive_open','skydive_frame','skydive_frame','press_key','skydive_stop']);
+  assert.deepEqual(calls.map(c => c.op), ['dash_open','dash_frame','dash_frame','press_key','dash_stop']);
 });
 
 test('an unsupported desktop instruction never runs dependent input and a fresh frame can continue', async () => {
   let n = 0;
-  const {stream,calls} = await setup({skydive_frame:() => video(++n)});
+  const {stream,calls} = await setup({dash_frame:() => video(++n)});
   await stream.next({video:true});
   const result = await stream.receive(commands(0,ready('p',move(20,20)),
     ready('hotkey',{type:'computer.hotkey',name:'unknown'}),ready('dependent',click)));
   assert.deepEqual(result.results.map(r => r.status),['succeeded','failed','skipped']);
   assert.equal(result.results[1].code,'invalid_command');
-  assert.deepEqual(calls.map(c => c.op),['skydive_open','skydive_frame']);
+  assert.deepEqual(calls.map(c => c.op),['dash_open','dash_frame']);
   await stream.next({video:true});
   const next = await stream.receive(commands(1,ready('fresh',move(40,80),2),ready('go',click,2)));
   assert.equal(next.results[1].status,'succeeded');
@@ -1487,7 +1460,7 @@ test('an unsupported desktop instruction never runs dependent input and a fresh 
 test('a read spanning a completed gesture cannot supply the next tap', async () => {
   const pending = Promise.withResolvers();
   let n = 0;
-  const {stream,calls} = await setup({skydive_frame:() => ++n === 2 ? pending.promise : video(n)});
+  const {stream,calls} = await setup({dash_frame:() => ++n === 2 ? pending.promise : video(n)});
   await stream.next({video:true});
   const reading = stream.next({video:true});
   await stream.receive(commands(0,ready('a',move(20,20)),ready('tap',click)));
@@ -1502,7 +1475,7 @@ test('a read spanning a completed gesture cannot supply the next tap', async () 
 
 test('a new Android window cannot finish typing previewed for the previous window', async () => {
   let n = 0;
-  const {stream, calls} = await setup({skydive_frame:() => video(++n,n)});
+  const {stream, calls} = await setup({dash_frame:() => video(++n,n)});
   const {input_video_capture_ntp_ms} = await stream.next({video:true});
   await stream.receive(commands(0, {op:'begin', command_id:'edit', input_video_capture_ntp_ms},
     {op:'delta', command_id:'edit', field:'text', append:'previous window'}));
@@ -1515,7 +1488,7 @@ test('a new Android window cannot finish typing previewed for the previous windo
 test('interrupted ready commands in a batch cannot be replayed against a new frame', async () => {
   const done = Promise.withResolvers();
   let n = 0;
-  const {stream,calls} = await setup({skydive_frame:() => video(++n), press_key:() => done.promise});
+  const {stream,calls} = await setup({dash_frame:() => video(++n), press_key:() => done.promise});
   await stream.next({video:true});
   const batch = stream.receive(commands(0,ready('started',{type:'computer.press',key:'Tab'}),
     ready('unsent',{type:'computer.press',key:'Return'},2)));
@@ -1533,8 +1506,8 @@ test('stream authority stays on its original task and thread through Stop', asyn
   const call = async (method, request, session, thread) => {
     assert.equal(method, 'cua.call');
     calls.push([request.method,session,thread,request.params.stream_id]);
-    if (request.method === 'skydive_open') return {app:'fixture',stream_id:'lease'};
-    if (request.method === 'skydive_frame') return frame(1);
+    if (request.method === 'dash_open') return {app:'fixture',stream_id:'lease'};
+    if (request.method === 'dash_frame') return frame(1);
   };
   const stream = await openDash('fixture',call,undefined,task);
   task.sessionId = task.threadId = 'unrelated';
@@ -1542,8 +1515,8 @@ test('stream authority stays on its original task and thread through Stop', asyn
   await stream.execute({command_id:1,frame_id:1,command:'key Tab'});
   await Promise.all([stream.stop(),stream.stop()]);
   assert.deepEqual(calls,[
-    ['skydive_open','task','child',undefined],['skydive_frame','task','child','lease'],
-    ['press_key','task','child','lease'],['skydive_stop','task','child','lease'],
+    ['dash_open','task','child',undefined],['dash_frame','task','child','lease'],
+    ['press_key','task','child','lease'],['dash_stop','task','child','lease'],
   ]);
   await assert.rejects(openDash('fixture',call,undefined,{}), /requires a task/);
   assert.equal(calls.length, 4);
@@ -1553,29 +1526,29 @@ test('abort racing the opening reply closes only the newly granted stream', asyn
   const stop = new AbortController(), calls = [];
   const call = async (method, request) => {
     calls.push(request.method);
-    if (request.method === 'skydive_open') {
+    if (request.method === 'dash_open') {
       stop.abort();
       return {app:'fixture',stream_id:'late'};
     }
     assert.equal(request.params.stream_id,'late');
   };
   await assert.rejects(openDash('fixture',call,stop.signal,{sessionId:'task'}), /abort/i);
-  assert.deepEqual(calls,['skydive_open','skydive_stop']);
+  assert.deepEqual(calls,['dash_open','dash_stop']);
 });
 
 test('a fresh sample of a static screen allows new input without reviving the old observation', async () => {
   const wake = Promise.withResolvers();
   let count = 0;
   const {stream,calls} = await setup({
-    skydive_frame:() => count++ ? wake.promise : video(1),
-    skydive_key_frame:() => { wake.resolve({...video(2),frame_id:1,sync_requested:true}); return true; },
+    dash_frame:() => count++ ? wake.promise : video(1),
+    dash_key_frame:() => { wake.resolve({...video(2),frame_id:1,sync_requested:true}); return true; },
   });
   await stream.next({video:true});
   await stream.receive(commands(0, ready('point',move(20,30)),ready('tap',click)));
   const read = stream.next({video:true});
   await Promise.all([stream.requestKeyFrame(),stream.requestKeyFrame()]);
   assert.equal((await read).frame_id, 1);
-  const requests = calls.filter(c => c.op === 'skydive_key_frame');
+  const requests = calls.filter(c => c.op === 'dash_key_frame');
   assert.equal(requests.length,1);
   assert.deepEqual(requests[0].params,{app:'org.example',stream_id:'a'});
   const second = await stream.receive(commands(1,ready('second',click,2)));
@@ -1622,7 +1595,7 @@ test('double tap stops on redirection, a window change, a late timer or a safety
   t.mock.timers.enable({apis:['setTimeout','Date']});
   for (const mode of ['redirect','window','late','safety','stop']) {
     let n=0;
-    const {stream,calls} = await live({skydive_frame:()=>video(++n,n)});
+    const {stream,calls} = await live({dash_frame:()=>video(++n,n)});
     await stream.next({video:true});
     const reply = stream.receive(commands(0,ready('aim',move(50,90)),ready('one',click),ready('two',click)));
     await new Promise(setImmediate);

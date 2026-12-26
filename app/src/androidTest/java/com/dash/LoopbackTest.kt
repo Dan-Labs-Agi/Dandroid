@@ -55,8 +55,8 @@ class LoopbackTest {
         val calls = DashCalls(context, { sent.trySend(it) }, { ready.complete(Unit) },
             { ready.completeExceptionally(IllegalStateException("Protocol closed")) }) { method, p, ack ->
             when (method) {
-                "type_text", "skydive_label" -> received.trySend(p.getString("text"))
-                "skydive_ink" -> received.trySend(if (p.optBoolean("clear")) "clear" else p.getJSONArray("xy").toString())
+                "type_text", "dash_label" -> received.trySend(p.getString("text"))
+                "dash_ink" -> received.trySend(if (p.optBoolean("clear")) "clear" else p.getJSONArray("xy").toString())
             }
             ack(true)
         }

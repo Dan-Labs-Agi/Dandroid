@@ -703,10 +703,6 @@ class GlassesService : Service(), GlassesLink.Listener, VoiceSocket.Listener {
         return if (text.startsWith("I ") || text.startsWith("I'") || text.startsWith("Okay", true)) "$text." else "Okay, $lower."
     }
 
-    private fun shortTask(task: String): String {
-        val words = task.trim().trimEnd('.', '!', '?').split(Regex("\\s+"))
-        return words.take(6).joinToString(" ").replaceFirstChar { it.lowercase() }
-    }
     fun declineTask() { clearTask(); refresh() }
     fun reviewTask() {
         val task = proposal ?: return

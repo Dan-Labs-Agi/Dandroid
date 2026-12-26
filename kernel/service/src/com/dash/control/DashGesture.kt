@@ -77,7 +77,7 @@ internal class DashGesture(private val ax: DashWindows, private val screen: Rect
         if (phase == "down" && id <= lastId) return done(false)
         overlay.point(x, y, method == "click" || phase == "down" || (method == "drag" && phase.isEmpty()))
         when (method) {
-            "skydive_cursor" -> done(true)
+            "dash_cursor" -> done(true)
             "click" -> dispatch(StrokeDescription(at(x, y), 0,
                 if (p.optString("mouse_button") == "right") 600 else tapMs), done)
             "drag" -> when (phase) {

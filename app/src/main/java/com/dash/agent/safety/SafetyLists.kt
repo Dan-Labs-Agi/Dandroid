@@ -6,7 +6,7 @@ package com.dash.agent.safety
  */
 object SafetyLists {
     /**
-     * Payment and UPI apps the agent never operates (plan2 P4). Package names are from memory:
+     * Payment and UPI apps the agent never operates: only the owner may spend money. Package names are from memory:
      * verify each on a real phone with `adb shell pm list packages` and extend for banking apps.
      */
     val knownPaymentPackages = setOf(
@@ -31,7 +31,7 @@ object SafetyLists {
     /** What the checks read: [knownPaymentPackages], plus the owner's own payment apps once they are found. */
     @Volatile var paymentPackages: Set<String> = knownPaymentPackages
 
-    /** Screen text that means "this is a payment or secret-entry screen" (P4, P5). */
+    /** Screen text that means "this is a payment or secret-entry screen". */
     val paymentScreenPhrases = listOf(
         "upi pin", "enter pin", "enter your pin", "enter upi pin", "atm pin", "mpin", "cvv", "cvc",
         "confirm payment", "payment of", "pay securely", "card number", "expiry date",
@@ -40,7 +40,7 @@ object SafetyLists {
     )
 
     /**
-     * Screen text that marks a screen as holding secrets (P5). Payment phrases count too, and so do
+     * Screen text that marks a screen as holding secrets. Payment phrases count too, and so do
      * password fields and shown values ("PIN: 4821"), so "password" or "pin" alone ("Pin to profile",
      * "Password manager") does not hide a screen.
      */
@@ -54,7 +54,7 @@ object SafetyLists {
         "ಒಟಿಪಿ", "ಪರಿಶೀಲನಾ ಕೋಡ್", "ಪಾಸ್‌ವರ್ಡ್ ನಮೂದಿಸಿ", "ಪಾಸ್ವರ್ಡ್ ನಮೂದಿಸಿ", "ನಿಮ್ಮ ಪಿನ್",
     )
 
-    /** Tapping these is never done by the agent, in any mode: the user finishes it (P4). */
+    /** Tapping these is never done by the agent, in any mode: the user finishes it. */
     val paymentVerbs = listOf(
         "pay", "pay now", "proceed to pay", "make payment", "confirm payment", "send money",
         "transfer", "transfer money", "add money", "withdraw",
@@ -69,9 +69,9 @@ object SafetyLists {
         "ಖರೀದಿಸಿ", "ಖರೀದಿಸು", "ಖರೀದಿ ಮಾಡಿ", "ಆರ್ಡರ್ ಮಾಡಿ")
 
     /**
-     * Tapping these needs the user's explicit OK (P6), wherever they are in a button's name. A custom model's request
+     * Tapping these needs the user's explicit OK, wherever they are in a button's name. A custom model's request
      * is that OK when it asks for such a thing, so nothing is asked again: see CustomTask.unasked. English plus a starter set of Hindi and
-     * Hinglish words: plan2 §6 lists this as needing a native-speaker review.
+     * Hinglish words, which a native speaker still has to review.
      */
     val riskyVerbs = listOf(
         "send", "publish", "repost", "reply all", "delete", "remove", "erase", "clear data",

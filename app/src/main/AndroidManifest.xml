@@ -14,7 +14,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false"/>
-    <!-- plan2: "unlock to continue" and progress notifications; vault unlock -->
+    <!-- Session and update notifications; unlocking the vault -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
     <!-- In-app updates from GitHub Releases -->

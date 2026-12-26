@@ -1,7 +1,7 @@
 package com.dash.agent.safety
 
 /**
- * plan2 P4: payments are a hard stop. The agent may navigate up to a payment screen, never
+ * Payments are a hard stop: only the owner may spend money. Dash may navigate up to a payment screen, never
  * through it. Detection is local: foreground package plus accessibility text.
  */
 object PaymentGuard {

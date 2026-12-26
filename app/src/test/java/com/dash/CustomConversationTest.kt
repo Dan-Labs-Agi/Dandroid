@@ -108,7 +108,7 @@ class CustomConversationTest {
         val current = conversation.taskMemory(endpoint)
         stale("Open settings", "Old task succeeded")
         current("Open settings", "Open network settings succeeded")
-        conversation.rememberTask(endpoint, "Show network info", "password: example-pass")
+        current("Show network info", "password: example-pass")
         assertEquals(listOf(CustomConversation.Turn("Open settings", "Open network settings succeeded")),
             conversation.transcript(endpoint))
     }

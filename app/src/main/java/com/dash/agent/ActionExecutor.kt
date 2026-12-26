@@ -15,7 +15,7 @@ import org.json.JSONObject
 import kotlin.coroutines.resume
 
 /**
- * Runs Sico's actions through the accessibility service. Every action first passes
+ * Runs a model's actions through the accessibility service. Every action first passes
  * [DashWindows.target], which refuses the lock screen, password fields, permission
  * and installer dialogs, and Dash's own windows.
  */
@@ -27,7 +27,7 @@ internal class ActionExecutor(
     suspend fun execute(action: Action): Boolean = withContext(Dispatchers.Main) {
         if (action == Action.Wait) return@withContext true.also { delay(1000) }
         if (action == Action.Home) return@withContext ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-        // plan2 P9: vault placeholders bypass target(), which refuses password fields; VaultFill
+        // Vault placeholders bypass target(), which refuses password fields; VaultFill
         // runs its own checks (app binding, unlock window, lock screen, own window).
         if (action is Action.InputText) Placeholders.whole(action.text)?.let { return@withContext VaultFill.fill(ax, it) }
         val target = runCatching { ax.target() }.getOrNull() ?: return@withContext false
@@ -37,7 +37,7 @@ internal class ActionExecutor(
             is Action.DoubleTap -> tap(action.x, action.y) && tap(action.x, action.y)
             is Action.Drag -> drag(action.x1, action.y1, action.x2, action.y2)
             is Action.Scroll -> {
-                // Match Sico's harness: swipe from the centre, 40% of the width vertically, 20% sideways.
+                // Swipe from the centre: 40% of the width vertically, 20% sideways.
                 val dy = (400L * screen.width() / screen.height()).toInt()
                 when (action.direction) {
                     Action.Direction.DOWN -> drag(500, 500, 500, 500 - dy)

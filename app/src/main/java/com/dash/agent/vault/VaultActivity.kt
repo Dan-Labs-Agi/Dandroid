@@ -12,9 +12,8 @@ import android.widget.*
 import com.dash.R
 
 /**
- * plan2 P9: add and remove vault entries. Typed only (never voice), behind a biometric or
- * screen-lock check, and FLAG_SECURE so the screen is never captured, including by Dash's own
- * screen reader for the local model.
+ * Adds and removes vault entries. Typed only (never voice, which others could hear), saved behind a
+ * biometric or screen-lock check, and FLAG_SECURE so the screen is never captured, including by Dash itself.
  */
 class VaultActivity : Activity() {
     private lateinit var list: LinearLayout

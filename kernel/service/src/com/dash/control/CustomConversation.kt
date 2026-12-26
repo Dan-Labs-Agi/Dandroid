@@ -158,11 +158,6 @@ internal class CustomConversation(
         }
     }
 
-    fun rememberTask(endpoint: CustomEndpoint, request: String, result: String) {
-        val turn = taskTurn(endpoint, request, result) ?: return
-        synchronized(lock) { select(Route(endpoint)).add(turn) }
-    }
-
     /** Capture before starting a task; call the result consumer only if that task succeeds. */
     fun taskMemory(endpoint: CustomEndpoint): (String, String) -> Unit {
         val active = synchronized(lock) { select(Route(endpoint)) }

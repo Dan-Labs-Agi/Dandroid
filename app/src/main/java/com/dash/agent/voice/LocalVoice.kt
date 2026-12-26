@@ -12,9 +12,6 @@ import android.speech.RecognitionSupport
 import android.speech.RecognitionSupportCallback
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import android.speech.tts.TextToSpeech
-import android.util.Log
-import com.dash.agent.safety.SecretPatterns
 import java.util.Locale
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -26,17 +23,12 @@ internal class SpeechFailure(val message: String, val kind: Kind) {
 }
 
 /**
- * Speech in and out with Android's built-in services: no API key, no sign-in (plan2 §6).
- *
- * Recognition uses the **on-device** recognizer when the phone has one, so a spoken task never
- * leaves the phone. Only if it is missing does it fall back to the phone's default recognizer,
- * which may send audio to its provider (usually Google); [Listening.onDevice] says which one ran,
- * and the UI tells the user. Replies are spoken with the system TextToSpeech, preferring voices
- * that need no network.
+ * Speech recognition with Android's built-in **on-device** recognizer: no API key, no sign-in, and
+ * what is said never leaves the phone. The phone's default recognizer is never used instead, since
+ * it may send audio to its provider (usually Google).
  */
 internal object LocalVoice {
-    private const val TAG = "DashVoice"
-    /** English (India) recognises Hinglish and Indian names best of the built-in options; Hindi voices are used for Devanagari replies. */
+    /** English (India) recognises Hinglish and Indian names best of the built-in options. */
     private val listenLocale = Locale.forLanguageTag("en-IN")
     private val hindi = Locale.forLanguageTag("hi-IN")
     private val kannada = Locale.forLanguageTag("kn-IN")
@@ -51,10 +43,8 @@ internal object LocalVoice {
 
     fun onDeviceAvailable(context: Context) = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
 
-    fun available(context: Context) = onDeviceAvailable(context) || SpeechRecognizer.isRecognitionAvailable(context)
-
     /** A running recognition. Call [stop] to finish early; the final text still arrives. */
-    class Listening internal constructor(private val recognizer: SpeechRecognizer, val onDevice: Boolean) {
+    class Listening internal constructor(private val recognizer: SpeechRecognizer) {
         internal var closed = false
             private set
         fun stop() { if (!closed) recognizer.stopListening() }
@@ -73,16 +63,6 @@ internal object LocalVoice {
             recognizer.destroy()
             return true
         }
-    }
-
-    /**
-     * Starts listening (main thread only). [partial] gets live text; [done] gets the final text,
-     * or null with an error message. Returns null if no recognizer exists.
-     */
-    fun listen(context: Context, partial: (String) -> Unit, done: (text: String?, failure: SpeechFailure?) -> Unit): Listening? {
-        val onDevice = onDeviceAvailable(context)
-        if (!onDevice && !SpeechRecognizer.isRecognitionAvailable(context)) return null
-        return startListening(context, onDevice, listenLocale, partial, done)
     }
 
     /**
@@ -195,7 +175,7 @@ internal object LocalVoice {
         bias: List<String> = emptyList(),
         language: ((String) -> Unit)? = null,
     ): Listening? = try {
-        if (onDeviceAvailable(context)) startListening(context, true, locale, partial, done, bias, language) else null
+        if (onDeviceAvailable(context)) startListening(context, locale, partial, done, bias, language) else null
     } catch (_: UnsupportedOperationException) {
         null
     } catch (_: SecurityException) {
@@ -204,16 +184,14 @@ internal object LocalVoice {
 
     private fun startListening(
         context: Context,
-        onDevice: Boolean,
         locale: Locale,
         partial: ((String) -> Unit)?,
         done: (text: String?, failure: SpeechFailure?) -> Unit,
-        bias: List<String> = emptyList(),
-        language: ((String) -> Unit)? = null,
+        bias: List<String>,
+        language: ((String) -> Unit)?,
     ): Listening {
-        val recognizer = if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-            else SpeechRecognizer.createSpeechRecognizer(context)
-        val listening = Listening(recognizer, onDevice)
+        val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+        val listening = Listening(recognizer)
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onPartialResults(results: Bundle) {
                 if (partial != null && !listening.closed) best(results)?.let(partial)
@@ -244,7 +222,7 @@ internal object LocalVoice {
             .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         if (bias.isNotEmpty()) intent.putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(bias))
         // Lets one session follow the speaker between the languages this phone can hear on its own.
-        if (Build.VERSION.SDK_INT >= 34 && onDevice && installed.size > 1) {
+        if (Build.VERSION.SDK_INT >= 34 && installed.size > 1) {
             val languages = ArrayList(installed)
             intent.putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
                 .putStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES, languages)
@@ -274,46 +252,5 @@ internal object LocalVoice {
             "${locale.displayName} speech isn't installed on this phone"
         SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "The recognizer is busy"
         else -> "Speech recognition failed ($error)"
-    }
-
-    // --- speaking ---
-
-    private var tts: TextToSpeech? = null
-    private var ready = false
-    private var queued: String? = null
-
-    /**
-     * Speaks [text] aloud on the phone. Skips anything that looks like a secret: a reply read out
-     * loud can be overheard, so OTPs, PINs and card numbers stay on screen only.
-     */
-    fun speakIfSafe(context: Context, text: String) {
-        if (text.isBlank() || SecretPatterns.containsSecret(text)) return
-        val engine = tts
-        if (engine != null && ready) return say(engine, text)
-        queued = text
-        if (engine != null) return // still starting
-        tts = TextToSpeech(context.applicationContext) { status ->
-            val started = tts ?: return@TextToSpeech
-            if (status != TextToSpeech.SUCCESS) { Log.w(TAG, "TextToSpeech failed to start"); tts = null; return@TextToSpeech }
-            ready = true
-            queued?.let { say(started, it) }
-            queued = null
-        }
-    }
-
-    /** The script of a reply picks its voice. Kannada first: its text may still carry a Devanagari danda. */
-    internal fun replyLocale(text: String): Locale = when {
-        text.any { it in '\u0C80'..'\u0CFF' } -> kannada
-        text.any { it in '\u0900'..'\u097F' } -> hindi
-        else -> listenLocale
-    }
-
-    private fun say(engine: TextToSpeech, text: String) {
-        val locale = replyLocale(text)
-        // Prefer an installed voice so replies work offline and the text stays on the phone.
-        val voice = engine.voices?.filter { it.locale.language == locale.language && !it.isNetworkConnectionRequired }
-            ?.minByOrNull { if (it.locale.country == locale.country) 0 else 1 }
-        if (voice != null) engine.voice = voice else engine.language = locale
-        engine.speak(text.take(TextToSpeech.getMaxSpeechInputLength()), TextToSpeech.QUEUE_FLUSH, null, "dash")
     }
 }
