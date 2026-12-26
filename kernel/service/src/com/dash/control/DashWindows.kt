@@ -118,6 +118,10 @@ class DashWindows : AccessibilityService() {
      * another app drawn over it is not in the picture. Android 13 can only photograph the whole display, so it
      * gets no picture; nor does a protected window.
      */
+    /** Where the window that [jpeg] pictures is on the screen. */
+    fun appBounds(): android.graphics.Rect? = windows.firstOrNull { it.isFocused && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+        ?.let { window -> android.graphics.Rect().also(window::getBoundsInScreen) }
+
     suspend fun jpeg(): ByteArray? = kotlinx.coroutines.suspendCancellableCoroutine { done ->
         fun end(bytes: ByteArray?) { if (done.isActive) done.resumeWith(Result.success(bytes)) }
         try {

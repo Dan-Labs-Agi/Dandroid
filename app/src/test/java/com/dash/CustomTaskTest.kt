@@ -194,7 +194,10 @@ class CustomTaskTest {
         // After a tap placed on a picture, the next request has a picture again.
         assertEquals(2, seen.size)
         // Outside the picture is no point on the screen.
-        assertThrows(LiveError::class.java) { CustomDecision.parse("""{"action":"tap_at","x":576,"y":1,"label":"x"}""", first, 576 to 1280) }
+        assertThrows(LiveError::class.java) { CustomDecision.parse("""{"action":"tap_at","x":576,"y":1,"label":"x"}""", first, CustomTask.Shot(byteArrayOf(1), 576, 1280)) }
+        // A window that ends above a keyboard: a point in its picture is a point in that part of the screen.
+        val above = CustomTask.Shot(byteArrayOf(1), 576, 640, 0, 0, 1000, 500)
+        assertEquals(Action.Click(500, 250), (CustomDecision.parse("""{"action":"tap_at","x":288,"y":320,"label":"x"}""", first, above).first as CustomDecision.Move).action)
     }
 
     @Test fun aScreenWithNothingToReadIsLookedAtAtOnceAndWithoutEyesNeverMentioned() {

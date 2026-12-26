@@ -214,8 +214,8 @@ internal sealed interface CustomDecision {
         const val CUT_SHORT = "reply cut short"
         private const val MAX_PREDICTED = 3
 
-        /** [picture]: the width and height of the picture that went with the request, null when none did. */
-        fun parse(raw: String, screen: CustomScreen, picture: Pair<Int, Int>? = null): CustomPlan {
+        /** [picture]: the picture that went with the request, null when none did. */
+        fun parse(raw: String, screen: CustomScreen, picture: CustomTask.Shot? = null): CustomPlan {
             val text = raw.trim().let { if (it.startsWith("```json\n") && it.endsWith("```"))
                 it.removePrefix("```json\n").removeSuffix("```").trim() else it }
             if (text.isEmpty()) invalid("empty reply")
@@ -292,7 +292,7 @@ internal sealed interface CustomDecision {
         private fun tap(element: Element) = Move(Action.Click(element.x, element.y), element)
 
         /** Refs count only on [screen], the one the model was shown. */
-        private fun decision(step: JsonElement, screen: CustomScreen?, picture: Pair<Int, Int>? = null): CustomDecision {
+        private fun decision(step: JsonElement, screen: CustomScreen?, picture: CustomTask.Shot? = null): CustomDecision {
             val json = step as? JsonObject ?: invalid("step is not an object")
             return when (json.string("action")) {
                 // A first step may name its control too, when exactly one control on the screen has that name.
@@ -342,14 +342,14 @@ internal sealed interface CustomDecision {
                 "look" -> { json.fields(); if (picture != null) invalid("the picture is already here"); Look }
                 "tap_at" -> {
                     json.fields("x", "y", "label")
-                    val (width, height) = picture ?: invalid("tap_at without a picture")
+                    val shot = picture ?: invalid("tap_at without a picture")
                     fun point(key: String, size: Int) = (json[key] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
                         ?.takeIf { it in 0 until size } ?: invalid("$key is not inside the picture")
-                    val x = point("x", width)
-                    val y = point("y", height)
+                    val x = point("x", shot.width)
+                    val y = point("y", shot.height)
                     val name = json.string("label").trim()
                     if (name.isEmpty() || name.length > 80 || !CustomTask.allowed(name)) invalid("label is empty, too long or looks like a secret")
-                    Move(Action.Click(x * 1000 / width, y * 1000 / height), name = name)
+                    Move(Action.Click(shot.left + x * shot.across / shot.width, shot.top + y * shot.down / shot.height), name = name)
                 }
                 "finish" -> {
                     json.fields("success", "message")
@@ -528,7 +528,9 @@ internal class CustomTask(
     /** Told each change of a goal's state and why a finish did not count as completed: numbers and fixed words only. */
     var onRecord: (String) -> Unit = {}
     /** A picture of a screen, when the owner lets Dash look and the screen may be shown. Null: no eyes. */
-    class Shot(val jpeg: ByteArray, val width: Int, val height: Int)
+    /** [left], [top], [across], [down]: where the pictured window is on the screen, in thousandths of it. */
+    class Shot(val jpeg: ByteArray, val width: Int, val height: Int,
+               val left: Int = 0, val top: Int = 0, val across: Int = 1000, val down: Int = 1000)
     var shoot: (suspend (CustomScreen) -> Shot?)? = null
     var show: (suspend (system: String, input: String, jpeg: ByteArray) -> String)? = null
     /** Told why a model reply could not be used: the rule it broke, never its content. */
@@ -687,15 +689,14 @@ internal class CustomTask(
             // nothing is lost. Any other failure of the endpoint, and a reply it blocked, ends the task as before.
             // A screen with nothing to read is looked at without being asked: the model could only guess at it.
             val shot = if (show != null && (looking || screen.texts.isEmpty() && screen.elements.isEmpty())) shoot?.invoke(screen) else null
-            val size = shot?.let { it.width to it.height }
-            if (looking && shot == null) {
+                        if (looking && shot == null) {
                 blind = true; looking = false
                 previous = "No picture of this screen can be had now. Use the controls and text, or go back."
             }
             val plan = try {
                 CustomDecision.parse(try {
                     val input = screen.input(task, previous, history, since, taps, done, record, passed.also { passed = emptySet() }, similar.also { similar = null }, known,
-                        canLook = shoot != null && shot == null && !blind, picture = size)
+                        canLook = shoot != null && shot == null && !blind, picture = shot?.let { it.width to it.height })
                     withTimeout(left) {
                         if (shot != null) return@withTimeout show!!.invoke(SYSTEM, input, shot.jpeg)
                         // An endpoint that will not take the shape must not cost the request: it is asked plainly, as before.
@@ -704,7 +705,7 @@ internal class CustomTask(
                     }
                 } catch (e: TimeoutCancellationException) {
                     throw if (record.several) LiveError("Dash stopped at its time limit." + record.summary()) else e
-                }, screen, size).also { plan ->
+                }, screen, shot).also { plan ->
                     // A forced reply is always well formed, so a ref is no proof the model meant that control. Where
                     // several controls share its name, a wrong one looks just as right: that tap is not made.
                     val control = (plan.first as? CustomDecision.Move)?.target

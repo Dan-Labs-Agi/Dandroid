@@ -536,22 +536,26 @@ class DashForeground : android.app.Service() {
     }
 
     /**
-     * A picture of [screen] for the model: only the app's own window, only when it fills the screen, never a
+     * A picture of [screen] for the model: only the app's own window, never a
      * payment app or a private screen. Checked before the picture is taken and again before it is sent; never stored.
      */
     private suspend fun shot(screen: CustomScreen): CustomTask.Shot? {
         if (screen.app in SafetyLists.paymentPackages) return null
+        val area = ax.appBounds() ?: return null
         val jpeg = CustomTask.picture({
             observe()
             val now = read()
-            generation == screen.window && now.info.pkg == screen.app && customSensitivity(now.info) == CloudGate.Sensitivity.NOT_SENSITIVE
+            generation == screen.window && now.info.pkg == screen.app && ax.appBounds() == area &&
+                customSensitivity(now.info) == CloudGate.Sensitivity.NOT_SENSITIVE
         }) { ax.jpeg() }
         val size = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
         jpeg?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size, size) }
-        // A point in the picture is only a point on the screen when the window is the whole screen.
-        val whole = size.outWidth > 0 && kotlin.math.abs(size.outHeight * this.screen.width() - size.outWidth * this.screen.height()) <= this.screen.height() * 4
-        steps.add("custom task: picture ${if (jpeg == null) "not sent (none taken)" else if (!whole) "not sent (window is not the whole screen)" else "sent, ${jpeg.size / 1024} KB"}")
-        return if (jpeg != null && whole) CustomTask.Shot(jpeg, size.outWidth, size.outHeight) else null
+        steps.add("custom task: picture ${if (jpeg == null) "not sent" else "sent, ${jpeg.size / 1024} KB"}")
+        // A window may be less than the screen, above a keyboard for one: its points are placed where the window is.
+        fun x(pixels: Int) = pixels * 1000 / this.screen.width()
+        fun y(pixels: Int) = pixels * 1000 / this.screen.height()
+        return if (jpeg != null && size.outWidth > 0) CustomTask.Shot(jpeg, size.outWidth, size.outHeight,
+            x(area.left - this.screen.left), y(area.top - this.screen.top), x(area.width()), y(area.height())) else null
     }
 
     private fun customEnterAllowed(): Boolean {
