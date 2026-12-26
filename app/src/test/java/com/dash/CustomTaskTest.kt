@@ -122,7 +122,7 @@ class CustomTaskTest {
             """{"action":"tap","ref":9}""" to "ref is not on this screen",
             """{"action":"tap","ref":2,"why":"it opens Bluetooth"}""" to "wrong fields for the action",
             """{"action":"swipe"}""" to "unknown action",
-            """{"action":"finish","success":true,"message":"${"x".repeat(301)}"}""" to "finish message is empty or too long",
+            """{"action":"finish","success":true,"message":"{{vault:bank}}"}""" to "finish message looks like a secret",
             """{"steps":[{"action":"finish","success":true,"message":"Done"},{"action":"back"}]}""" to "finish with other steps",
         ).forEach { (reply, reason) ->
             assertEquals(reply, reason, assertThrows(LiveError::class.java) { CustomDecision.parse(reply, first) }.reason)
@@ -952,6 +952,19 @@ class CustomTaskTest {
             """{"action":"scroll","direction":"down","find":"Battery"}""", """{"action":"scroll","direction":"up"}""", """{"action":"type","text":"jazz"}""",
             """{"action":"open_app","name":"Clock"}""", """{"action":"finish","success":false,"message":"No."}""", """{"action":"enter"}"""))
             CustomDecision.parse(reply, first)
+    }
+
+    @Test fun aFinishMessageThatIsTooLongIsCutAndAnEmptyOneGetsAFixedSentence() {
+        fun finish(success: Boolean, message: String) = CustomDecision.parse("""{"action":"finish","success":$success,"message":"$message"}""", first).first
+        assertEquals(CustomDecision.Finish(false, "x".repeat(300)), finish(false, "x".repeat(900)))
+        assertEquals(CustomDecision.Finish(true, "Done."), finish(true, " "))
+        // Not finished stays not finished.
+        assertEquals(CustomDecision.Finish(false, "Dash could not finish that."), finish(false, ""))
+        // The cut message still passes the same filter as before.
+        assertThrows(LiveError::class.java) { finish(true, "x".repeat(20) + " {{vault:bank}}") }
+        // Also where the cut would have hidden it, and a cut never leaves half a character.
+        assertThrows(LiveError::class.java) { finish(true, "x".repeat(296) + " {{vault:bank}}") }
+        assertEquals(299, (finish(true, "x".repeat(299) + "😀😀") as CustomDecision.Finish).message.length)
     }
 
     @Test fun aForcedReplyDoesNotTapAControlWhoseNameAnotherShares() {

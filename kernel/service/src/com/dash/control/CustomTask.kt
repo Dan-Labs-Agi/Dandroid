@@ -326,9 +326,12 @@ internal sealed interface CustomDecision {
                 "finish" -> {
                     json.fields("success", "message")
                     val success = (json["success"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: invalid("success is not true or false")
-                    val message = json.string("message").trim()
-                    if (message.isEmpty() || message.length > 300) invalid("finish message is empty or too long")
-                    if (!CustomTask.allowed(message)) invalid("finish message looks like a secret")
+                    // What is said at the end is not worth a refused reply: too long is cut, and nothing gets a fixed
+                    // sentence. Whether it finished is the model's own word either way.
+                    // The filter reads all of it first: a cut could hide half of what it looks for.
+                    val whole = json.string("message").trim()
+                    if (!CustomTask.allowed(whole)) invalid("finish message looks like a secret")
+                    val message = whole.take(300).dropLastWhile(Char::isHighSurrogate).ifEmpty { if (success) "Done." else "Dash could not finish that." }
                     Finish(success, message)
                 }
                 else -> invalid("unknown action")
