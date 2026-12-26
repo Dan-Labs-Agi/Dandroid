@@ -298,7 +298,8 @@ class DashForeground : android.app.Service() {
             steps.add("custom session: ready, voice=$voice" + if (voice) ", listening in ${speechLocale.toLanguageTag()}" else "")
             transcript.add("start", "voice" to voice, "locale" to speechLocale.toLanguageTag())
             if (cloud) {
-                val opened = DashEars(this@DashForeground, com.dash.BuildConfig.SARVAM_API_KEY, ::keyterms, hearing)
+                val opened = DashEars(this@DashForeground, com.dash.BuildConfig.SARVAM_API_KEY,
+                    com.dash.BuildConfig.FISHAUDIO_API_KEY, ::keyterms, hearing)
                 ears = opened
                 if (!opened.start()) return@launch end(getString(R.string.custom_task_no_microphone).also(MainActivity::offerTyping))
                 if (!resumed) opened.capture()
@@ -354,10 +355,14 @@ class DashForeground : android.app.Service() {
             showCustom(text)
         }
 
-        override fun onHeard(text: String, language: String?) {
+        override fun onHeard(text: String, language: String?, other: String?) {
             hush(false)
             val session = custom ?: return
+            // The recognizer that caught the wake word caught the owner, not the television.
+            if (other != null && !session.addressed(text) && session.addressed(other)) return onHeard(other, null, text)
             heardLanguage = language
+            alsoHeard = other?.let(session::command)?.takeIf { it.isNotEmpty() && CustomTask.allowed(it) }
+            if (session.addressed(text)) transcript.add("other", "text" to other)
             if (session.addressed(text)) transcript.add("heard", "text" to text, "language" to language)
             // Debug builds only: the first words, enough to see how the wake word was spelt.
             else transcript.add("not for Dash", "text" to text.split(' ').take(3).joinToString(" "), "language" to language)
@@ -540,7 +545,10 @@ class DashForeground : android.app.Service() {
         runCatching { ax.windows.firstOrNull { it.isFocused }?.root?.packageName?.toString() == packageName }.getOrDefault(false)
 
     /** Runs one request. A voice session shows how it went and goes on; any other session ends. */
-    private suspend fun runCustom(task: String, heardAt: Long) {
+    private suspend fun runCustom(said: String, heardAt: Long) {
+        var task = said
+        val also = alsoHeard?.takeIf { it.filter(Char::isLetterOrDigit).lowercase() != said.filter(Char::isLetterOrDigit).lowercase() }
+        alsoHeard = null
         val session = custom ?: return
         val endpoint = customEndpoint ?: return
         fun sinceSpeech(event: String) {
@@ -568,17 +576,19 @@ class DashForeground : android.app.Service() {
             remember = conversation.taskMemory(endpoint)
             var history = conversation.recall(endpoint, task)
             val apps = AppLauncher.known
-            val local = CustomTask.local(task) != null || CustomTask.opens(task, apps) != null
+            // Two versions that differ are for the orchestrator to weigh.
+            val local = also == null && (CustomTask.local(task) != null || CustomTask.opens(task, apps) != null)
             // Decided before anything on the phone moves. Too slow counts as "do it".
             val memory = conversation.memory(endpoint)
             // Nothing is decided or remembered over a private screen: the normal path refuses there. A debug
             // [script] holds the replies for the steps, so none of them goes to this call.
             val decision = if (local || script != null || memory == null || !CustomTask.allowed(task) ||
                 customSensitivity(read().info) != CloudGate.Sensitivity.NOT_SENSITIVE) null else withTimeoutOrNull(DECIDE_MS) {
-                Orchestrator.decide(task, history, memory, session.loop, musicPlayed) { system, input ->
+                Orchestrator.decide(task, history, memory, session.loop, musicPlayed, also) { system, input ->
                     endpoint.complete(system, input, effort = "none").also(transcript::reply)
                 }
             }
+            decision?.heard?.let { task = it; working = it; transcript.add("meant", "text" to it) }
             if (decision != null && decision.forgotten.isNotEmpty()) {
                 conversation.forget(decision.forgotten)
                 history = conversation.recall(endpoint, task)
@@ -1127,6 +1137,8 @@ class DashForeground : android.app.Service() {
     }
     /** Whether the running request itself asks for something that deletes, calls or the like. See [CustomTask.unasked]. */
     private var askedRisky = false
+    /** The second recognizer's version of the request about to run. */
+    private var alsoHeard: String? = null
     /** Whether music played when the owner began to speak: Dash holds it while listening. */
     private var musicPlayed = false
     /** Whether the last custom action could bring up a keyboard. See [CustomTask.keyboardExpected]. */

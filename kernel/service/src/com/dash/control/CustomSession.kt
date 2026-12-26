@@ -87,6 +87,9 @@ internal class CustomSession(val loop: Boolean, private val woken: Boolean = fal
      */
     fun addressed(text: String) = !named || withoutWake(text) != null
 
+    /** [text] without the wake word. */
+    fun command(text: String) = withoutWake(text) ?: text.trim()
+
     /** The whole utterance, wake word and all. */
     fun said(text: String): Step {
         if (!woken || state != State.LISTENING) return Step.None

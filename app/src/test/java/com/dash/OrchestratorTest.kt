@@ -181,4 +181,15 @@ class OrchestratorTest {
         assertTrue(conversation.clear())
         assertFalse(file.exists())
     }
+
+    @Test fun twoVersionsOfWhatWasSaidAreSentAndTheLikelierOneIsUsed() {
+        val sent = mutableListOf<JSONObject>()
+        fun decide(also: String?) = runBlocking { Orchestrator.decide("please pass", emptyList(), memory, true, also = also) { _, input ->
+            sent += JSONObject(input); """{"kind":"do","media":"pause","heard":"please pause"}""" } }
+        assertEquals("please pause", decide("please pause").heard)
+        assertEquals("please pause", sent.single().getString("also_heard"))
+        // With one version there is nothing to choose, so the owner's words stand.
+        assertEquals(null, decide(null).heard)
+        assertFalse(sent.last().has("also_heard"))
+    }
 }

@@ -13,16 +13,17 @@ import kotlin.math.sqrt
 
 /**
  * Listens for "Hey Dani" on the phone, then has Sarvam transcribe what follows. One microphone
- * stream feeds both, so a command said in the same breath as the wake word is heard whole.
+ * stream feeds both, so a command said in the same breath as the wake word is heard whole. With a Fish
+ * Audio key a second recognizer writes the same sound down, since each mishears what the other gets right.
  */
-internal class DashEars(context: Context, sarvamKey: String, keyterms: () -> List<String>,
+internal class DashEars(context: Context, sarvamKey: String, fishKey: String, keyterms: () -> List<String>,
     private val listener: Listener) : AutoCloseable {
     /** All on the main thread. */
     interface Listener {
         fun onWake()
         fun onPartial(text: String)
-        /** The whole utterance, wake words included; "" when nothing was heard. */
-        fun onHeard(text: String, language: String?)
+        /** The whole utterance, wake words included; "" when nothing was heard. [other]: the second recognizer's version. */
+        fun onHeard(text: String, language: String?, other: String?)
         /** The microphone or the wake word is gone for good. */
         fun onBroken(message: String)
         fun onTrouble(message: String)
@@ -32,8 +33,49 @@ internal class DashEars(context: Context, sarvamKey: String, keyterms: () -> Lis
     private val spotter = WakeSpotter(context.applicationContext)
     private val cloud = SarvamStream(sarvamKey, keyterms,
         partial = { text -> tell { onPartial(text) } },
-        heard = { text, language -> tell { onHeard(text, language) } },
-        trouble = { message -> tell { onTrouble(message) } })
+        heard = { text, language -> tell { utterance?.let { it.text = text; it.language = language; settle(it) } } },
+        trouble = { message -> tell { utterance?.let { it.text = ""; it.trouble = message; settle(it) } } })
+    private val second = fishKey.takeIf { it.isNotBlank() }?.let { FishFile(it, keyterms) }
+    /** Debug builds keep what was said, to measure recognizers on a real voice. It stays in the app's private storage. */
+    private val kept = if (com.dash.BuildConfig.DEBUG) java.io.File(context.noBackupFilesDir, "voice") else null
+
+    /** One utterance and what is known of it so far. Main thread only. */
+    private class Utterance(var other: String?) {
+        var text: String? = null
+        var language: String? = null
+        var trouble: String? = null
+    }
+    private var utterance: Utterance? = null
+
+    private fun begin() { utterance = Utterance(if (second == null) "" else null) }
+
+    /** Reports [of] once both recognizers have answered, or the second has had its time. */
+    private fun settle(of: Utterance) {
+        if (closed || of !== utterance) return
+        val text = of.text ?: return
+        val other = of.other ?: return
+        utterance = null
+        val trouble = of.trouble
+        if (trouble != null && other.isEmpty()) listener.onTrouble(trouble)
+        else if (trouble != null) listener.onHeard(other, null, null)
+        else listener.onHeard(text, of.language, other.ifEmpty { null })
+    }
+
+    private fun askSecond(said: List<ByteArray>) {
+        val wav = FishFile.wav(said)
+        kept?.let { dir -> runCatching {
+            dir.mkdirs()
+            dir.listFiles()?.sortedBy { it.name }?.dropLast(KEPT - 1)?.forEach { it.delete() }
+            java.io.File(dir, "${System.currentTimeMillis()}.wav").writeBytes(wav)
+        } }
+        val fish = second ?: return
+        tell {
+            val asked = utterance ?: return@tell
+            fun answer(words: String) { if (asked.other == null) { asked.other = words; settle(asked) } }
+            fish.transcribe(wav) { words -> main.post { answer(words) } }
+            main.postDelayed({ answer("") }, SECOND_MS)
+        }
+    }
     private var mic: AudioRecord? = null
     @Volatile private var captureAsked = false
     @Volatile private var closed = false
@@ -76,6 +118,7 @@ internal class DashEars(context: Context, sarvamKey: String, keyterms: () -> Lis
     private fun listen(record: AudioRecord) {
         val recent = ArrayDeque<ByteArray>(PREROLL + 1)
         val endpoint = Endpoint()
+        val said = mutableListOf<ByteArray>()
         var streaming = false
         try {
             while (!closed) {
@@ -90,14 +133,18 @@ internal class DashEars(context: Context, sarvamKey: String, keyterms: () -> Lis
                     if (!streaming) {
                         streaming = true
                         endpoint.begin()
+                        said.clear()
+                        tell { begin() }
                         cloud.speechStart(emptyList())
                     }
                 }
                 val over = endpoint.feed(loudness(chunk))
                 if (streaming) {
                     cloud.audio(chunk)
+                    said += chunk
                     if (over) {
                         streaming = false
+                        askSecond(said)
                         cloud.speechEnd(endpoint.silent)
                         spotter.reset()
                     }
@@ -105,8 +152,10 @@ internal class DashEars(context: Context, sarvamKey: String, keyterms: () -> Lis
                     streaming = true
                     endpoint.begin()
                     // One lock for both: no transcript of an earlier utterance can slip in between them.
+                    said.clear()
+                    said += recent
                     synchronized(cloud) {
-                        tell { onWake() }
+                        tell { begin(); onWake() }
                         cloud.speechStart(recent)
                     }
                 }
@@ -134,6 +183,9 @@ internal class DashEars(context: Context, sarvamKey: String, keyterms: () -> Lis
         const val RATE = 16_000
         /** 100 ms chunks sent up to the wake word's recognition: 1.5 s, so "hey" is never cut. */
         const val PREROLL = 15
+        /** How long the second recognizer may take after the utterance ends. */
+        const val SECOND_MS = 1_800L
+        const val KEPT = 100
     }
 }
 
