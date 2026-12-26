@@ -1,4 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <application android:label="Fixture" android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
         <activity android:name=".Main" android:exported="true" android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">

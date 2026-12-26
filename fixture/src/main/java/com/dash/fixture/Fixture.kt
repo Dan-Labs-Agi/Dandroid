@@ -1,6 +1,10 @@
 package com.dash.fixture
 
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
@@ -77,7 +81,17 @@ class StateProvider : ContentProvider() {
                 Handler(Looper.getMainLooper()).post { State.live?.finishAndRemoveTask() }
             }
             "state" -> Unit
-            else -> throw IllegalArgumentException("methods: state, reset")
+            // A pop-up over whatever is in front, [arg] ms from now. Tapping it opens this app, so a stray tap shows.
+            "banner" -> Handler(Looper.getMainLooper()).postDelayed({
+                val manager = context.getSystemService(NotificationManager::class.java)
+                manager.createNotificationChannel(NotificationChannel("banner", "Test pop-up", NotificationManager.IMPORTANCE_HIGH))
+                val open = PendingIntent.getActivity(context, 0, Intent(context, Main::class.java), PendingIntent.FLAG_IMMUTABLE)
+                // Two alerts of one id would be one update without a second pop-up.
+                manager.notify(SystemClock.uptimeMillis().toInt(), Notification.Builder(context, "banner")
+                    .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Dash test").setContentText("Harmless test pop-up")
+                    .setContentIntent(open).setAutoCancel(true).setTimeoutAfter(8000).build())
+            }, arg?.toLong() ?: 0)
+            else -> throw IllegalArgumentException("methods: state, reset, banner")
         }
         return Bundle().apply { putString("json", State.dump(context)) }
     }
